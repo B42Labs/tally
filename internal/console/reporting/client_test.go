@@ -133,6 +133,15 @@ func TestReadsCarryTheTokenAndTheQuery(t *testing.T) {
 			},
 		},
 		{
+			name:    "a project list a thousand long",
+			body:    emptyPage,
+			wantURI: "/api/v1/projects?limit=1000",
+			call: func(ctx context.Context, c *Client) (Request, error) {
+				_, request, err := c.ListProjects(ctx, ProjectsQuery{Limit: 1000})
+				return request, err
+			},
+		},
+		{
 			name:    "one project",
 			body:    projectBody,
 			wantURI: "/api/v1/projects/11111111-1111-4111-8111-111111111111",

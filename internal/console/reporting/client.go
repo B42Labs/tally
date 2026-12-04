@@ -125,6 +125,9 @@ type ProjectsQuery struct {
 	Cloud      string
 	ExternalID string
 	Cursor     string
+	// Limit is how many projects one page carries at most, within the API's
+	// bounds. Zero leaves the API's default.
+	Limit int
 }
 
 // RelationsQuery narrows a relation list. Every field is optional: an empty
@@ -159,6 +162,9 @@ func (c *Client) ListProjects(ctx context.Context, q ProjectsQuery) (httpapi.Pro
 	setFilter(query, "cloud", q.Cloud)
 	setFilter(query, "external_id", q.ExternalID)
 	setFilter(query, "cursor", q.Cursor)
+	if q.Limit > 0 {
+		query.Set("limit", strconv.Itoa(q.Limit))
+	}
 
 	var page httpapi.ProjectList
 	request, err := c.get(ctx, withQuery("/api/v1/projects", query), &page)
