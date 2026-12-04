@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -55,6 +56,7 @@ const (
 	floatingIPsPath    = "/network/v2.0/floatingips"
 	imagesPath         = "/image/v2/images"
 	loadBalancersPath  = "/load-balancer/v2.0/lbaas/loadbalancers"
+	projectsPath       = "/identity/v3/projects"
 )
 
 // keystoneToken renders the recorded token document for a running server:
@@ -755,6 +757,16 @@ func TestOpenStackRefusesAnUnusableConfig(t *testing.T) {
 			var enumErr *reconciliation.EnumerationError
 			if errors.As(errs[0], &enumErr) {
 				t.Errorf("ListResources() error = %q, want a plain error that aborts the run", errs[0])
+			}
+
+			lister := projectLister(t)
+			if _, err := lister.ListProjects(t.Context(), tt.cfg); err == nil ||
+				!strings.Contains(err.Error(), tt.want) {
+				t.Errorf("ListProjects() error = %v, want it to name %q", err, tt.want)
+			}
+			if _, err := lister.Project(t.Context(), tt.cfg, projectAlpha); err == nil ||
+				!strings.Contains(err.Error(), tt.want) {
+				t.Errorf("Project() error = %v, want it to name %q", err, tt.want)
 			}
 		})
 	}
@@ -2703,4 +2715,200 @@ func TestOpenStackNamesNothingUnderAConfigItCannotRead(t *testing.T) {
 		t.Errorf("the cloud answered %d requests, want none for a config the adapter cannot read",
 			len(requests))
 	}
+}
+
+// The projects the recorded keystone answers hold.
+const (
+	projectAlpha  = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	projectBeta   = "1a2b3c4d5e6f708192a3b4c5d6e7f809"
+	domainProject = "d0a1b2c3d4e5f60718293a4b5c6d7e8f"
+)
+
+func TestOpenStackListsTheProjectsOfTheCloud(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, projectsPath, "projects.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	listed, err := projectLister(t).ListProjects(t.Context(), map[string]any{"os_cloud": testCloud})
+	if err != nil {
+		t.Fatalf("ListProjects() error = %v, want nil", err)
+	}
+
+	// A project at the top of its domain reads with a null parent, which is
+	// stored as null rather than as the empty string.
+	want := []reconciliation.ObservedProject{
+		{
+			ExternalID: projectAlpha, Name: "customer-alpha",
+			Facts: map[string]any{"domain_id": "default", "parent_id": "default"},
+		},
+		{
+			ExternalID: projectBeta, Name: "customer-beta",
+			Facts: map[string]any{"domain_id": "default", "parent_id": nil},
+		},
+	}
+	if !reflect.DeepEqual(listed, want) {
+		t.Errorf("ListProjects() = %#v, want %#v", listed, want)
+	}
+	// Keystone refuses a token that may not read every project, so nothing
+	// probes the scope first.
+	if probes := cloud.scopeProbes(); len(probes) != 0 {
+		t.Errorf("the cloud answered %d scope probes, want none", len(probes))
+	}
+}
+
+func TestOpenStackListsTheProjectsOfEveryPage(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, projectsPath, "projects_page1.json", "projects_page2.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	listed, err := projectLister(t).ListProjects(t.Context(), map[string]any{"os_cloud": testCloud})
+	if err != nil {
+		t.Fatalf("ListProjects() error = %v, want nil", err)
+	}
+
+	want := []reconciliation.ObservedProject{
+		{
+			ExternalID: projectAlpha, Name: "customer-alpha",
+			Facts: map[string]any{"domain_id": "default", "parent_id": "default"},
+		},
+		{
+			ExternalID: projectBeta, Name: "customer-beta",
+			Facts: map[string]any{"domain_id": domainProject, "parent_id": projectAlpha},
+		},
+	}
+	if !reflect.DeepEqual(listed, want) {
+		t.Errorf("ListProjects() = %#v, want %#v", listed, want)
+	}
+	if requests := cloud.requestsTo(projectsPath); len(requests) != 2 {
+		t.Errorf("the cloud answered %d requests for %s, want the 2 pages", len(requests), projectsPath)
+	}
+}
+
+func TestOpenStackRefusesATruncatedProjectListing(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, projectsPath, "projects_truncated.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	listed, err := projectLister(t).ListProjects(t.Context(), map[string]any{"os_cloud": testCloud})
+
+	// A listing keystone cut at its list_limit reads as if the rest of the cloud
+	// did not exist, so it is refused whole rather than registered in part.
+	const want = "keystone truncated the project listing; raise or unset list_limit under [resource] in keystone.conf"
+	if err == nil || err.Error() != want {
+		t.Fatalf("ListProjects() error = %v, want %q", err, want)
+	}
+	if listed != nil {
+		t.Errorf("ListProjects() = %v, want no project beside the error", listed)
+	}
+}
+
+func TestOpenStackReportsWhyItListedNoProject(t *testing.T) {
+	tests := []struct {
+		name  string
+		cloud func(t *testing.T) string
+		want  string
+	}{
+		{
+			name: "keystone refuses the listing",
+			cloud: func(t *testing.T) string {
+				// A token whose roles keystone's policy grants no listing of every
+				// project is answered 403, never with a narrower listing.
+				cloud := newCloud(t)
+				cloud.mux.HandleFunc("GET "+projectsPath, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"error": {"code": 403, "title": "Forbidden", `+
+						`"message": "You are not authorized to perform the requested action: identity:list_projects."}}`)
+				})
+				return cloud.URL
+			},
+			want: "listing the projects: ",
+		},
+		{
+			name:  "the catalog publishes no identity endpoint",
+			cloud: func(t *testing.T) string { return newCloud(t, "identity").URL },
+			want:  "building the identity client: ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeCloudsYAML(t, tt.cloud(t))
+
+			listed, err := projectLister(t).ListProjects(t.Context(), map[string]any{"os_cloud": testCloud})
+
+			if err == nil || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Fatalf("ListProjects() error = %v, want it prefixed %q", err, tt.want)
+			}
+			if listed != nil {
+				t.Errorf("ListProjects() = %v, want no project beside the error", listed)
+			}
+		})
+	}
+}
+
+func TestOpenStackReadsOneProject(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, projectsPath+"/"+projectAlpha, "project.json")
+	cloud.serve(t, projectsPath+"/"+domainProject, "project_domain.json")
+	// Registered without a page, so keystone answers it with a 500.
+	cloud.serve(t, projectsPath+"/"+projectBeta)
+	cloud.mux.HandleFunc("GET "+projectsPath+"/p-gone", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"error": {"code": 404, "title": "Not Found", `+
+			`"message": "Could not find project: p-gone."}}`)
+	})
+	writeCloudsYAML(t, cloud.URL)
+	lister := projectLister(t)
+	cfg := map[string]any{"os_cloud": testCloud}
+
+	t.Run("reads a project keystone holds", func(t *testing.T) {
+		project, err := lister.Project(t.Context(), cfg, projectAlpha)
+		if err != nil {
+			t.Fatalf("Project() error = %v, want nil", err)
+		}
+		want := reconciliation.ObservedProject{
+			ExternalID: projectAlpha, Name: "customer-alpha",
+			Facts: map[string]any{"domain_id": "default", "parent_id": "default"},
+		}
+		if !reflect.DeepEqual(project, want) {
+			t.Errorf("Project() = %#v, want %#v", project, want)
+		}
+	})
+
+	t.Run("holds an id keystone does not know and a domain to be no project", func(t *testing.T) {
+		for _, id := range []string{"p-gone", domainProject} {
+			if _, err := lister.Project(t.Context(), cfg, id); !errors.Is(err, reconciliation.ErrProjectNotFound) {
+				t.Errorf("Project(%s) error = %v, want %v", id, err, reconciliation.ErrProjectNotFound)
+			}
+		}
+	})
+
+	t.Run("reports a failed read as a failure", func(t *testing.T) {
+		_, err := lister.Project(t.Context(), cfg, projectBeta)
+
+		want := "reading the project " + projectBeta + ": "
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("Project() error = %v, want it prefixed %q", err, want)
+		}
+		if errors.Is(err, reconciliation.ErrProjectNotFound) {
+			t.Errorf("Project() error = %v, want it not to read as a missing project", err)
+		}
+	})
+}
+
+// projectLister is the adapter as the framework sees it once it asserted the
+// optional part, which is the only way a sync and a refresh reach it.
+func projectLister(t *testing.T) reconciliation.ProjectLister {
+	t.Helper()
+
+	lister, ok := adapters.NewOpenStack(discardLogs).(reconciliation.ProjectLister)
+	if !ok {
+		t.Fatal("the OpenStack adapter lists no projects, want it to list keystone's")
+	}
+	if got := lister.ProjectFactsMember(); got != "keystone" {
+		t.Fatalf("ProjectFactsMember() = %q, want %q", got, "keystone")
+	}
+	return lister
 }

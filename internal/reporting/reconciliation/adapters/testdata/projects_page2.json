@@ -1,0 +1,21 @@
+{
+  "projects": [
+    {
+      "id": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+      "name": "customer-beta",
+      "description": "",
+      "domain_id": "d0a1b2c3d4e5f60718293a4b5c6d7e8f",
+      "enabled": true,
+      "is_domain": false,
+      "parent_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "tags": [],
+      "options": {},
+      "links": {"self": "https://openstack.invalid/identity/v3/projects/1a2b3c4d5e6f708192a3b4c5d6e7f809"}
+    }
+  ],
+  "links": {
+    "self": "https://openstack.invalid/identity/v3/projects?limit=1&marker=0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    "previous": null,
+    "next": null
+  }
+}
