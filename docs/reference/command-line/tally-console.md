@@ -29,8 +29,8 @@ environment, under the names the settings table below lists.
 | `/` | Reporting API: resource counts by cloud, resource type and state; event counts of the last 24 hours per hour; the five newest refused events. Engine: the billing periods, each linking its own page and the run that finalized it; the 20 newest runs. |
 | `/projects` | API: one page of projects, filtered by `platform`, `cloud`, `cursor`. |
 | `/project?id=` or `/project?cloud=&external_id=` | API: the project, addressed by its id or resolved from the pair a resource names it with, its relations, the projects a traversal reaches, its summary over the window `from` and `to`, this month by default, and one page of the project's resources, which the summary rows fold open into; for a meta-project, the `member_of` relations that reach it at the first and at the last instant of every billing period, and each member project. Engine: every statement of the project, grouped into the periods that were billed, for a partner what every run settles for it, and for a meta-project the billing periods, their runs, and the statements of every run that stands, through the export's own read. |
-| `/resources` | API: one page of up to 1000 resources under `status`, filtered by `cloud`, `project_id`, `resource_type`, `state`, `cursor`. The console reads that page one of two ways, chosen with `mode`: at the instant `at`, now by default, or over the window `from` and `to`. It prints each kept row's creation, or the first event of a history that starts without a create, and its lifetime in hours from that instant, links its project by cloud and external id, and folds its last payload. |
-| `/resource?cloud=&type=&id=` | API: the lifecycle. Engine: the newest run that metered the resource, or the one `run=` names, and its rated segments; a timeline of both. |
+| `/resources` | API: one page of up to 1000 resources under `status`, filtered by `cloud`, `project_id`, `resource_type`, `state`, `cursor`, and, when a kept row names a project, the project registry under the same `cloud` and `project_id`, 1000 projects a call to the end of the list. The console reads that page one of two ways, chosen with `mode`: at the instant `at`, now by default, or over the window `from` and `to`. It prints each kept row's creation, or the first event of a history that starts without a create, and its lifetime in hours from that instant, prints its project's registered name over the external id, and folds its last payload. |
+| `/resource?cloud=&type=&id=` | API: the lifecycle, and the project registry, one call for every distinct project the resource and its events name. Engine: the newest run that metered the resource, or the one `run=` names, and its rated segments; a timeline of both. |
 | `/pricing` | Engine: the imported catalog versions. |
 | `/catalog?version=` | Engine: one catalog, parsed by the engine's own parser. |
 | `/period?month=` | Engine: the billing period, every run of it, and what each run's statements add up to per currency. |
@@ -46,9 +46,15 @@ Every identifier travels in a query parameter rather than in a path segment,
 because a cloud name, a resource id and a statement key may each carry a slash.
 
 A resource names its project by cloud and external id, not by the id the API
-assigns, so the project links on the resource pages carry that pair. The
-project page resolves it through the project list filtered by both, an exact
-match on each, and a pair nothing is registered under is answered 404. The
+assigns, so the resource pages look that pair up in the project registry. A
+registered project prints its name as a link to its project page, with the
+external id on the line below it; one without a name prints the external id as
+that link. A pair the registry does not hold prints the external id as a link
+to the resource list filtered to its cloud and project under every status,
+followed by `not registered`. The project column of either table sorts and
+filters on that text: the name, the external id and those words. The project
+page resolves a pair through the project list filtered by both, an exact match
+on each, and a pair nothing is registered under is answered 404. The
 relations of a project link either end that is not the project of the page, so
 a relation another project leaves leads to it and one this project leaves
 leads to what it reaches. A relation folds open into the pricing adjustments
@@ -148,8 +154,11 @@ standing while the page is read is left out. The table is drawn for a project
 of platform `meta` and for no other.
 
 Paging is one page per request. A listing the API answered with a cursor carries
-a next link that repeats the filters and adds that cursor, and nothing follows a
-cursor on its own.
+a next link that repeats the filters and adds that cursor. The registry read of
+the resource pages is the one walk that follows a cursor on its own, to the end
+of the project list, and refuses a cursor the list names a second time. It
+costs one call per 1000 registered projects under the page's filters on every
+view of the resource list.
 
 ## Sorting and filtering
 
