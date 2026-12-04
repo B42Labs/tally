@@ -21,7 +21,7 @@ import (
 // its own row from projects.Register.
 const (
 	auditObjectProjects = projects.AuditObject
-	actionUpdateProject = auditObjectProjects + ".update"
+	actionUpdateProject = projects.ActionUpdate
 )
 
 // projectCursorKeys is how many parts the sort key of the project list has: the

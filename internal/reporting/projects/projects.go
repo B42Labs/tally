@@ -17,9 +17,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -28,10 +30,12 @@ import (
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
 )
 
-// The audit trail a registration leaves, whichever path wrote it.
+// The audit trail a registration and an update leave, whichever path wrote
+// them.
 const (
 	AuditObject  = "projects"
 	ActionCreate = AuditObject + ".create"
+	ActionUpdate = AuditObject + ".update"
 )
 
 // The unique key of the registry, as Postgres reports it when a registration
@@ -104,6 +108,180 @@ func Register(ctx context.Context, q *sqlcgen.Queries, actor string, r Registrat
 		return sqlcgen.Project{}, err
 	}
 	return stored, nil
+}
+
+// Outcome is what a refresh did to the registry row of one project.
+type Outcome string
+
+// The three outcomes of a refresh.
+const (
+	// OutcomeRegistered is a project the registry did not hold, now registered.
+	OutcomeRegistered Outcome = "registered"
+	// OutcomeUpdated is a registered project whose name or facts the refresh
+	// replaced.
+	OutcomeUpdated Outcome = "updated"
+	// OutcomeUnchanged is a registered project that already read as observed. The
+	// refresh wrote nothing for it.
+	OutcomeUnchanged Outcome = "unchanged"
+)
+
+// Observed is one project as a platform's identity service reports it, in the
+// form a refresh writes it to the registry.
+type Observed struct {
+	Platform, Cloud, ExternalID, Name string
+	// FactsMember is the metadata member Facts is stored under. The refresh
+	// replaces that member alone and keeps every other member of the row.
+	FactsMember string
+	Facts       map[string]any
+}
+
+// Refresh brings the registry row of one observed project in line with o. An
+// absent row is registered; a present one gets the name o carries and the facts
+// under o.FactsMember, and is left alone when it already holds both. The
+// platform of a present row is never written.
+//
+// It takes the advisory lock of o.Cloud's refreshes before it reads the row, so
+// q must be the handle of a transaction: two refreshes of one cloud then never
+// register the same pair at once, and the second reads what the first wrote.
+func Refresh(ctx context.Context, q *sqlcgen.Queries, actor string, o Observed,
+) (Outcome, sqlcgen.Project, error) {
+	if err := q.LockProjectRefresh(ctx, o.Cloud); err != nil {
+		return "", sqlcgen.Project{}, fmt.Errorf("locking the project refreshes of %s: %w", o.Cloud, err)
+	}
+
+	row, err := q.GetProjectByKey(ctx, sqlcgen.GetProjectByKeyParams{Cloud: o.Cloud, ExternalID: o.ExternalID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return refresh(ctx, q, actor, o, nil)
+	case err != nil:
+		return "", sqlcgen.Project{}, fmt.Errorf("reading (%s, %s): %w", o.Cloud, o.ExternalID, err)
+	}
+	return refresh(ctx, q, actor, o, &row)
+}
+
+// RefreshCloud refreshes every observed project of cloud, in the order given,
+// and counts the rows it registered and updated. It reads the cloud's rows once
+// rather than once per project, which is what a listing of a whole cloud needs.
+//
+// It takes the same lock as Refresh, so q must be the handle of a transaction,
+// and the counts hold only once that transaction committed. An item of another
+// cloud is refused before anything is written.
+func RefreshCloud(ctx context.Context, q *sqlcgen.Queries, actor, cloud string, observed []Observed,
+) (registered, updated int, err error) {
+	for _, o := range observed {
+		if o.Cloud != cloud {
+			return 0, 0, fmt.Errorf("refreshing (%s, %s) under the cloud %s", o.Cloud, o.ExternalID, cloud)
+		}
+	}
+
+	if err := q.LockProjectRefresh(ctx, cloud); err != nil {
+		return 0, 0, fmt.Errorf("locking the project refreshes of %s: %w", cloud, err)
+	}
+	rows, err := q.ListProjectsOfCloud(ctx, cloud)
+	if err != nil {
+		return 0, 0, fmt.Errorf("reading the projects of %s: %w", cloud, err)
+	}
+	stored := make(map[string]sqlcgen.Project, len(rows))
+	for _, row := range rows {
+		stored[row.ExternalID] = row
+	}
+
+	for _, o := range observed {
+		var present *sqlcgen.Project
+		if row, ok := stored[o.ExternalID]; ok {
+			present = &row
+		}
+		outcome, row, err := refresh(ctx, q, actor, o, present)
+		if err != nil {
+			return 0, 0, err
+		}
+		stored[o.ExternalID] = row
+		switch outcome {
+		case OutcomeRegistered:
+			registered++
+		case OutcomeUpdated:
+			updated++
+		}
+	}
+	return registered, updated, nil
+}
+
+// refresh is the rule Refresh and RefreshCloud share, applied to the row the
+// caller read under the lock: nil registers the project, and a present row is
+// updated or left alone. An update keeps every metadata member but the facts
+// member, and writes its audit row the way Register writes the one of a
+// creation.
+func refresh(ctx context.Context, q *sqlcgen.Queries, actor string, o Observed, present *sqlcgen.Project,
+) (Outcome, sqlcgen.Project, error) {
+	facts, err := json.Marshal(o.Facts)
+	if err != nil {
+		return "", sqlcgen.Project{}, fmt.Errorf("encoding the facts of (%s, %s): %w", o.Cloud, o.ExternalID, err)
+	}
+	name := pgtype.Text{String: o.Name, Valid: true}
+
+	if present == nil {
+		document, err := json.Marshal(map[string]json.RawMessage{o.FactsMember: facts})
+		if err != nil {
+			return "", sqlcgen.Project{}, fmt.Errorf("encoding the metadata of (%s, %s): %w",
+				o.Cloud, o.ExternalID, err)
+		}
+		stored, err := Register(ctx, q, actor, Registration{
+			Platform: o.Platform, Cloud: o.Cloud, ExternalID: o.ExternalID, Name: name, Metadata: document,
+		})
+		if err != nil {
+			return "", sqlcgen.Project{}, err
+		}
+		return OutcomeRegistered, stored, nil
+	}
+
+	// A JSON null decodes to a nil map, which reads as the empty object: the
+	// contract answers metadata as an object either way.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(present.Metadata, &members); err != nil {
+		return "", sqlcgen.Project{}, fmt.Errorf("reading the metadata of (%s, %s): %w",
+			o.Cloud, o.ExternalID, err)
+	}
+	if present.Name == name && sameValue(members[o.FactsMember], facts) {
+		return OutcomeUnchanged, *present, nil
+	}
+
+	if members == nil {
+		members = map[string]json.RawMessage{}
+	}
+	members[o.FactsMember] = facts
+	document, err := json.Marshal(members)
+	if err != nil {
+		return "", sqlcgen.Project{}, fmt.Errorf("encoding the metadata of (%s, %s): %w",
+			o.Cloud, o.ExternalID, err)
+	}
+	stored, err := q.UpdateProject(ctx, sqlcgen.UpdateProjectParams{ID: present.ID, Name: name, Metadata: document})
+	if err != nil {
+		return "", sqlcgen.Project{}, fmt.Errorf("updating (%s, %s): %w", o.Cloud, o.ExternalID, err)
+	}
+	if err := audit.Log(ctx, q, audit.Entry{
+		Actor:      actor,
+		Action:     ActionUpdate,
+		ObjectType: AuditObject,
+		ObjectID:   stored.ID.String(),
+	}); err != nil {
+		return "", sqlcgen.Project{}, err
+	}
+	return OutcomeUpdated, stored, nil
+}
+
+// sameValue reports whether a stored member and the facts a refresh observed
+// are the same JSON value. Both are decoded before they are compared, because
+// the database normalizes what it stores: a jsonb member comes back with its
+// keys reordered and its spacing changed. An absent member is never the same.
+func sameValue(stored, observed json.RawMessage) bool {
+	if stored == nil {
+		return false
+	}
+	var a, b any
+	if json.Unmarshal(stored, &a) != nil || json.Unmarshal(observed, &b) != nil {
+		return false
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 // ErrCycle is what GuardCycle returns for a relation that would close a cycle
