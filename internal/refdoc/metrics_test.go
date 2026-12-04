@@ -16,7 +16,7 @@ import (
 // series added without a row on the page is noticed here.
 const (
 	reportingSeries = 10
-	collectorSeries = 7
+	collectorSeries = 8
 	consoleSeries   = 2
 )
 

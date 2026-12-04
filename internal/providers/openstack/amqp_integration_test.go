@@ -9,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1591,4 +1593,149 @@ func TestConsumerAndDumpRunUnderTheDocumentedPermissions(t *testing.T) {
 	classic.QueueType = queueTypeClassic
 	unreplicated, _, _ := startConsumer(t, classic, box)
 	waitFor(t, "the consumer declares the queue without a type as the documented account", unreplicated.Connected)
+}
+
+// projectNotification is a keystone project notification of eventType. An empty
+// resourceInfo leaves the member out, which is a notification that names no
+// project.
+func projectNotification(t *testing.T, messageID, eventType, resourceInfo string) []byte {
+	t.Helper()
+
+	payload := `{"typeURI": "http://schemas.dmtf.org/cloud/audit/1.0/event", "outcome": "success"}`
+	if resourceInfo != "" {
+		payload = fmt.Sprintf(`{"typeURI": "http://schemas.dmtf.org/cloud/audit/1.0/event", `+
+			`"outcome": "success", "resource_info": %q}`, resourceInfo)
+	}
+	return wrap(t, fmt.Sprintf(`{
+		"message_id": %q,
+		"event_type": %q,
+		"timestamp": "2026-03-01 12:00:00.000000",
+		"payload": %s
+	}`, messageID, eventType, payload))
+}
+
+// refreshServer is a Reporting API that records the project every refresh
+// request names and answers with the status the test sets, 200 unless told
+// otherwise.
+type refreshServer struct {
+	*httptest.Server
+	status atomic.Int32
+
+	mu       sync.Mutex
+	projects []string
+}
+
+func newRefreshServer(t *testing.T) *refreshServer {
+	t.Helper()
+
+	s := &refreshServer{}
+	s.status.Store(http.StatusOK)
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ExternalID string `json:"external_id"`
+		}
+		if r.URL.Path == projectRefreshPath && json.NewDecoder(r.Body).Decode(&body) == nil {
+			s.mu.Lock()
+			s.projects = append(s.projects, body.ExternalID)
+			s.mu.Unlock()
+		}
+		w.WriteHeader(int(s.status.Load()))
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// asked is every project the server was asked to refresh, in order.
+func (s *refreshServer) asked() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return slices.Clone(s.projects)
+}
+
+func TestConsumerPassesProjectNotificationsOn(t *testing.T) {
+	url := startBroker(t)
+	publisher := openChannel(t, url)
+	declareExchanges(t, publisher, "nova", "keystone")
+	server := newRefreshServer(t)
+
+	refreshingConfig := func(on bool) Config {
+		cfg := testConfig(url, []string{"nova", "keystone"}, testBufferMax)
+		cfg.ReportingURL = server.URL
+		cfg.Token = testToken
+		cfg.RefreshProjects = on
+		return cfg
+	}
+
+	t.Run("passes a created or updated project on and acknowledges it", func(t *testing.T) {
+		box := newOutbox(t)
+		consumer, m, stop := startConsumer(t, refreshingConfig(true), box)
+		waitFor(t, "the consumer is connected", consumer.Connected)
+
+		publish(t, publisher, "keystone", projectNotification(t,
+			"21111111-2222-4333-8444-555555555551", "identity.project.created", "p-1"))
+		waitFor(t, "the refresh of p-1 is asked for", func() bool { return len(server.asked()) == 1 })
+
+		// One channel, so the broker delivers these in the order they are
+		// published, and the instance at the end says the four before it were
+		// handled.
+		server.status.Store(http.StatusInternalServerError)
+		publish(t, publisher, "keystone", projectNotification(t,
+			"21111111-2222-4333-8444-555555555552", "identity.project.deleted", "p-2"))
+		publish(t, publisher, "keystone", projectNotification(t,
+			"21111111-2222-4333-8444-555555555553", "identity.project.updated", ""))
+		publish(t, publisher, "keystone", projectNotification(t,
+			"21111111-2222-4333-8444-555555555554", "identity.project.updated", "p-3"))
+		publish(t, publisher, "nova", instanceNotification(t, "21111111-2222-4333-8444-555555555555"))
+		waitFor(t, "the instance is buffered", func() bool { return box.Depth() == 1 })
+
+		if got, want := server.asked(), []string{"p-1", "p-3"}; !slices.Equal(got, want) {
+			t.Errorf("the refreshes asked for = %v, want %v", got, want)
+		}
+		for eventType, want := range map[string]float64{
+			"identity.project.created": 0,
+			"identity.project.deleted": 1,
+			"identity.project.updated": 1,
+		} {
+			if got := consumedTotal(m.skipped, eventType); got != want {
+				t.Errorf("tally_collector_skipped_total{event_type=%q} = %v, want %v", eventType, got, want)
+			}
+			if got := consumedTotal(m.consumed, eventType); got != 0 {
+				t.Errorf("tally_collector_consumed_total{event_type=%q} = %v, want 0", eventType, got)
+			}
+		}
+		for outcome, want := range map[string]float64{refreshOutcomeRefreshed: 1, refreshOutcomeFailed: 1} {
+			if got := refreshes(m, outcome); got != want {
+				t.Errorf("tally_collector_project_refreshes_total{outcome=%q} = %v, want %v", outcome, got, want)
+			}
+		}
+
+		// The refresh the server answered 500 is acknowledged all the same: the
+		// next sync registers what it missed.
+		stop()
+		waitFor(t, "the queue is drained", func() bool { return readyMessages(t, publisher) == 0 })
+	})
+
+	t.Run("skips them while the switch is off", func(t *testing.T) {
+		server.status.Store(http.StatusOK)
+		before := len(server.asked())
+		box := newOutbox(t)
+		consumer, m, stop := startConsumer(t, refreshingConfig(false), box)
+		waitFor(t, "the consumer is connected", consumer.Connected)
+
+		publish(t, publisher, "keystone", projectNotification(t,
+			"31111111-2222-4333-8444-555555555551", "identity.project.created", "p-9"))
+		publish(t, publisher, "nova", instanceNotification(t, "31111111-2222-4333-8444-555555555552"))
+		waitFor(t, "the instance is buffered", func() bool { return box.Depth() == 1 })
+
+		if got := consumedTotal(m.skipped, "identity.project.created"); got != 1 {
+			t.Errorf("tally_collector_skipped_total{event_type=%q} = %v, want 1", "identity.project.created", got)
+		}
+		if got := server.asked()[before:]; len(got) != 0 {
+			t.Errorf("the refreshes asked for = %v, want none", got)
+		}
+
+		stop()
+		waitFor(t, "the queue is drained", func() bool { return readyMessages(t, publisher) == 0 })
+	})
 }

@@ -14,7 +14,8 @@ import (
 
 // Metrics holds the collector's instruments and the registry they are
 // registered on: the five counters over the consume and the deliver path that
-// WP 1.12 defines, plus the two gauges that report the outbox. It registers
+// WP 1.12 defines, the two gauges that report the outbox, and the counter of
+// the project notifications passed on to the Reporting API. It registers
 // them together with the Go runtime and process collectors, which Handler then
 // serves.
 //
@@ -32,7 +33,7 @@ import (
 // The totals mirror the five counters as plain numbers for the summary line,
 // which Totals reads.
 //
-// Every one of the seven series carries the constant labels platform and cloud,
+// Every one of the eight series carries the constant labels platform and cloud,
 // the cloud being the one TALLY_OSC_CLOUD names. One process serves one cloud
 // and only the process knows which: the store finds an in-cluster collector
 // through a discovered scrape job, which cannot stamp a label per cloud, so the
@@ -57,6 +58,9 @@ type Metrics struct {
 	unparseable    prometheus.Counter
 	delivered      prometheus.Counter
 	deliveryErrors prometheus.Counter
+	// projectRefreshes counts by the outcomes of projects.go, a fixed set this
+	// package decides, so it needs no limiter.
+	projectRefreshes *prometheus.CounterVec
 
 	// The same five counts as plain numbers. A labelled counter cannot be read
 	// back as one number without a gather, so each recording method adds here
@@ -116,6 +120,11 @@ func NewMetrics(reg *prometheus.Registry, cloud string, depth, oldestSeconds fun
 			Help:        "Delivery attempts the Reporting API did not accept.",
 			ConstLabels: labels,
 		}),
+		projectRefreshes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name:        "tally_collector_project_refreshes_total",
+			Help:        "Project notifications passed on to the Reporting API, by outcome.",
+			ConstLabels: labels,
+		}, []string{"outcome"}),
 	}
 
 	reg.MustRegister(
@@ -124,6 +133,7 @@ func NewMetrics(reg *prometheus.Registry, cloud string, depth, oldestSeconds fun
 		m.unparseable,
 		m.delivered,
 		m.deliveryErrors,
+		m.projectRefreshes,
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name:        "tally_collector_buffer_depth",
 			Help:        "Events waiting in the outbox.",
@@ -214,6 +224,17 @@ func (m *Metrics) DeliveryError() {
 	}
 	m.deliveryErrors.Inc()
 	m.totalDeliveryErrors.Add(1)
+}
+
+// ProjectRefreshed counts one project notification passed on to the Reporting
+// API, by what came of it. The count stays out of Totals and the summary line:
+// keystone announces a project far more rarely than the other services announce
+// their resources.
+func (m *Metrics) ProjectRefreshed(outcome string) {
+	if m == nil {
+		return
+	}
+	m.projectRefreshes.WithLabelValues(outcome).Inc()
 }
 
 // Totals is what the collector has counted since it started, as plain numbers.

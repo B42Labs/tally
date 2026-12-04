@@ -24,6 +24,7 @@ var collectorSeries = []string{
 	"tally_collector_delivery_errors_total",
 	"tally_collector_buffer_depth",
 	"tally_collector_oldest_buffered_seconds",
+	"tally_collector_project_refreshes_total",
 }
 
 // freshMetrics builds a Metrics over a registry of its own, so the series one
@@ -61,6 +62,7 @@ func TestNilMetricsRecordsNothingInsteadOfPanicking(t *testing.T) {
 	m.Unparseable()
 	m.Delivered(5)
 	m.DeliveryError()
+	m.ProjectRefreshed("refreshed")
 
 	if got := m.Totals(); got != (Totals{}) {
 		t.Errorf("Totals() = %+v on a nil *Metrics, want the zero value", got)
@@ -75,6 +77,7 @@ func TestNewMetricsExportsEveryInstrument(t *testing.T) {
 	m.Unparseable()
 	m.Delivered(5)
 	m.DeliveryError()
+	m.ProjectRefreshed("refreshed")
 
 	body := scrapeMetrics(t, m)
 	for _, name := range collectorSeries {
@@ -128,6 +131,7 @@ func TestEveryInstrumentCarriesThePlatformAndTheCloud(t *testing.T) {
 	m.Unparseable()
 	m.Delivered(5)
 	m.DeliveryError()
+	m.ProjectRefreshed("refreshed")
 
 	seen := make(map[string]bool, len(collectorSeries))
 	for line := range strings.Lines(scrapeMetrics(t, m)) {
@@ -214,7 +218,10 @@ func TestTotalsMirrorTheCounters(t *testing.T) {
 	m.Unparseable()
 	m.Delivered(5)
 	m.DeliveryError()
+	m.ProjectRefreshed("refreshed")
 
+	// A project refresh is counted on its own counter and stays out of the
+	// totals the summary line reads.
 	want := Totals{Consumed: 2, Skipped: 1, Unparseable: 1, Delivered: 5, DeliveryErrors: 1}
 	if got := m.Totals(); got != want {
 		t.Errorf("Totals() = %+v, want %+v", got, want)
