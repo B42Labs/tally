@@ -537,6 +537,44 @@ work, and an alert that fires on routine work hides the drift it is there for.
 The Reconciliation Drift dashboard still draws `refreshed` as a series of its
 own.
 
+## How a run registers the cloud's projects
+
+A cloud whose entry sets `register_projects` has every run read Keystone's
+project listing once the resource listings and the volume types are done, and
+register what it holds in the project registry. A project the registry does not
+hold is registered. A registered one is updated when its name or its facts
+changed, and is left alone otherwise, so a run over an unchanged cloud writes
+nothing. Each row written carries an audit row under the actor `internal`, the
+way a registration by hand carries one under its operator.
+
+The name follows Keystone. A project renamed in Keystone is renamed in the
+registry by the next run, and a name an operator set by hand is replaced the
+same way. That is why the switch is off unless set: on a cloud whose registry
+is curated by hand, the run would undo the curation. The project's domain and
+parent are stored under the metadata member `keystone`, and every other member
+an operator stored stays. Neither becomes a relation: the registry's relations
+say who pays for what, which Keystone's hierarchy does not decide.
+
+A project Keystone no longer lists changes nothing. Its row keeps the usage of
+the months it existed in, and an absent project reads the same as one a listing
+missed, so a run cannot tell a deletion from an outage and acts on neither.
+
+The listing either registers in full or not at all. One transaction writes
+every row, so a row the run cannot read rolls the whole listing back. A listing
+that failed, one Keystone cut short at its `list_limit`, and one that names a
+project twice or without a name write nothing. Each fails the run with its
+reason in `stats.errors`, like the volume types do, and costs no resource type
+its completeness: the projects say nothing about the resources the run
+compared. `stats.projects` counts what a run registered and updated, and is
+zero on a run that wrote nothing.
+
+A collector with `TALLY_OSC_REFRESH_PROJECTS=true` registers a project between
+two runs. It passes Keystone's notification of a created or updated project on
+to `POST /api/v1/project-refreshes`, and the Reporting API reads that one
+project from Keystone with the reconciliation account and applies the same
+rule. The collector never holds a Keystone credential, and nothing in the
+notification beyond the project's id is stored.
+
 ## The instants a missed delete is booked at
 
 Two passes book a delete the collector missed, and they date it differently.

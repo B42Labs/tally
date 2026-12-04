@@ -570,3 +570,73 @@ the other collector.
    ```json
    {"time":"2026-07-09T14:23:00.514Z","level":"INFO","msg":"summary","service":"tally-openstack-collector","interval_seconds":60,"connected":true,"consumed":14,"skipped":37,"unparseable":0,"delivered":12,"delivery_errors":0,"buffered":2,"oldest_buffered_seconds":3}
    ```
+
+## Pass Keystone's project changes on
+
+A collector with `TALLY_OSC_REFRESH_PROJECTS=true` passes Keystone's
+`identity.project.created` and `identity.project.updated` notifications on to
+the Reporting API. The API reads the project from Keystone and registers it, or
+updates its name and facts, so a new project carries its name before the next
+sync runs. The notification names the project and nothing else is taken from
+it.
+
+The cloud's entry in the clouds file has to set `register_projects`, as
+[register the cloud's projects](/how-to/openstack/reconcile-a-cloud#register-the-cloud-s-projects)
+shows: the API reads the project with the reconciliation account, and answers
+404 for a cloud whose entry does not set it.
+
+1. On a Kolla deployment, enable Keystone's `notifications` topic. Kolla enables
+   it for Ceilometer alone. The variable replaces the role's whole list, so a
+   deployment that runs Barbican keeps its topic as a second entry:
+
+   ```yaml
+   keystone_notification_topics:
+     - name: notifications
+       enabled: true
+     - name: barbican_notifications
+       enabled: "{{ enable_barbican | bool }}"
+   ```
+
+   ```sh
+   kolla-ansible reconfigure -i <inventory> --tags keystone
+   ```
+
+   Keystone publishes on the exchange `keystone`.
+
+2. Add `keystone` to the read pattern of the broker account and give it a topic
+   permission, as in steps 1 and 2 of
+   [create the broker account](#create-the-broker-account):
+
+   ```sh
+   rabbitmqctl set_permissions -p / tally \
+     '^(tally-notifications|amq\.gen-.*)$' \
+     '^(tally-notifications|amq\.gen-.*)$' \
+     '^(tally-notifications|amq\.gen-.*|nova|neutron|openstack|glance|octavia|keystone)$'
+   rabbitmqctl set_topic_permissions -p / tally keystone '^$' '^notifications\.info$'
+   ```
+
+3. Add the exchange and the switch to the collector's environment, and restart
+   it:
+
+   ```sh
+   export TALLY_OSC_EXCHANGES=nova,neutron,openstack,glance,octavia,keystone
+   export TALLY_OSC_REFRESH_PROJECTS=true
+   ```
+
+4. Create a project, then read the counter:
+
+   ```sh
+   openstack project create --domain default tally-refresh-check
+   curl -sS http://127.0.0.1:8080/metrics | grep '^tally_collector_project_refreshes_total'
+   ```
+
+   ```text
+   tally_collector_project_refreshes_total{cloud="os-prod-eu1",outcome="refreshed",platform="openstack"} 1
+   ```
+
+   `refused` counts a request the API answered with a 4xx, such as a cloud whose
+   entry does not set `register_projects`, and `failed` counts one that got no
+   answer or a 5xx. Each logs a warning, and the notification is acknowledged
+   either way: the next sync registers what a lost request missed. Delete the
+   check project afterwards with `openstack project delete tally-refresh-check`;
+   its registry row stays.

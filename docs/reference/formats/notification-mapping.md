@@ -175,6 +175,13 @@ The state of the octavia create and update is fixed at `active` rather than read
 from the payload, because both are sent by the task that follows the one marking
 the load balancer active. The delete carries no state, as every delete does.
 
+Keystone's `identity.project.created` and `identity.project.updated` map to no
+event. A collector with `TALLY_OSC_REFRESH_PROJECTS=true` passes the project
+their `resource_info` names on to the Reporting API instead, and counts it on
+`tally_collector_project_refreshes_total` rather than as consumed or skipped;
+one without `resource_info` is counted as skipped. Without the switch both are
+skipped, and `identity.project.deleted` is skipped either way.
+
 ## The size of a load balancer
 
 Octavia publishes a load balancer without its collections. The create, the

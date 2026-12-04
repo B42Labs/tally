@@ -285,6 +285,26 @@ A smaller one is kept and retried like any other refusal: below that bound the
 small `client_max_body_size` would otherwise drain the entire outbox into
 nothing one event at a time.
 
+## Project notifications are not buffered
+
+A collector with `TALLY_OSC_REFRESH_PROJECTS=true` handles Keystone's
+`identity.project.created` and `identity.project.updated` outside the outbox.
+It posts the project's id to `POST /api/v1/project-refreshes` while it holds
+the delivery, waits for the answer for at most 10 seconds, and then
+acknowledges the delivery, whatever the answer was. The answer is counted on
+`tally_collector_project_refreshes_total`, and a refusal or a failure is
+logged as a warning.
+
+These are not events. The notification carries no usage, nothing in it beyond
+the id is stored, and the Reporting API reads the project from Keystone itself,
+so a request repeated later would read the same project or a newer state of it.
+What a lost request misses, the next sync of a cloud whose entry sets
+`register_projects` registers from Keystone's listing. Buffering would add a
+second delivery path with its own retries to guarantee what that sync already
+guarantees, and the wait it puts in front of the queue is short: Keystone
+announces a project far more rarely than the other services announce their
+resources.
+
 ## The outbox on disk
 
 `TALLY_OSC_BUFFER_PATH` points at the SQLite outbox and belongs on a volume that
