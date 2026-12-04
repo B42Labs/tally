@@ -34,6 +34,7 @@ CloudConfig is one syncable cloud: which platform it belongs to, which adapter o
 | `platform` | string | always | Platform is the platform the cloud belongs to. It is stated here as well as implied by the adapter, so that a cloud wired to the wrong adapter is caught when the file is read rather than when the events land. |
 | `adapter` | string | always | Adapter is the key of the adapter in the registry the process passes to LoadConfig. |
 | `adapter_config` | object | always | AdapterConfig is handed to the adapter unchanged. It stays uninterpreted here because only the adapter knows what belongs in it, which is what lets a new provider add settings without touching the framework. |
+| `register_projects` | boolean | always | RegisterProjects has every sync of this cloud register the projects the platform lists, and lets the cloud's collector ask for one project at a time. It is off unless set, because a registered name then follows the platform's and replaces a name an operator set by hand. |
 <!-- refdoc:end entry -->
 
 ## What is checked at startup

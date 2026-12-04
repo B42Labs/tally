@@ -24,6 +24,11 @@ type CloudConfig struct {
 	// here because only the adapter knows what belongs in it, which is what
 	// lets a new provider add settings without touching the framework.
 	AdapterConfig map[string]any `yaml:"adapter_config"`
+	// RegisterProjects has every sync of this cloud register the projects the
+	// platform lists, and lets the cloud's collector ask for one project at a
+	// time. It is off unless set, because a registered name then follows the
+	// platform's and replaces a name an operator set by hand.
+	RegisterProjects bool `yaml:"register_projects"`
 }
 
 // Config is the set of clouds a deployment can reconcile. Having none is a
@@ -89,6 +94,9 @@ func LoadConfig(path string, adapters map[string]Adapter) (Config, error) {
 		if adapter.Platform() != cloud.Platform {
 			return Config{}, fmt.Errorf("%s: adapter %q observes platform %q, not %q",
 				entry, cloud.Adapter, adapter.Platform(), cloud.Platform)
+		}
+		if _, lists := adapter.(ProjectLister); cloud.RegisterProjects && !lists {
+			return Config{}, fmt.Errorf("%s: adapter %q cannot register projects", entry, cloud.Adapter)
 		}
 	}
 

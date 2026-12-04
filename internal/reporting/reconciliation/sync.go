@@ -19,8 +19,10 @@ import (
 
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/core/ids"
+	"github.com/b42labs/tally/internal/reporting/audit"
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
+	"github.com/b42labs/tally/internal/reporting/projects"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
 )
@@ -101,6 +103,10 @@ type Stats struct {
 	// is set before the first batch is ingested, so a run that fails while
 	// ingesting still records it.
 	Deferred Deferred `json:"deferred"`
+	// Projects counts the registry rows the run's project step wrote. It is set
+	// once the step's transaction committed, and stays zero on a cloud whose
+	// entry does not set register_projects.
+	Projects ProjectStats `json:"projects"`
 	// Errors is what went wrong: a type the adapter could not enumerate, an
 	// observation it reported incompletely, a correction the pipeline refused,
 	// or the error that ended the run. A run with an error here is 'failed'. It
@@ -119,6 +125,12 @@ type Stats struct {
 type Deferred struct {
 	Transitional int `json:"transitional"`
 	Recent       int `json:"recent"`
+}
+
+// ProjectStats counts the registry rows one run registered and updated.
+type ProjectStats struct {
+	Registered int `json:"registered"`
+	Updated    int `json:"updated"`
 }
 
 // Result is what a sync run reports back.
@@ -196,6 +208,13 @@ func New(db *store.Store, pipeline *ingest.Pipeline, cfg Config, adapters map[st
 // the listing finished. A failure there is recorded like any other and fails
 // the run, but it costs no resource type its completeness: the names say
 // nothing about what the cloud holds.
+//
+// A cloud whose entry sets register_projects, on an adapter that implements
+// ProjectLister, has the projects the platform lists registered once the listing
+// finished, and a registered one whose name or facts changed updated. A failure
+// there fails the run like the size names do, and costs no resource type its
+// completeness either. Nothing is written for a project the platform no longer
+// lists.
 func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result, error) {
 	entry, ok := s.clouds[cloud]
 	if !ok {
@@ -290,6 +309,13 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 		if err := s.storeSizeNames(ctx, namer, entry); err != nil {
 			recordError(&stats, err.Error())
 		}
+	}
+	if lister, ok := adapter.(ProjectLister); ok && entry.RegisterProjects {
+		counts, err := s.registerProjects(ctx, lister, entry)
+		if err != nil {
+			recordError(&stats, err.Error())
+		}
+		stats.Projects = counts
 	}
 
 	types, err := adapter.ResourceTypes(entry.AdapterConfig)
@@ -581,6 +607,104 @@ func (s *Syncer) storeSizeNames(ctx context.Context, namer SizeNamer, entry Clou
 		return fmt.Errorf("storing the size names of %s: %w", entry.Cloud, err)
 	}
 	return nil
+}
+
+// registerProjects registers the projects lister lists for the cloud of entry,
+// and updates the registered ones whose name or facts changed, in one
+// transaction. A listing that failed, and one naming a project incompletely or
+// twice, write nothing, and so does a transaction the database rolled back: the
+// counts are zero then, because nothing was kept.
+func (s *Syncer) registerProjects(ctx context.Context, lister ProjectLister, entry CloudConfig,
+) (ProjectStats, error) {
+	listed, err := lister.ListProjects(ctx, entry.AdapterConfig)
+	if err != nil {
+		return ProjectStats{}, fmt.Errorf("listing the projects of %s: %w", entry.Cloud, err)
+	}
+
+	// Sorted, so a listing with two incomplete items names the same one on every
+	// run, and the rows are written in one order.
+	slices.SortFunc(listed, func(a, b ObservedProject) int { return cmp.Compare(a.ExternalID, b.ExternalID) })
+	observed := make([]projects.Observed, 0, len(listed))
+	for i, project := range listed {
+		if project.ExternalID == "" || project.Name == "" {
+			return ProjectStats{}, fmt.Errorf("registering the projects of %s: the adapter reported an "+
+				"incomplete project (external id %q, name %q)", entry.Cloud, project.ExternalID, project.Name)
+		}
+		if i > 0 && listed[i-1].ExternalID == project.ExternalID {
+			return ProjectStats{}, fmt.Errorf("registering the projects of %s: the adapter reported the project %q twice",
+				entry.Cloud, project.ExternalID)
+		}
+		observed = append(observed, observedOf(lister, entry, project))
+	}
+
+	var stats ProjectStats
+	if err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		stats.Registered, stats.Updated, err = projects.RefreshCloud(ctx, sqlcgen.New(tx),
+			audit.ActorInternal, entry.Cloud, observed)
+		return err
+	}); err != nil {
+		return ProjectStats{}, fmt.Errorf("registering the projects of %s: %w", entry.Cloud, err)
+	}
+	return stats, nil
+}
+
+// RefreshProject reads one project of cloud from the platform and registers it,
+// or updates its registry row, the way a sync's project step does for every
+// project the platform lists. actor is who the audit row names.
+//
+// It takes no sync lock and writes no sync_runs row: it is one project read at a
+// caller's request, not a run. A cloud the configuration does not name returns
+// ErrUnknownCloud, and one whose entry does not set register_projects, or whose
+// adapter lists no projects, ErrNotRegistering. An error the adapter returns is
+// wrapped, so ErrProjectNotFound still matches.
+func (s *Syncer) RefreshProject(ctx context.Context, cloud, externalID, actor string,
+) (projects.Outcome, sqlcgen.Project, error) {
+	entry, ok := s.clouds[cloud]
+	if !ok {
+		return "", sqlcgen.Project{}, fmt.Errorf("refreshing a project of %s: %w", cloud, ErrUnknownCloud)
+	}
+	lister, ok := s.adapters[entry.Adapter].(ProjectLister)
+	if !ok || !entry.RegisterProjects {
+		return "", sqlcgen.Project{}, fmt.Errorf("refreshing a project of %s: %w", cloud, ErrNotRegistering)
+	}
+
+	project, err := lister.Project(ctx, entry.AdapterConfig, externalID)
+	if err != nil {
+		return "", sqlcgen.Project{}, fmt.Errorf("reading the project %s of %s: %w", externalID, cloud, err)
+	}
+	if project.Name == "" || project.ExternalID != externalID {
+		return "", sqlcgen.Project{}, fmt.Errorf("reading the project %s of %s: the adapter reported an "+
+			"incomplete project", externalID, cloud)
+	}
+
+	var (
+		outcome projects.Outcome
+		stored  sqlcgen.Project
+	)
+	if err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		outcome, stored, err = projects.Refresh(ctx, sqlcgen.New(tx), actor, observedOf(lister, entry, project))
+		return err
+	}); err != nil {
+		return "", sqlcgen.Project{}, fmt.Errorf("refreshing the project %s of %s: %w", externalID, cloud, err)
+	}
+	return outcome, stored, nil
+}
+
+// observedOf is the registry's form of one project the adapter of entry
+// reported: the platform and the cloud come from the entry, never from the
+// platform's answer.
+func observedOf(lister ProjectLister, entry CloudConfig, project ObservedProject,
+) projects.Observed {
+	return projects.Observed{
+		Platform:    entry.Platform,
+		Cloud:       entry.Cloud,
+		ExternalID:  project.ExternalID,
+		Name:        project.Name,
+		FactsMember: lister.ProjectFactsMember(),
+		Facts:       project.Facts,
+	}
 }
 
 // recordError keeps one reason the run has to report, and counts it either way.
