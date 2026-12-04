@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -573,6 +575,269 @@ func assertRelated(t *testing.T, got, want []projects.Related) {
 // ref is the type filter of a walk that names one type.
 func ref(relationType string) *string {
 	return &relationType
+}
+
+// factsMember is the metadata member the refreshes of these tests store their
+// facts under, the one the OpenStack adapter names.
+const factsMember = "keystone"
+
+// TestRefresh drives the refresh of one project. The subtests share one
+// database and work in a cloud of their own, and each names its own actor, so an
+// audit count is the count of what that subtest wrote.
+func TestRefresh(t *testing.T) {
+	db := storetest.NewDB(t)
+
+	if projects.ActionUpdate != "projects.update" {
+		t.Fatalf("ActionUpdate = %s, want projects.update", projects.ActionUpdate)
+	}
+
+	t.Run("registers a project and then leaves it unchanged", func(t *testing.T) {
+		const actor = "refresh-twice"
+		o := observed("os-refresh-twice", "p-1", "alpha",
+			map[string]any{"domain_id": "d-1", "parent_id": nil})
+
+		outcome, stored, err := refreshIn(t, db, actor, o)
+		if err != nil {
+			t.Fatalf("Refresh() error = %v, want nil", err)
+		}
+		if outcome != projects.OutcomeRegistered {
+			t.Errorf("Refresh() outcome = %s, want %s", outcome, projects.OutcomeRegistered)
+		}
+		assertMetadata(t, stored, `{"keystone": {"domain_id": "d-1", "parent_id": null}}`)
+
+		outcome, again, err := refreshIn(t, db, actor, o)
+		if err != nil {
+			t.Fatalf("the second Refresh() error = %v, want nil", err)
+		}
+		if outcome != projects.OutcomeUnchanged {
+			t.Errorf("the second Refresh() outcome = %s, want %s", outcome, projects.OutcomeUnchanged)
+		}
+		if again.ID != stored.ID {
+			t.Errorf("the second Refresh() answered the row %s, want %s", again.ID, stored.ID)
+		}
+		want := []auditEntry{{actor: actor, action: actionCreate, objectType: auditObject}}
+		if got := auditEntries(t, db, stored.ID.String()); !reflect.DeepEqual(got, want) {
+			t.Errorf("the audit entries = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("replaces the name and the facts member and keeps the other members", func(t *testing.T) {
+		const (
+			cloud = "os-refresh-update"
+			actor = "refresh-update"
+		)
+		stored, err := registerIn(t, db, actor, projects.Registration{
+			Platform:   platform,
+			Cloud:      cloud,
+			ExternalID: "p-1",
+			Name:       pgtype.Text{String: "Customer A", Valid: true},
+			Metadata:   json.RawMessage(`{"contract": "c-7", "keystone": {"domain_id": "d-0"}}`),
+		})
+		if err != nil {
+			t.Fatalf("Register() error = %v, want nil", err)
+		}
+
+		outcome, updated, err := refreshIn(t, db, actor, observed(cloud, "p-1", "alpha",
+			map[string]any{"domain_id": "d-1", "parent_id": "d-1"}))
+		if err != nil {
+			t.Fatalf("Refresh() error = %v, want nil", err)
+		}
+		if outcome != projects.OutcomeUpdated {
+			t.Errorf("Refresh() outcome = %s, want %s", outcome, projects.OutcomeUpdated)
+		}
+		if updated.Name != (pgtype.Text{String: "alpha", Valid: true}) {
+			t.Errorf("Refresh() stored the name %+v, want alpha", updated.Name)
+		}
+		assertMetadata(t, updated, `{"contract": "c-7", "keystone": {"domain_id": "d-1", "parent_id": "d-1"}}`)
+		want := []auditEntry{
+			{actor: actor, action: actionCreate, objectType: auditObject},
+			{actor: actor, action: "projects.update", objectType: auditObject},
+		}
+		if got := auditEntries(t, db, stored.ID.String()); !reflect.DeepEqual(got, want) {
+			t.Errorf("the audit entries = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("refuses a row whose metadata is no object", func(t *testing.T) {
+		const (
+			cloud = "os-refresh-array"
+			actor = "refresh-array"
+		)
+		insertProject(t, db, cloud, "p-2", `[]`)
+
+		_, _, err := refreshIn(t, db, actor, observed(cloud, "p-2", "beta",
+			map[string]any{"domain_id": "d-1", "parent_id": "d-1"}))
+		if err == nil || !strings.HasPrefix(err.Error(), "reading the metadata of (") {
+			t.Fatalf("Refresh() error = %v, want one starting with %q", err, "reading the metadata of (")
+		}
+		if got := auditRowsOf(t, db, actor); got != 0 {
+			t.Errorf("the refused refresh wrote %d audit rows, want 0", got)
+		}
+	})
+
+	t.Run("registers a pair two transactions refresh at once exactly once", func(t *testing.T) {
+		const (
+			cloud = "os-refresh-race"
+			actor = "refresh-race"
+		)
+		o := observed(cloud, "p-1", "alpha", map[string]any{"domain_id": "d-1", "parent_id": nil})
+
+		start := make(chan struct{})
+		outcomes := make([]projects.Outcome, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range 2 {
+			wg.Go(func() {
+				<-start
+				outcomes[i], _, errs[i] = refreshIn(t, db, actor, o)
+			})
+		}
+		close(start)
+		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Errorf("Refresh() %d error = %v, want nil", i, err)
+			}
+		}
+		slices.Sort(outcomes)
+		if want := []projects.Outcome{projects.OutcomeRegistered, projects.OutcomeUnchanged}; !slices.Equal(outcomes, want) {
+			t.Errorf("the outcomes = %v, want %v", outcomes, want)
+		}
+		if got := projectRows(t, db, cloud, "p-1"); got != 1 {
+			t.Errorf("the registry holds %d rows of the pair, want 1", got)
+		}
+	})
+}
+
+// TestRefreshCloud drives the refresh of a whole cloud's listing, which the
+// sync's project step runs. The subtests share one database and work in a cloud
+// of their own.
+func TestRefreshCloud(t *testing.T) {
+	db := storetest.NewDB(t)
+
+	t.Run("refuses an item of another cloud before it writes anything", func(t *testing.T) {
+		const cloud = "os-refresh-cloud-mixed"
+		items := []projects.Observed{
+			observed(cloud, "p-1", "alpha", map[string]any{"domain_id": "d-1", "parent_id": nil}),
+			observed("os-refresh-cloud-other", "p-2", "beta", map[string]any{"domain_id": "d-1", "parent_id": nil}),
+		}
+
+		_, _, err := refreshCloudIn(t, db, "refresh-cloud-mixed", cloud, items)
+		if err == nil {
+			t.Fatal("RefreshCloud() error = nil, want one naming both clouds")
+		}
+		for _, name := range []string{cloud, "os-refresh-cloud-other"} {
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("RefreshCloud() error = %q, want it to name %s", err, name)
+			}
+		}
+		if got := projectRows(t, db, cloud, "p-1"); got != 0 {
+			t.Errorf("the registry holds %d rows of (%s, p-1), want 0", got, cloud)
+		}
+	})
+
+	t.Run("refuses a row whose metadata is no object", func(t *testing.T) {
+		const cloud = "os-refresh-cloud-array"
+		insertProject(t, db, cloud, "p-2", `[]`)
+
+		_, _, err := refreshCloudIn(t, db, "refresh-cloud-array", cloud, []projects.Observed{
+			observed(cloud, "p-2", "beta", map[string]any{"domain_id": "d-1", "parent_id": nil}),
+		})
+		if err == nil || !strings.HasPrefix(err.Error(), "reading the metadata of (") {
+			t.Fatalf("RefreshCloud() error = %v, want one starting with %q", err, "reading the metadata of (")
+		}
+	})
+
+	t.Run("does nothing for an empty listing", func(t *testing.T) {
+		registered, updated, err := refreshCloudIn(t, db, "refresh-cloud-empty", "os-refresh-cloud-empty", nil)
+		if registered != 0 || updated != 0 || err != nil {
+			t.Errorf("RefreshCloud() = %d, %d, %v, want 0, 0, nil", registered, updated, err)
+		}
+	})
+
+	t.Run("counts what it registered and what it updated", func(t *testing.T) {
+		const cloud = "os-refresh-cloud-counts"
+		insertProject(t, db, cloud, "p-1", `{}`)
+		facts := map[string]any{"domain_id": "d-1", "parent_id": nil}
+
+		registered, updated, err := refreshCloudIn(t, db, "refresh-cloud-counts", cloud, []projects.Observed{
+			observed(cloud, "p-1", "alpha", facts),
+			observed(cloud, "p-2", "beta", facts),
+			observed(cloud, "p-3", "gamma", facts),
+		})
+		if registered != 2 || updated != 1 || err != nil {
+			t.Errorf("RefreshCloud() = %d, %d, %v, want 2, 1, nil", registered, updated, err)
+		}
+	})
+}
+
+// observed is one project of cloud as the identity service reports it, stored
+// under the member the OpenStack adapter names.
+func observed(cloud, externalID, name string, facts map[string]any) projects.Observed {
+	return projects.Observed{
+		Platform: platform, Cloud: cloud, ExternalID: externalID, Name: name,
+		FactsMember: factsMember, Facts: facts,
+	}
+}
+
+// refreshIn runs one Refresh in a transaction of its own.
+func refreshIn(t *testing.T, db storetest.DB, actor string, o projects.Observed,
+) (projects.Outcome, sqlcgen.Project, error) {
+	t.Helper()
+
+	var (
+		outcome projects.Outcome
+		stored  sqlcgen.Project
+	)
+	err := db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
+		var err error
+		outcome, stored, err = projects.Refresh(t.Context(), sqlcgen.New(tx), actor, o)
+		return err
+	})
+	return outcome, stored, err
+}
+
+// refreshCloudIn runs one RefreshCloud in a transaction of its own.
+func refreshCloudIn(t *testing.T, db storetest.DB, actor, cloud string, items []projects.Observed,
+) (registered, updated int, err error) {
+	t.Helper()
+
+	err = db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
+		var err error
+		registered, updated, err = projects.RefreshCloud(t.Context(), sqlcgen.New(tx), actor, cloud, items)
+		return err
+	})
+	return registered, updated, err
+}
+
+// insertProject writes a registry row past Register, which is how a test
+// stores metadata no path of the service would write.
+func insertProject(t *testing.T, db storetest.DB, cloud, externalID, metadata string) {
+	t.Helper()
+
+	if _, err := sqlcgen.New(db.Store.Pool()).InsertProject(t.Context(), sqlcgen.InsertProjectParams{
+		Platform: platform, Cloud: cloud, ExternalID: externalID, Metadata: []byte(metadata),
+	}); err != nil {
+		t.Fatalf("InsertProject(%s, %s) error = %v, want nil", cloud, externalID, err)
+	}
+}
+
+// assertMetadata fails the test unless the row's metadata is the JSON value
+// want spells, whatever order and spacing the database stored it in.
+func assertMetadata(t *testing.T, row sqlcgen.Project, want string) {
+	t.Helper()
+
+	var got, expected any
+	if err := json.Unmarshal(row.Metadata, &got); err != nil {
+		t.Fatalf("decoding the stored metadata %s: %v", row.Metadata, err)
+	}
+	if err := json.Unmarshal([]byte(want), &expected); err != nil {
+		t.Fatalf("decoding the wanted metadata %s: %v", want, err)
+	}
+	if !reflect.DeepEqual(got, expected) {
+		t.Errorf("the stored metadata = %s, want %s", row.Metadata, want)
+	}
 }
 
 // registerIn runs one registration in a transaction of its own and answers what

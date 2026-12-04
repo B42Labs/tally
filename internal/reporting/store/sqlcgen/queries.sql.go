@@ -643,6 +643,32 @@ func (q *Queries) GetProject(ctx context.Context, id uuid.UUID) (Project, error)
 	return i, err
 }
 
+const getProjectByKey = `-- name: GetProjectByKey :one
+SELECT id, platform, cloud, external_id, name, metadata, created_at
+FROM projects
+WHERE cloud = $1 AND external_id = $2
+`
+
+type GetProjectByKeyParams struct {
+	Cloud      string
+	ExternalID string
+}
+
+func (q *Queries) GetProjectByKey(ctx context.Context, arg GetProjectByKeyParams) (Project, error) {
+	row := q.db.QueryRow(ctx, getProjectByKey, arg.Cloud, arg.ExternalID)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.Platform,
+		&i.Cloud,
+		&i.ExternalID,
+		&i.Name,
+		&i.Metadata,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getProjectRefsByIDs = `-- name: GetProjectRefsByIDs :many
 SELECT id, cloud, external_id
 FROM projects
@@ -1548,6 +1574,41 @@ func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]P
 	return items, nil
 }
 
+const listProjectsOfCloud = `-- name: ListProjectsOfCloud :many
+SELECT id, platform, cloud, external_id, name, metadata, created_at
+FROM projects
+WHERE cloud = $1
+ORDER BY external_id
+`
+
+func (q *Queries) ListProjectsOfCloud(ctx context.Context, cloud string) ([]Project, error) {
+	rows, err := q.db.Query(ctx, listProjectsOfCloud, cloud)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Project
+	for rows.Next() {
+		var i Project
+		if err := rows.Scan(
+			&i.ID,
+			&i.Platform,
+			&i.Cloud,
+			&i.ExternalID,
+			&i.Name,
+			&i.Metadata,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRejectedEvents = `-- name: ListRejectedEvents :many
 SELECT id, received_at, reason, raw
 FROM rejected_events
@@ -1766,6 +1827,17 @@ SELECT pg_advisory_xact_lock(hashtextextended('project_relations:attributing', 0
 // cannot each pass the cycle walk and leave a cycle behind.
 func (q *Queries) LockAttributingRelations(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockAttributingRelations)
+	return err
+}
+
+const lockProjectRefresh = `-- name: LockProjectRefresh :exec
+SELECT pg_advisory_xact_lock(hashtextextended('projects:refresh:' || $1::text, 0))
+`
+
+// Serializes the refreshes of one cloud's registry rows, so a sync and a
+// notification never insert the same pair at once.
+func (q *Queries) LockProjectRefresh(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, lockProjectRefresh, dollar_1)
 	return err
 }
 

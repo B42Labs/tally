@@ -269,6 +269,22 @@ SET name = COALESCE(sqlc.narg('name'), name),
 WHERE id = $1
 RETURNING id, platform, cloud, external_id, name, metadata, created_at;
 
+-- name: GetProjectByKey :one
+SELECT id, platform, cloud, external_id, name, metadata, created_at
+FROM projects
+WHERE cloud = $1 AND external_id = $2;
+
+-- name: ListProjectsOfCloud :many
+SELECT id, platform, cloud, external_id, name, metadata, created_at
+FROM projects
+WHERE cloud = $1
+ORDER BY external_id;
+
+-- Serializes the refreshes of one cloud's registry rows, so a sync and a
+-- notification never insert the same pair at once.
+-- name: LockProjectRefresh :exec
+SELECT pg_advisory_xact_lock(hashtextextended('projects:refresh:' || $1::text, 0));
+
 -- A NULL valid_from means the relation starts when it is written, which is what
 -- a request that names no start asks for.
 -- name: InsertProjectRelation :one
