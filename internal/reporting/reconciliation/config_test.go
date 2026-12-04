@@ -226,3 +226,66 @@ func TestLoadConfigRejectsInvalidEntries(t *testing.T) {
 		})
 	}
 }
+
+// listingStub is a stubAdapter that also lists projects. LoadConfig asks
+// whether an adapter implements ProjectLister and calls none of its methods.
+type listingStub struct {
+	stubAdapter
+}
+
+func (listingStub) ProjectFactsMember() string { return "keystone" }
+
+func (listingStub) ListProjects(context.Context, map[string]any) ([]reconciliation.ObservedProject, error) {
+	return nil, nil
+}
+
+func (listingStub) Project(context.Context, map[string]any, string) (reconciliation.ObservedProject, error) {
+	return reconciliation.ObservedProject{}, nil
+}
+
+func TestLoadConfigRegistersProjectsOnlyThroughALister(t *testing.T) {
+	adapters := map[string]reconciliation.Adapter{
+		"openstack": listingStub{stubAdapter{platform: "openstack"}},
+		"plain":     stubAdapter{platform: "openstack"},
+	}
+
+	t.Run("refuses register_projects on an adapter that lists no projects", func(t *testing.T) {
+		path := writeConfig(t, `clouds:
+  - cloud: os-prod-eu1
+    platform: openstack
+    adapter: plain
+    register_projects: true
+`)
+
+		_, err := reconciliation.LoadConfig(path, adapters)
+		want := `cloud "os-prod-eu1": adapter "plain" cannot register projects`
+		if err == nil || err.Error() != want {
+			t.Fatalf("LoadConfig() error = %v, want %q", err, want)
+		}
+	})
+
+	t.Run("reads the switch on an adapter that lists projects, and false without it", func(t *testing.T) {
+		path := writeConfig(t, `clouds:
+  - cloud: os-prod-eu1
+    platform: openstack
+    adapter: openstack
+    register_projects: true
+  - cloud: os-prod-eu2
+    platform: openstack
+    adapter: openstack
+  - cloud: os-prod-eu3
+    platform: openstack
+    adapter: plain
+`)
+
+		cfg, err := reconciliation.LoadConfig(path, adapters)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v, want nil", err)
+		}
+		for i, want := range []bool{true, false, false} {
+			if got := cfg.Clouds[i].RegisterProjects; got != want {
+				t.Errorf("Clouds[%d].RegisterProjects = %t, want %t", i, got, want)
+			}
+		}
+	})
+}

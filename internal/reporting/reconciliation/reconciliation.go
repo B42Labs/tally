@@ -27,12 +27,14 @@
 // forever, because nothing is left to rewrite the row. The advisory lock that
 // guards the cloud is session-scoped, so the database drops it when the
 // connection dies and the next run of that cloud proceeds; the stale row is a
-// signal for an operator, not a gate. A sync writes no audit row by design:
-// sync_runs is the operational record, and the same run kept in two places
-// would only drift apart. That is a deliberate deviation from the rebuild
-// handler in internal/reporting/httpapi/rebuild.go, which does audit, because a
-// rebuild is an operator's manual act on the projection while a sync is the
-// service's own schedule.
+// signal for an operator, not a gate. A sync writes no audit row for its
+// corrections by design: sync_runs is the operational record, and the same run
+// kept in two places would only drift apart. That is a deliberate deviation
+// from the rebuild handler in internal/reporting/httpapi/rebuild.go, which does
+// audit, because a rebuild is an operator's manual act on the projection while
+// a sync is the service's own schedule. The registry rows a run's project step
+// writes are audited all the same, under the actor internal, like every write
+// to the registry.
 //
 // The normative specification is roadmap/01-phase-1-core-platform-openstack.md,
 // WP 1.10.
@@ -56,6 +58,14 @@ var ErrUnknownCloud = errors.New("the configuration names no such cloud")
 // two overlapping observations, so the second one steps aside rather than
 // queuing behind the first: the cron job that asked for it comes back anyway.
 var ErrAlreadyRunning = errors.New("a sync of this cloud is already running")
+
+// ErrProjectNotFound is what ProjectLister.Project wraps for an id the platform
+// does not hold as a project.
+var ErrProjectNotFound = errors.New("the cloud holds no such project")
+
+// ErrNotRegistering is what a refresh of one project returns for a cloud whose
+// entry does not set register_projects, or whose adapter lists no projects.
+var ErrNotRegistering = errors.New("the configuration does not register the projects of this cloud")
 
 // ObservedResource is one resource as the platform reported it. The adapter has
 // already normalized it, so State and Size speak Tally's vocabulary and the
@@ -128,6 +138,28 @@ type SizeNamer interface {
 	// reports for it. The framework calls it after ListResources finished
 	// without ending the run, so the account's scope is already proven.
 	SizeNames(ctx context.Context, cfg map[string]any) (map[SizeValue]string, error)
+}
+
+// ObservedProject is one project as the platform's identity service reports it.
+type ObservedProject struct {
+	ExternalID string         // the project as the platform names it
+	Name       string         // what the platform calls it
+	Facts      map[string]any // stored under the member ProjectFactsMember names
+}
+
+// ProjectLister is the optional part of an adapter that reads the projects of
+// its platform, which is what a cloud whose entry sets register_projects
+// registers. The framework detects it with a type assertion, the way it detects
+// SizeNamer.
+type ProjectLister interface {
+	// ProjectFactsMember is the metadata member of a registry row the facts of
+	// an observed project are stored under.
+	ProjectFactsMember() string
+	// ListProjects lists every project of cfg's cloud.
+	ListProjects(ctx context.Context, cfg map[string]any) ([]ObservedProject, error)
+	// Project reads one project of cfg's cloud. It returns an error wrapping
+	// ErrProjectNotFound for an id the platform does not hold as a project.
+	Project(ctx context.Context, cfg map[string]any, externalID string) (ObservedProject, error)
 }
 
 // EnumerationError reports that one resource type could not be fully

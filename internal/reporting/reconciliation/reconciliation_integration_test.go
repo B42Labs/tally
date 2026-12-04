@@ -25,6 +25,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/projection"
+	"github.com/b42labs/tally/internal/reporting/projects"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/registry"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
@@ -2206,6 +2207,281 @@ func TestSyncCounts(t *testing.T) {
 	})
 }
 
+// factsMember is the metadata member the listing fakes store their facts
+// under, the one the OpenStack adapter names.
+const factsMember = "keystone"
+
+// TestSyncRegistersProjects holds a sync to the projects a listing adapter
+// reports on a cloud whose entry sets register_projects: they are registered,
+// a changed one is updated, an absent one is left alone, and a listing the run
+// cannot store writes nothing while the resource corrections of the same run
+// stay.
+func TestSyncRegistersProjects(t *testing.T) {
+	db := storetest.NewDB(t)
+	pipeline := ingest.New(registry.New(), false, nil, nil)
+	facts := keystoneFacts("d-1", "d-1")
+
+	t.Run("registers the listed projects and leaves them alone on the next run", func(t *testing.T) {
+		const cloud = "os-projects-register"
+		lister := listing(listed("p-1", "alpha", facts), listed("p-2", "beta", facts))
+		syncer := registeringSyncer(db, pipeline, cloud, lister)
+
+		res := mustSync(t, syncer, cloud)
+
+		assertRun(t, db, res, statusCompleted)
+		assertStoredProjects(t, db, res, 2, 0)
+		stored := projectsOf(t, db, cloud)
+		if len(stored) != 2 {
+			t.Fatalf("the registry holds %d projects of %s, want 2", len(stored), cloud)
+		}
+		for i, name := range []string{"alpha", "beta"} {
+			if stored[i].Platform != platform || stored[i].Name != (pgtype.Text{String: name, Valid: true}) {
+				t.Errorf("project %d = (%s, %+v), want (%s, %s)", i, stored[i].Platform, stored[i].Name,
+					platform, name)
+			}
+			assertMetadata(t, stored[i], `{"keystone": {"domain_id": "d-1", "parent_id": "d-1"}}`)
+		}
+		want := []string{"internal projects.create", "internal projects.create"}
+		if got := projectAudits(t, db, cloud); !slices.Equal(got, want) {
+			t.Errorf("the audit rows of %s = %v, want %v", cloud, got, want)
+		}
+
+		res = mustSync(t, syncer, cloud)
+
+		assertStoredProjects(t, db, res, 0, 0)
+		if got := projectAudits(t, db, cloud); !slices.Equal(got, want) {
+			t.Errorf("the audit rows of %s after the second run = %v, want %v", cloud, got, want)
+		}
+	})
+
+	t.Run("replaces a hand-set name and keeps the other metadata members", func(t *testing.T) {
+		const cloud = "os-projects-rename"
+		insertProject(t, db, cloud, "p-1", "Customer A", `{"contract": "c-7"}`)
+		lister := listing(listed("p-1", "alpha", facts))
+
+		res := mustSync(t, registeringSyncer(db, pipeline, cloud, lister), cloud)
+
+		assertStoredProjects(t, db, res, 0, 1)
+		stored := projectOf(t, db, cloud, "p-1")
+		if stored.Name != (pgtype.Text{String: "alpha", Valid: true}) {
+			t.Errorf("the name = %+v, want alpha", stored.Name)
+		}
+		assertMetadata(t, stored, `{"contract": "c-7", "keystone": {"domain_id": "d-1", "parent_id": "d-1"}}`)
+		if got, want := projectAudits(t, db, cloud), []string{"internal projects.update"}; !slices.Equal(got, want) {
+			t.Errorf("the audit rows of %s = %v, want %v", cloud, got, want)
+		}
+	})
+
+	t.Run("updates a project whose parent alone changed", func(t *testing.T) {
+		const cloud = "os-projects-parent"
+		lister := listing(listed("p-1", "alpha", facts), listed("p-2", "beta", facts))
+		syncer := registeringSyncer(db, pipeline, cloud, lister)
+		mustSync(t, syncer, cloud)
+
+		lister.projects = []reconciliation.ObservedProject{
+			listed("p-1", "alpha", facts), listed("p-2", "beta", keystoneFacts("d-1", "p-1")),
+		}
+		res := mustSync(t, syncer, cloud)
+
+		assertStoredProjects(t, db, res, 0, 1)
+		assertMetadata(t, projectOf(t, db, cloud, "p-2"),
+			`{"keystone": {"domain_id": "d-1", "parent_id": "p-1"}}`)
+	})
+
+	t.Run("leaves a project the listing no longer names as it is", func(t *testing.T) {
+		const cloud = "os-projects-absent"
+		insertProject(t, db, cloud, "p-9", "gone", `{"keystone": {"domain_id": "d-1", "parent_id": null}}`)
+		before := projectOf(t, db, cloud, "p-9")
+
+		res := mustSync(t, registeringSyncer(db, pipeline, cloud, listing(listed("p-1", "alpha", facts))), cloud)
+
+		assertStoredProjects(t, db, res, 1, 0)
+		if after := projectOf(t, db, cloud, "p-9"); !reflect.DeepEqual(after, before) {
+			t.Errorf("the row of p-9 = %+v, want it unchanged at %+v", after, before)
+		}
+	})
+
+	t.Run("writes nothing for an empty listing", func(t *testing.T) {
+		const cloud = "os-projects-empty"
+
+		res := mustSync(t, registeringSyncer(db, pipeline, cloud, listing()), cloud)
+
+		assertRun(t, db, res, statusCompleted)
+		assertStoredProjects(t, db, res, 0, 0)
+		if stored := projectsOf(t, db, cloud); len(stored) != 0 {
+			t.Errorf("the registry holds %d projects of %s, want none", len(stored), cloud)
+		}
+	})
+
+	t.Run("fails the run on a failed listing and keeps its corrections", func(t *testing.T) {
+		const cloud = "os-projects-listing-down"
+		lister := listing()
+		lister.fakeAdapter = &fakeAdapter{
+			types: []string{typeShare},
+			steps: stream(seen(typeShare, "share-1", projectA, "available", map[string]any{"size_gb": 1})),
+		}
+		lister.listErr = errors.New("keystone answered 503")
+
+		res, err := registeringSyncer(db, pipeline, cloud, lister).Sync(t.Context(), cloud, nil)
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the failed listing")
+		}
+
+		assertRun(t, db, res, statusFailed)
+		want := "listing the projects of " + cloud + ": keystone answered 503"
+		if !slices.Contains(res.Stats.Errors, want) {
+			t.Errorf("stats.errors = %q, want it to hold %q", res.Stats.Errors, want)
+		}
+		assertStoredProjects(t, db, res, 0, 0)
+		if res.Stats.Created != 1 || len(rows(t, db, cloud)) != 1 {
+			t.Errorf("the run created %d resources and the projection holds %d rows, want 1 and 1",
+				res.Stats.Created, len(rows(t, db, cloud)))
+		}
+	})
+
+	t.Run("refuses a listing it cannot store", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			projects []reconciliation.ObservedProject
+			want     string
+		}{
+			{
+				name:     "a project without a name",
+				projects: []reconciliation.ObservedProject{listed("p-3", "", facts)},
+				want:     `the adapter reported an incomplete project (external id "p-3", name "")`,
+			},
+			{
+				name:     "a project listed twice",
+				projects: []reconciliation.ObservedProject{listed("p-1", "alpha", facts), listed("p-1", "alpha", facts)},
+				want:     `the adapter reported the project "p-1" twice`,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				cloud := "os-projects-refused-" + strings.ReplaceAll(tt.name, " ", "-")
+				lister := listing(tt.projects...)
+
+				res, err := registeringSyncer(db, pipeline, cloud, lister).Sync(t.Context(), cloud, nil)
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("Sync() error = %v, want one naming %q", err, tt.want)
+				}
+
+				assertRun(t, db, res, statusFailed)
+				if stored := projectsOf(t, db, cloud); len(stored) != 0 {
+					t.Errorf("the registry holds %d projects of %s, want none", len(stored), cloud)
+				}
+			})
+		}
+	})
+
+	t.Run("rolls the whole listing back on a row it cannot read", func(t *testing.T) {
+		const cloud = "os-projects-rollback"
+		insertProject(t, db, cloud, "p-2", "beta", `[]`)
+		lister := listing(listed("p-1", "alpha", facts), listed("p-2", "beta", facts))
+
+		res, err := registeringSyncer(db, pipeline, cloud, lister).Sync(t.Context(), cloud, nil)
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the unreadable metadata")
+		}
+
+		assertRun(t, db, res, statusFailed)
+		prefix := "registering the projects of " + cloud + ": reading the metadata of (" + cloud + ", p-2)"
+		if len(res.Stats.Errors) != 1 || !strings.HasPrefix(res.Stats.Errors[0], prefix) {
+			t.Errorf("stats.errors = %q, want one starting with %q", res.Stats.Errors, prefix)
+		}
+		assertStoredProjects(t, db, res, 0, 0)
+		if got := projectRowsOf(t, db, cloud, "p-1"); got != 0 {
+			t.Errorf("the registry holds %d rows of p-1, want none after the rollback", got)
+		}
+	})
+
+	t.Run("asks nothing of the lister on a cloud without the switch", func(t *testing.T) {
+		const cloud = "os-projects-off"
+		lister := listing(listed("p-1", "alpha", facts))
+
+		res := mustSync(t, newSyncer(t, db, pipeline, cloud, lister), cloud)
+
+		assertRun(t, db, res, statusCompleted)
+		if lister.lists != 0 {
+			t.Errorf("ListProjects() was called %d times, want never", lister.lists)
+		}
+		assertStoredProjects(t, db, res, 0, 0)
+	})
+}
+
+// TestRefreshProject drives the refresh of one project at a caller's request,
+// which the project-refreshes route runs.
+func TestRefreshProject(t *testing.T) {
+	db := storetest.NewDB(t)
+	pipeline := ingest.New(registry.New(), false, nil, nil)
+	facts := keystoneFacts("d-1", "d-1")
+
+	t.Run("refuses a cloud it cannot refresh a project of", func(t *testing.T) {
+		const cloud = "os-refresh-off"
+		lister := listing(listed("p-1", "alpha", facts))
+
+		_, _, err := registeringSyncer(db, pipeline, cloud, lister).RefreshProject(t.Context(),
+			"os-refresh-unknown", "p-1", "test")
+		if !errors.Is(err, reconciliation.ErrUnknownCloud) {
+			t.Errorf("RefreshProject() of an unknown cloud error = %v, want %v", err, reconciliation.ErrUnknownCloud)
+		}
+
+		_, _, err = newSyncer(t, db, pipeline, cloud, lister).RefreshProject(t.Context(), cloud, "p-1", "test")
+		if !errors.Is(err, reconciliation.ErrNotRegistering) {
+			t.Errorf("RefreshProject() without the switch error = %v, want %v", err, reconciliation.ErrNotRegistering)
+		}
+	})
+
+	t.Run("passes on a project the cloud does not hold", func(t *testing.T) {
+		const cloud = "os-refresh-missing"
+
+		_, _, err := registeringSyncer(db, pipeline, cloud, listing()).RefreshProject(t.Context(), cloud, "p-9", "test")
+		if !errors.Is(err, reconciliation.ErrProjectNotFound) {
+			t.Errorf("RefreshProject() error = %v, want %v", err, reconciliation.ErrProjectNotFound)
+		}
+		if got := projectRowsOf(t, db, cloud, "p-9"); got != 0 {
+			t.Errorf("the registry holds %d rows of p-9, want none", got)
+		}
+	})
+
+	t.Run("registers a project and then leaves it unchanged", func(t *testing.T) {
+		const (
+			cloud = "os-refresh-twice"
+			actor = "6f0d3c2a-1b4e-4c5d-8e9f-0a1b2c3d4e5f"
+		)
+		syncer := registeringSyncer(db, pipeline, cloud, listing(listed("p-4", "delta", facts)))
+
+		for _, want := range []projects.Outcome{projects.OutcomeRegistered, projects.OutcomeUnchanged} {
+			outcome, stored, err := syncer.RefreshProject(t.Context(), cloud, "p-4", actor)
+			if err != nil {
+				t.Fatalf("RefreshProject() error = %v, want nil", err)
+			}
+			if outcome != want || stored.ExternalID != "p-4" {
+				t.Errorf("RefreshProject() = (%s, %s), want (%s, p-4)", outcome, stored.ExternalID, want)
+			}
+		}
+		if got, want := projectAudits(t, db, cloud), []string{actor + " projects.create"}; !slices.Equal(got, want) {
+			t.Errorf("the audit rows of %s = %v, want %v", cloud, got, want)
+		}
+	})
+
+	t.Run("refuses an answer for another project", func(t *testing.T) {
+		const cloud = "os-refresh-other"
+		lister := listing()
+		lister.byID = map[string]reconciliation.ObservedProject{"p-5": listed("p-6", "zeta", facts)}
+
+		_, _, err := registeringSyncer(db, pipeline, cloud, lister).RefreshProject(t.Context(), cloud, "p-5", "test")
+		if err == nil || !strings.Contains(err.Error(), "incomplete project") {
+			t.Errorf("RefreshProject() error = %v, want one naming an incomplete project", err)
+		}
+		for _, id := range []string{"p-5", "p-6"} {
+			if got := projectRowsOf(t, db, cloud, id); got != 0 {
+				t.Errorf("the registry holds %d rows of %s, want none", got, id)
+			}
+		}
+	})
+}
+
 // step is one entry of a scripted stream: a resource the platform holds, an
 // error it answers with, or a crash in the middle of the listing.
 type step struct {
@@ -2303,6 +2579,188 @@ type namingAdapter struct {
 func (a *namingAdapter) SizeNames(context.Context, map[string]any,
 ) (map[reconciliation.SizeValue]string, error) {
 	return a.names, a.namesErr
+}
+
+// listingAdapter is a fake that also lists projects, the way the adapter of a
+// cloud whose entry sets register_projects does. What it lists, what it answers
+// for one id, and whether either fails is scripted per subtest; a project it
+// lists is answered for its id unless byID says otherwise.
+type listingAdapter struct {
+	*fakeAdapter
+	projects []reconciliation.ObservedProject
+	listErr  error
+	byID     map[string]reconciliation.ObservedProject
+	getErr   error
+
+	// lists counts the calls of ListProjects, which is how a run that must not
+	// ask for the projects is held to that.
+	lists int
+}
+
+// listing is a listing fake over an empty inventory that lists projects.
+func listing(projects ...reconciliation.ObservedProject) *listingAdapter {
+	return &listingAdapter{fakeAdapter: &fakeAdapter{types: []string{typeShare}}, projects: projects}
+}
+
+func (a *listingAdapter) ProjectFactsMember() string { return factsMember }
+
+func (a *listingAdapter) ListProjects(context.Context, map[string]any,
+) ([]reconciliation.ObservedProject, error) {
+	a.lists++
+	return slices.Clone(a.projects), a.listErr
+}
+
+func (a *listingAdapter) Project(_ context.Context, _ map[string]any, externalID string,
+) (reconciliation.ObservedProject, error) {
+	if a.getErr != nil {
+		return reconciliation.ObservedProject{}, a.getErr
+	}
+	if project, ok := a.byID[externalID]; ok {
+		return project, nil
+	}
+	for _, project := range a.projects {
+		if project.ExternalID == externalID {
+			return project, nil
+		}
+	}
+	return reconciliation.ObservedProject{}, fmt.Errorf("no project %s: %w", externalID,
+		reconciliation.ErrProjectNotFound)
+}
+
+// listed is one project as the identity service reports it.
+func listed(externalID, name string, facts map[string]any) reconciliation.ObservedProject {
+	return reconciliation.ObservedProject{ExternalID: externalID, Name: name, Facts: facts}
+}
+
+// keystoneFacts is what the OpenStack adapter reports about a project beside
+// its name.
+func keystoneFacts(domainID, parentID string) map[string]any {
+	return map[string]any{"domain_id": domainID, "parent_id": parentID}
+}
+
+// registeringSyncer builds a Syncer like newSyncer does, over a cloud whose
+// entry sets register_projects.
+func registeringSyncer(db storetest.DB, pipeline *ingest.Pipeline, cloud string,
+	fake reconciliation.Adapter,
+) *reconciliation.Syncer {
+	cfg := reconciliation.Config{Clouds: []reconciliation.CloudConfig{{
+		Cloud: cloud, Platform: platform, Adapter: adapterName, RegisterProjects: true,
+	}}}
+	return reconciliation.New(db.Store, pipeline, cfg,
+		map[string]reconciliation.Adapter{adapterName: fake},
+		func() time.Time { return pollTime }, 0, nil)
+}
+
+// assertStoredProjects fails the test unless the stored stats document of the
+// run carries these project counts.
+func assertStoredProjects(t *testing.T, db storetest.DB, res reconciliation.Result, registered, updated int) {
+	t.Helper()
+
+	var raw map[string]any
+	if err := json.Unmarshal(runRow(t, db, res.RunID).Stats, &raw); err != nil {
+		t.Fatalf("decoding the stored stats: %v", err)
+	}
+	want := map[string]any{"registered": float64(registered), "updated": float64(updated)}
+	if !reflect.DeepEqual(raw["projects"], want) {
+		t.Errorf("stored projects = %v, want %v", raw["projects"], want)
+	}
+}
+
+// insertProject writes a registry row past the registration, which is how a
+// test stores a project an operator registered by hand or metadata no path of
+// the service would write.
+func insertProject(t *testing.T, db storetest.DB, cloud, externalID, name, metadata string) {
+	t.Helper()
+
+	if _, err := sqlcgen.New(db.Store.Pool()).InsertProject(t.Context(), sqlcgen.InsertProjectParams{
+		Platform: platform, Cloud: cloud, ExternalID: externalID,
+		Name: pgtype.Text{String: name, Valid: true}, Metadata: []byte(metadata),
+	}); err != nil {
+		t.Fatalf("InsertProject(%s, %s) error = %v, want nil", cloud, externalID, err)
+	}
+}
+
+// projectsOf is every registry row of cloud, ordered by external id.
+func projectsOf(t *testing.T, db storetest.DB, cloud string) []sqlcgen.Project {
+	t.Helper()
+
+	found, err := sqlcgen.New(db.Store.Pool()).ListProjectsOfCloud(t.Context(), cloud)
+	if err != nil {
+		t.Fatalf("listing the projects of %s: %v", cloud, err)
+	}
+	return found
+}
+
+// projectOf is the registry row of one project, which the subtest expects to
+// exist.
+func projectOf(t *testing.T, db storetest.DB, cloud, externalID string) sqlcgen.Project {
+	t.Helper()
+
+	row, err := sqlcgen.New(db.Store.Pool()).GetProjectByKey(t.Context(),
+		sqlcgen.GetProjectByKeyParams{Cloud: cloud, ExternalID: externalID})
+	if err != nil {
+		t.Fatalf("reading the project (%s, %s): %v", cloud, externalID, err)
+	}
+	return row
+}
+
+// projectRowsOf counts the registry rows of one pair.
+func projectRowsOf(t *testing.T, db storetest.DB, cloud, externalID string) int {
+	t.Helper()
+
+	var found int
+	if err := db.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM projects WHERE cloud = $1 AND external_id = $2`, cloud, externalID,
+	).Scan(&found); err != nil {
+		t.Fatalf("counting the rows of (%s, %s): %v", cloud, externalID, err)
+	}
+	return found
+}
+
+// projectAudits is every audit row written about a registry row of cloud, as
+// "<actor> <action>", oldest first.
+func projectAudits(t *testing.T, db storetest.DB, cloud string) []string {
+	t.Helper()
+
+	found, err := db.Store.Pool().Query(t.Context(),
+		`SELECT actor || ' ' || action FROM audit_log
+		 WHERE object_type = 'projects'
+		   AND object_id IN (SELECT id::text FROM projects WHERE cloud = $1)
+		 ORDER BY id`, cloud)
+	if err != nil {
+		t.Fatalf("reading the audit rows of %s: %v", cloud, err)
+	}
+	defer found.Close()
+
+	var entries []string
+	for found.Next() {
+		var entry string
+		if err := found.Scan(&entry); err != nil {
+			t.Fatalf("scanning an audit row: %v", err)
+		}
+		entries = append(entries, entry)
+	}
+	if err := found.Err(); err != nil {
+		t.Fatalf("reading the audit rows of %s: %v", cloud, err)
+	}
+	return entries
+}
+
+// assertMetadata fails the test unless the row's metadata is the JSON value
+// want spells, whatever order and spacing the database stored it in.
+func assertMetadata(t *testing.T, row sqlcgen.Project, want string) {
+	t.Helper()
+
+	var got, expected any
+	if err := json.Unmarshal(row.Metadata, &got); err != nil {
+		t.Fatalf("decoding the stored metadata %s: %v", row.Metadata, err)
+	}
+	if err := json.Unmarshal([]byte(want), &expected); err != nil {
+		t.Fatalf("decoding the wanted metadata %s: %v", want, err)
+	}
+	if !reflect.DeepEqual(got, expected) {
+		t.Errorf("the stored metadata = %s, want %s", row.Metadata, want)
+	}
 }
 
 // seen is a live resource as the platform reports it.
