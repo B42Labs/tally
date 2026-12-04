@@ -82,7 +82,9 @@ password, called `os-prod-eu1-password` in the steps.
        {"service": "block-storage", "method": "GET", "path": "/**/types"},
        {"service": "network", "method": "GET", "path": "/**/floatingips"},
        {"service": "image", "method": "GET", "path": "/**/images"},
-       {"service": "load-balancer", "method": "GET", "path": "/**/lbaas/loadbalancers"}
+       {"service": "load-balancer", "method": "GET", "path": "/**/lbaas/loadbalancers"},
+       {"service": "identity", "method": "GET", "path": "/**/projects"},
+       {"service": "identity", "method": "GET", "path": "/**/projects/*"}
      ]' \
      -f yaml -c id -c secret \
      tally-reconciliation
@@ -97,12 +99,19 @@ password, called `os-prod-eu1-password` in the steps.
    client calls the API by. The `load-balancer` rule belongs to a cloud whose
    entry sets `include_octavia`; leave it out otherwise. `include_octavia` is
    also what gives a load balancer its listener and pool counts, which
-   octavia's notifications leave out. Keystone shows the secret once.
+   octavia's notifications leave out. The two `identity` rules belong to a
+   cloud whose entry sets `register_projects`, which lists the cloud's projects
+   on every run and reads one when the collector asks for it; leave them out
+   otherwise. They were derived from how keystonemiddleware checks the rules of
+   a request to Keystone's own API, not tried on a cloud. Keystone shows the
+   secret once.
 
    Keystone cannot change the rules of an existing credential. A credential
-   created with seven rules, without the `types` one, ends every run `failed`
-   on the volume type listing: create a new one with all eight and replace the
-   entry with it in step 3.
+   created without the `types` rule ends every run `failed` on the volume type
+   listing, and one without the two `identity` rules ends every run of a cloud
+   that sets `register_projects` `failed` on the project listing: create a new
+   one with every rule your cloud needs, all ten at most, and replace the entry
+   with it in step 3.
 
 3. Replace the entry the Secret carries. `clouds.yaml`:
 
@@ -378,9 +387,9 @@ instant its caller picked.
    ```
 
    ```text
-            started_at         |        completed_at        |  status   |                                                         stats
-   ----------------------------+----------------------------+-----------+------------------------------------------------------------------------------------------------------------------------
-    2026-07-09 14:22:00.512+00 | 2026-07-09 14:22:07.118+00 | completed | {"errors": [], "created": 3, "deleted": 2, "updated": 1, "deferred": {"recent": 0, "transitional": 0}, "refreshed": 0}
+            started_at         |        completed_at        |  status   |                                                                                stats
+   ----------------------------+----------------------------+-----------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+    2026-07-09 14:22:00.512+00 | 2026-07-09 14:22:07.118+00 | completed | {"errors": [], "created": 3, "deleted": 2, "updated": 1, "deferred": {"recent": 0, "transitional": 0}, "projects": {"updated": 0, "registered": 0}, "refreshed": 0}
     2026-07-09 13:22:00.401+00 | 2026-07-09 13:22:01.930+00 | failed    | {"errors": ["unknown setting \"include_octavia_lb\""]}
    ```
 
@@ -397,6 +406,77 @@ instant its caller picked.
 
    The Reporting API's log carries the same reasons on the request that
    triggered the run, together with the `sync_run_id` the row is found by.
+
+   `projects` counts the registry rows the run registered and updated. It
+   stays at zero on a cloud whose entry does not set `register_projects`, and a
+   row an earlier release wrote carries none.
+
+## Register the cloud's projects
+
+A cloud whose entry sets `register_projects` has every run register the
+projects Keystone lists, so a project's usage carries its name without a hand
+registration. Keystone's name replaces a name set by hand, which is why the
+switch is off unless set.
+
+1. Give the account the two `identity` rules of
+   [restrict the account to read requests](#restrict-the-account-to-read-requests).
+   An account with the `admin` role reads every project under Keystone's
+   default policy.
+
+2. Set the switch on the cloud's entry and restart the Reporting API as in
+   [name the cloud](#name-the-cloud):
+
+   ```yaml
+   clouds:
+     - cloud: os-prod-eu1
+       platform: openstack
+       adapter: openstack
+       adapter_config:
+         os_cloud: os-prod-eu1
+         include_octavia: true
+       register_projects: true
+   ```
+
+3. [Trigger a sync](#trigger-a-sync), then read the counts of the run back:
+
+   ```sql
+   SELECT started_at, status, stats->'projects' AS projects
+   FROM sync_runs
+   WHERE cloud = 'os-prod-eu1'
+   ORDER BY started_at DESC
+   LIMIT 1;
+   ```
+
+   ```text
+            started_at         |  status   |             projects
+   ----------------------------+-----------+---------------------------------
+    2026-07-09 14:32:00.488+00 | completed | {"updated": 0, "registered": 12}
+   ```
+
+   The next run with nothing changed in Keystone counts zero for both.
+
+4. List the registered projects with a `read_all` token in `TALLY_API_TOKEN`,
+   issued as in
+   [issue and revoke credentials](/how-to/openstack/issue-and-revoke-credentials).
+   Each project carries Keystone's name and, under the metadata member
+   `keystone`, its domain and parent:
+
+   ```sh
+   curl -sS \
+     -H "Authorization: Bearer $TALLY_API_TOKEN" \
+     'https://tally-reporting.internal/api/v1/projects?cloud=os-prod-eu1'
+   ```
+
+   ```json
+   {"items": [{"id": "...", "platform": "openstack", "cloud": "os-prod-eu1", "external_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "name": "customer-alpha", "metadata": {"keystone": {"domain_id": "default", "parent_id": "default"}}, "created_at": "2026-07-09T14:32:01Z"}], "next_cursor": null}
+   ```
+
+A project Keystone no longer lists keeps its row as it is. A run whose listing
+fails, or that Keystone cut short at its `list_limit`, writes no project and
+ends `failed` with the reason in `stats.errors`, while the resource corrections
+of the same run are kept. To have the collector register a project as Keystone
+creates it, between two runs, see
+[pass Keystone's project changes on](/how-to/openstack/connect-the-collector#pass-keystone-s-project-changes-on).
 
 ## Give a large cloud a longer budget
 

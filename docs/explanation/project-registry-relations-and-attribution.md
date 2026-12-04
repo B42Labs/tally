@@ -31,6 +31,14 @@ meta-project or a partner is created with `tally-reporting-admin
 create-meta-project` and `tally-reporting-admin create-partner`, which write to
 the reporting database directly.
 
+An OpenStack cloud whose clouds file entry sets `register_projects` registers
+its projects from Keystone on two paths: every reconciliation run registers the
+projects Keystone lists, and a collector with `TALLY_OSC_REFRESH_PROJECTS=true`
+asks the Reporting API to read a project Keystone announced as created or
+updated. Both write Keystone's name over the stored one and keep the domain and
+the parent under the metadata member `keystone`, and neither writes a relation
+([how a run registers the cloud's projects](/explanation/how-reconciliation-observes-a-cloud#how-a-run-registers-the-cloud-s-projects)).
+
 A relation is created, patched and closed through the relation endpoints of the
 Reporting API, and the point-in-time traversal of the graph is
 `GET /api/v1/projects/{id}/related` with its `at` parameter. The endpoints and

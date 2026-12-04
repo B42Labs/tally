@@ -119,6 +119,12 @@ neither counts here.
 `tally_collector_oldest_buffered_seconds` is 0 while the outbox is empty and
 NaN while the buffer cannot be read.
 
+`tally_collector_project_refreshes_total` counts the project notifications a
+collector with `TALLY_OSC_REFRESH_PROJECTS=true` passed on. `outcome` is one of
+three values: `refreshed` for a request the Reporting API answered 200,
+`refused` for one it answered with a 4xx, and `failed` for one that got no
+answer or any other status. The series stays empty while the switch is off.
+
 ## Console
 
 <!-- refdoc:begin console -->

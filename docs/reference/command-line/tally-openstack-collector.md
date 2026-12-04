@@ -117,6 +117,15 @@ has committed the event it maps to, so a failed acknowledgement costs a
 redelivery and never an event. A delivery the outbox refuses is requeued
 instead, and stays on the broker until a buffer that works takes it.
 
+With `TALLY_OSC_REFRESH_PROJECTS=true`, an `identity.project.created` or
+`identity.project.updated` on the `keystone` exchange is not buffered. The
+collector posts `{"cloud": <TALLY_OSC_CLOUD>, "external_id": <resource_info>}`
+to `POST /api/v1/project-refreshes` with `TALLY_OSC_TOKEN`, waits at most
+10 seconds for the answer, and acknowledges the delivery whatever the answer
+was. One without `resource_info` is acknowledged and counted as skipped. The
+`keystone` exchange has to be listed in `TALLY_OSC_EXCHANGES` for either to
+reach the queue.
+
 ## Broker permissions
 
 The collector issues four operations on the broker, in the virtual host the
@@ -258,6 +267,15 @@ The line reads as follows:
   counts the attempts.
 
 `TALLY_LOG_LEVEL=WARN` hides both lines, and `--dump` logs neither.
+
+A collector with `TALLY_OSC_REFRESH_PROJECTS=true` logs one of two warnings for
+a project refresh that did not succeed. A refresh that succeeded logs nothing.
+
+- `the Reporting API refused a project refresh`, with `external_id`, `status`
+  and `answer`, the first 512 bytes of the answer's body, for a 4xx.
+- `a project refresh failed, the next sync registers the project`, with
+  `external_id` and `error`, for a request that got no answer or any other
+  status.
 
 ## Signals and exit status
 

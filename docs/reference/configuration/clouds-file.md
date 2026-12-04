@@ -50,6 +50,10 @@ checks that:
 - `adapter` is set and names an adapter the process registers. The registry
   carries `openstack`.
 - the named adapter observes the platform the entry declares.
+- an entry that sets `register_projects: true` names an adapter that lists
+  projects. Otherwise the error reads
+  `cloud "<name>": adapter "<key>" cannot register projects`. The `openstack`
+  adapter lists them.
 
 An entry is named in the error by its cloud, or by its position as `clouds[0]`
 while it carries none.
@@ -78,6 +82,15 @@ notifications leave out.
 
 Any other key is refused with `unknown setting` and the key named. A key whose
 value is of the wrong type is refused with the type it holds.
+
+On an entry that sets `register_projects: true`, the adapter reads the cloud's
+projects from Keystone with the same `clouds.yaml` entry: a sync lists them
+with `GET /v3/projects`, and a refresh the collector asks for reads one with
+`GET /v3/projects/{id}`. Keystone's name replaces whatever name the registry
+row held, a name set by hand included. The project's `domain_id` and
+`parent_id` are stored under the metadata member `keystone`, and every other
+member of the row stays. A listing Keystone cut short at its `list_limit` fails
+the run instead of registering part of the cloud.
 
 `OS_CLIENT_CONFIG_FILE` names the `clouds.yaml` gophercloud reads. It is not a
 Tally variable; the

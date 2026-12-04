@@ -146,7 +146,9 @@ two.
 
 An ingest credential is issued per `(platform, cloud)` pair and may report
 events for that pair alone, so a compromised collector cannot touch another
-cloud's billing data. An API token carries one of three roles, `admin`,
+cloud's billing data. It may also ask for the refresh of one project of its
+cloud, which the Reporting API reads from the platform rather than from the
+request. An API token carries one of three roles, `admin`,
 `read_all` or `project`, and each read operation names the role it needs; a
 token below it is answered 403. The internal routes, `POST /internal/sync/{cloud}`
 and `POST /internal/projection/rebuild`, take a shared internal token that the
