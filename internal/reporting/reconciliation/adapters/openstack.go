@@ -17,10 +17,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -35,6 +37,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/gophercloud/gophercloud/v2/openstack/config"
 	"github.com/gophercloud/gophercloud/v2/openstack/config/clouds"
+	keystoneprojects "github.com/gophercloud/gophercloud/v2/openstack/identity/v3/projects"
 	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/loadbalancers"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/floatingips"
@@ -70,6 +73,9 @@ func NewOpenStack(logger *slog.Logger) reconciliation.Adapter {
 
 // The adapter names the volume types the cloud's notifications carry by id.
 var _ reconciliation.SizeNamer = (*openStack)(nil)
+
+// The adapter reads the cloud's projects from keystone.
+var _ reconciliation.ProjectLister = (*openStack)(nil)
 
 // Platform is the platform this adapter observes. It is the same string the
 // collector writes into every event, which is what lets LoadConfig catch a
@@ -298,6 +304,117 @@ func (a *openStack) SizeNames(ctx context.Context, cfg map[string]any,
 		return nil, fmt.Errorf("listing the volume types: %w", err)
 	}
 	return names, nil
+}
+
+// errProjectListTruncated is what ListProjects returns for a listing keystone
+// cut short at its list_limit. A partial listing registers part of the cloud and
+// reads as if the rest did not exist, so the run fails instead.
+var errProjectListTruncated = errors.New(
+	"keystone truncated the project listing; raise or unset list_limit under [resource] in keystone.conf")
+
+// ProjectFactsMember is the metadata member the facts keystone reports about a
+// project are stored under.
+func (a *openStack) ProjectFactsMember() string {
+	return "keystone"
+}
+
+// ListProjects lists the projects of one OpenStack cloud from keystone. Keystone
+// leaves the domains out of this listing unless it is asked for them, so every
+// item is a project. No scope probe is sent: keystone's policy refuses the
+// listing to a token that may not read every project with a 403, and never
+// narrows it.
+func (a *openStack) ListProjects(ctx context.Context, cfg map[string]any,
+) ([]reconciliation.ObservedProject, error) {
+	client, err := identityClient(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	var listed []reconciliation.ObservedProject
+	err = keystoneprojects.List(client, keystoneprojects.ListOpts{}).EachPage(ctx,
+		func(_ context.Context, page pagination.Page) (bool, error) {
+			if body, ok := page.(keystoneprojects.ProjectPage).Body.(map[string]any); ok && body["truncated"] == true {
+				return false, errProjectListTruncated
+			}
+			projects, err := keystoneprojects.ExtractProjects(page)
+			if err != nil {
+				return false, err
+			}
+			for _, project := range projects {
+				listed = append(listed, observedProject(project))
+			}
+			return true, nil
+		})
+	switch {
+	case errors.Is(err, errProjectListTruncated):
+		return nil, errProjectListTruncated
+	case err != nil:
+		return nil, fmt.Errorf("listing the projects: %w", err)
+	}
+	return listed, nil
+}
+
+// Project reads one project of an OpenStack cloud from keystone. An id keystone
+// does not hold, and one that names a domain, are not a project of the cloud.
+func (a *openStack) Project(ctx context.Context, cfg map[string]any, externalID string,
+) (reconciliation.ObservedProject, error) {
+	client, err := identityClient(ctx, cfg)
+	if err != nil {
+		return reconciliation.ObservedProject{}, err
+	}
+
+	project, err := keystoneprojects.Get(ctx, client, externalID).Extract()
+	switch {
+	case gophercloud.ResponseCodeIs(err, http.StatusNotFound):
+		return reconciliation.ObservedProject{}, fmt.Errorf("reading the project %s: %w",
+			externalID, reconciliation.ErrProjectNotFound)
+	case err != nil:
+		return reconciliation.ObservedProject{}, fmt.Errorf("reading the project %s: %w", externalID, err)
+	case project == nil:
+		// An answer without a project document, which keystone never sends for a
+		// project it holds.
+		return reconciliation.ObservedProject{}, fmt.Errorf("reading the project %s: keystone answered no project",
+			externalID)
+	case project.IsDomain:
+		return reconciliation.ObservedProject{}, fmt.Errorf("reading the project %s: it is a domain: %w",
+			externalID, reconciliation.ErrProjectNotFound)
+	}
+	return observedProject(*project), nil
+}
+
+// identityClient authenticates with the clouds.yaml entry cfg names and builds
+// the keystone client both project reads go through.
+func identityClient(ctx context.Context, cfg map[string]any) (*gophercloud.ServiceClient, error) {
+	parsed, err := parseConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	provider, endpointOptions, err := authenticate(ctx, parsed)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := openstack.NewIdentityV3(provider, endpointOptions)
+	if err != nil {
+		return nil, fmt.Errorf("building the identity client: %w", err)
+	}
+	return client, nil
+}
+
+// observedProject is the framework's form of one keystone project. A project
+// at the top of its domain has no parent, which keystone reports as null or
+// leaves out, and gophercloud reads as the empty string; it is stored as null.
+func observedProject(p keystoneprojects.Project) reconciliation.ObservedProject {
+	var parentID any
+	if p.ParentID != "" {
+		parentID = p.ParentID
+	}
+	return reconciliation.ObservedProject{
+		ExternalID: p.ID,
+		Name:       p.Name,
+		Facts:      map[string]any{"domain_id": p.DomainID, "parent_id": parentID},
+	}
 }
 
 // authenticate resolves the clouds.yaml entry parsed names and signs in with

@@ -1,0 +1,33 @@
+{
+  "projects": [
+    {
+      "id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "name": "customer-alpha",
+      "description": "",
+      "domain_id": "default",
+      "enabled": true,
+      "is_domain": false,
+      "parent_id": "default",
+      "tags": [],
+      "options": {},
+      "links": {"self": "https://openstack.invalid/identity/v3/projects/0f1e2d3c4b5a69788796a5b4c3d2e1f0"}
+    },
+    {
+      "id": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+      "name": "customer-beta",
+      "description": "",
+      "domain_id": "default",
+      "enabled": true,
+      "is_domain": false,
+      "parent_id": null,
+      "tags": [],
+      "options": {},
+      "links": {"self": "https://openstack.invalid/identity/v3/projects/1a2b3c4d5e6f708192a3b4c5d6e7f809"}
+    }
+  ],
+  "links": {
+    "self": "https://openstack.invalid/identity/v3/projects",
+    "previous": null,
+    "next": null
+  }
+}

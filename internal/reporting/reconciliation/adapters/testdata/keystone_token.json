@@ -90,6 +90,20 @@
             "url": "https://openstack.invalid/load-balancer"
           }
         ]
+      },
+      {
+        "id": "b1c2d3e4f50617283940516273849506",
+        "type": "identity",
+        "name": "keystone",
+        "endpoints": [
+          {
+            "id": "c2d3e4f5061728394051627384950617",
+            "interface": "public",
+            "region": "RegionOne",
+            "region_id": "RegionOne",
+            "url": "https://openstack.invalid/identity"
+          }
+        ]
       }
     ]
   }
