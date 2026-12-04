@@ -1,7 +1,11 @@
 package httpui
 
 import (
+	"cmp"
+	"context"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -24,7 +28,7 @@ type resourcesData struct {
 var resourceColumns = []column[resourceRow]{
 	textCol("cloud", func(r resourceRow) string { return r.Resource.Cloud }),
 	textCol("platform", func(r resourceRow) string { return r.Resource.Platform }),
-	textCol("project", func(r resourceRow) string { return r.Resource.ProjectId }),
+	textCol("project", func(r resourceRow) string { return r.Project.text() }),
 	textCol("resource type", func(r resourceRow) string { return r.Resource.ResourceType }),
 	textCol("resource", func(r resourceRow) string { return r.Resource.ResourceId }),
 	textCol("state", func(r resourceRow) string { return r.Resource.State }),
@@ -34,14 +38,14 @@ var resourceColumns = []column[resourceRow]{
 	textCol("last payload", func(r resourceRow) string { return pretty(r.Resource.LastPayload) }),
 }
 
-// resourceRow is one resource, its own page, the page of its project, what
-// its created cell prints, how long it has lived, and what its folded payload
-// says.
+// resourceRow is one resource, its own page, its project as the registry
+// names it, what its created cell prints, how long it has lived, and what its
+// folded payload says.
 type resourceRow struct {
-	Resource    httpapi.Resource
-	Link        string
-	ProjectLink string
-	Created     string
+	Resource httpapi.Resource
+	Link     string
+	Project  projectRef
+	Created  string
 	// Lifetime is the resource's hours from its creation, or its first event
 	// for a history that shows no create, to deletion or to now, and Lived is
 	// false only for a row carrying neither.
@@ -53,17 +57,17 @@ type resourceRow struct {
 // resourceData is one resource from both sides: what its events made of it, and
 // what a run metered and rated it at.
 type resourceData struct {
-	Cloud       string
-	Type        string
-	ID          string
-	Resource    httpapi.Resource
-	ProjectLink string
+	Cloud    string
+	Type     string
+	ID       string
+	Resource httpapi.Resource
+	Project  projectRef
 	// Created and Lifetime are the two lines the head prints for a history
 	// with or without a create.
 	Created  string
 	Lifetime string
 	Warnings []string
-	Events   listing[httpapi.StoredEvent]
+	Events   listing[eventRow]
 	Timeline timeline
 	// Metered is false for a resource no run holds usage for, which every
 	// resource is until the first run of its period has passed over it.
@@ -84,13 +88,20 @@ var (
 		numberCol("amount", func(r store.Segment) decimal.Decimal { return r.Amount }),
 		textCol("currency", func(r store.Segment) string { return r.Currency }),
 	}
-	storedEventColumns = []column[httpapi.StoredEvent]{
-		textCol("timestamp", func(r httpapi.StoredEvent) string { return stamp(r.Timestamp) }),
-		textCol("event type", func(r httpapi.StoredEvent) string { return r.EventType }),
-		textCol("source", func(r httpapi.StoredEvent) string { return r.Source }),
-		textCol("project", func(r httpapi.StoredEvent) string { return r.ProjectId }),
+	storedEventColumns = []column[eventRow]{
+		textCol("timestamp", func(r eventRow) string { return stamp(r.Event.Timestamp) }),
+		textCol("event type", func(r eventRow) string { return r.Event.EventType }),
+		textCol("source", func(r eventRow) string { return r.Event.Source }),
+		textCol("project", func(r eventRow) string { return r.Project.text() }),
 	}
 )
+
+// eventRow is one stored event of a resource and the project it names, which
+// differs from the resource's own once the resource moved between projects.
+type eventRow struct {
+	Event   httpapi.StoredEvent
+	Project projectRef
+}
 
 // resources lists one page of the projection under the status the viewer
 // chose, and of that page the rows the instant or the window it is read at
@@ -144,12 +155,26 @@ func (h *handlers) resources(w http.ResponseWriter, r *http.Request) {
 			Resource: resource,
 			Link: link("/resource",
 				"cloud", resource.Cloud, "type", resource.ResourceType, "id", resource.ResourceId),
-			ProjectLink:    projectLink(resource.Cloud, resource.ProjectId),
 			Created:        createdText(resource),
 			Lifetime:       lifetime,
 			Lived:          lived,
 			PayloadSummary: payloadSummary(resource.LastPayload),
 		})
+	}
+
+	// The registry is read only for a page that names a project, under the
+	// page's own cloud and project filters, so it reads no more of the
+	// registry than those filters admit.
+	if slices.ContainsFunc(rows, func(row resourceRow) bool { return row.Resource.ProjectId != "" }) {
+		reg, regErr := h.readRegistry(ctx,
+			reporting.ProjectsQuery{Cloud: query.Cloud, ExternalID: query.ProjectID}, &src)
+		if regErr != nil {
+			h.failFrom(w, r, regErr, src)
+			return
+		}
+		for i := range rows {
+			rows[i].Project = reg.ref(rows[i].Resource.Cloud, rows[i].Resource.ProjectId)
+		}
 	}
 
 	// A page is one of several only when the API said so, or when it was
@@ -210,6 +235,16 @@ func (h *handlers) resource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	reg, err := h.readLifecycleProjects(ctx, lifecycle, &src)
+	if err != nil {
+		h.failFrom(w, r, err, src)
+		return
+	}
+	events := make([]eventRow, 0, len(lifecycle.Events))
+	for _, event := range lifecycle.Events {
+		events = append(events, eventRow{Event: event, Project: reg.ref(event.Cloud, event.ProjectId)})
+	}
+
 	if !metered {
 		runID, metered, err = h.store.LatestRunWithResource(ctx, cloud, resourceType, resourceID)
 		src.query("LatestRunWithResource")
@@ -220,14 +255,14 @@ func (h *handlers) resource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := resourceData{
-		Cloud:       cloud,
-		Type:        resourceType,
-		ID:          resourceID,
-		Resource:    lifecycle.Resource,
-		ProjectLink: projectLink(lifecycle.Resource.Cloud, lifecycle.Resource.ProjectId),
-		Warnings:    lifecycle.Warnings,
-		Events:      tabulate(r, "events", storedEventColumns, lifecycle.Events),
-		Metered:     metered,
+		Cloud:    cloud,
+		Type:     resourceType,
+		ID:       resourceID,
+		Resource: lifecycle.Resource,
+		Project:  reg.ref(lifecycle.Resource.Cloud, lifecycle.Resource.ProjectId),
+		Warnings: lifecycle.Warnings,
+		Events:   tabulate(r, "events", storedEventColumns, events),
+		Metered:  metered,
 	}
 	data.Created, data.Lifetime = lifecycleTimes(lifecycle, h.now())
 
@@ -261,6 +296,32 @@ func (h *handlers) resource(w http.ResponseWriter, r *http.Request) {
 		Sources: src,
 		Data:    data,
 	})
+}
+
+// readLifecycleProjects reads the registry once for every distinct project the
+// resource and its events name, in the order of cloud and external id. A
+// resource that moved between projects names more than one.
+func (h *handlers) readLifecycleProjects(
+	ctx context.Context, lifecycle httpapi.Lifecycle, src *sources,
+) (registry, error) {
+	pairs := []projectKey{{Cloud: lifecycle.Resource.Cloud, ExternalID: lifecycle.Resource.ProjectId}}
+	for _, event := range lifecycle.Events {
+		pairs = append(pairs, projectKey{Cloud: event.Cloud, ExternalID: event.ProjectId})
+	}
+	pairs = slices.DeleteFunc(pairs, func(pair projectKey) bool { return pair.ExternalID == "" })
+	slices.SortFunc(pairs, func(a, b projectKey) int {
+		return cmp.Or(cmp.Compare(a.Cloud, b.Cloud), cmp.Compare(a.ExternalID, b.ExternalID))
+	})
+
+	reg := registry{}
+	for _, pair := range slices.Compact(pairs) {
+		read, err := h.readRegistry(ctx, reporting.ProjectsQuery{Cloud: pair.Cloud, ExternalID: pair.ExternalID}, src)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(reg, read)
+	}
+	return reg, nil
 }
 
 // groupSegments folds the rated rows of one resource into one rectangle per

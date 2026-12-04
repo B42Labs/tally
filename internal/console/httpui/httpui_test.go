@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,6 +49,11 @@ type fakeAPI struct {
 	projects      httpapi.ProjectList
 	projectsErr   error
 	projectsQuery reporting.ProjectsQuery
+	// projectPages answers ListProjects by the cursor it was asked with ahead
+	// of projects, and projectsQueries holds every project read a page asked
+	// for, in order; projectsQuery is the last of them.
+	projectPages    map[string]httpapi.ProjectList
+	projectsQueries []reporting.ProjectsQuery
 
 	project    httpapi.Project
 	projectErr error
@@ -95,12 +101,22 @@ func (f *fakeAPI) ListProjects(
 	_ context.Context, q reporting.ProjectsQuery,
 ) (httpapi.ProjectList, reporting.Request, error) {
 	f.projectsQuery = q
-	return f.projects, apiRequest("/api/v1/projects", url.Values{
+	f.projectsQueries = append(f.projectsQueries, q)
+
+	query := url.Values{
 		"platform":    nonEmpty(q.Platform),
 		"cloud":       nonEmpty(q.Cloud),
 		"external_id": nonEmpty(q.ExternalID),
 		"cursor":      nonEmpty(q.Cursor),
-	}), f.projectsErr
+	}
+	if q.Limit > 0 {
+		query.Set("limit", strconv.Itoa(q.Limit))
+	}
+	request := apiRequest("/api/v1/projects", query)
+	if f.projectPages != nil {
+		return f.projectPages[q.Cursor], request, f.projectsErr
+	}
+	return f.projects, request, f.projectsErr
 }
 
 func (f *fakeAPI) GetProject(_ context.Context, id uuid.UUID) (httpapi.Project, reporting.Request, error) {
@@ -4555,7 +4571,8 @@ func TestProjectByPair(t *testing.T) {
 
 		handler, _ := serve(t, fullAPI(t), fullStore(t), testNow)
 
-		want := `<a href="/project?cloud=os-sim&amp;external_id=p-1">p-1</a>`
+		want := `<a href="/project?cloud=os-sim&amp;external_id=p-1">the first project</a>` +
+			`<br><code class="muted">p-1</code>`
 		for _, path := range []string{"/resources", "/resource?cloud=os-sim&type=instance&id=vm-1"} {
 			if _, body, _ := get(t, handler, path); !strings.Contains(body, want) {
 				t.Errorf("%s does not link the project:\n%s", path, body)
@@ -4647,6 +4664,344 @@ func TestProjectByPair(t *testing.T) {
 		status, body, _ := get(t, handler, "/project?external_id=p-1")
 		if status != http.StatusBadRequest || !strings.Contains(body, "the parameter cloud is missing") {
 			t.Errorf("status = %d, body:\n%s", status, body)
+		}
+	})
+}
+
+// TestProjectNames holds the resource pages to the names the project registry
+// holds: a registered project prints its name over its external id, one
+// without a name its id, and one the registry does not hold its id, the words
+// that say so, and a link to its resources.
+func TestProjectNames(t *testing.T) {
+	t.Parallel()
+
+	named := func(id, name string) string {
+		return `<a href="/project?cloud=os-sim&amp;external_id=` + id + `">` + name + `</a>` +
+			`<br><code class="muted">` + id + `</code>`
+	}
+	unregistered := func(id string) string {
+		return `<a href="/resources?cloud=os-sim&amp;project_id=` + id + `&amp;status=all">` + id + `</a>` +
+			` <span class="muted">not registered</span>`
+	}
+	walked := func(cloud, externalID string) reporting.ProjectsQuery {
+		return reporting.ProjectsQuery{Cloud: cloud, ExternalID: externalID, Limit: projectPageLimit}
+	}
+	// withResource adds a second resource to the list, vm-2 in the project
+	// named.
+	withResource := func(api *fakeAPI, projectID string) {
+		second := api.resources.Items[0]
+		second.ResourceId, second.ProjectId = "vm-2", projectID
+		api.resources.Items = append(api.resources.Items, second)
+	}
+	resourcePath := "/resource?cloud=os-sim&type=instance&id=vm-1"
+
+	t.Run("the list prints the name over the id", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		status, body, _ := get(t, handler, "/resources")
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want %d:\n%s", status, http.StatusOK, body)
+		}
+		if want := "<td>" + named("p-1", "the first project") + "</td>"; !strings.Contains(body, want) {
+			t.Errorf("the project cell is not %s:\n%s", want, body)
+		}
+		if !strings.Contains(body, "GET /api/v1/projects?limit=1000") {
+			t.Errorf("the provenance panel does not list the registry read:\n%s", body)
+		}
+		if want := []reporting.ProjectsQuery{walked("", "")}; !slices.Equal(api.projectsQueries, want) {
+			t.Errorf("the registry was read with %+v, want %+v", api.projectsQueries, want)
+		}
+	})
+
+	t.Run("the filter finds a project by its name and by its id", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), fullStore(t), testNow)
+
+		for _, q := range []string{"first+project", "p-1"} {
+			if _, body, _ := get(t, handler, "/resources?resources.q="+q); !strings.Contains(body, ">vm-1</a>") {
+				t.Errorf("resources.q=%s drops the row of vm-1:\n%s", q, body)
+			}
+		}
+		if _, body, _ := get(t, handler, "/resources?resources.q=second+project"); strings.Contains(body, ">vm-1</a>") {
+			t.Error("a filter naming another project keeps the row of vm-1")
+		}
+	})
+
+	t.Run("the column sorts on what it prints", func(t *testing.T) {
+		t.Parallel()
+
+		// q-0 sorts after p-1 as an id and before the first project as what the
+		// cell prints, so it tells the two orders apart.
+		for _, unregisteredID := range []string{"p-0", "q-0"} {
+			api := fullAPI(t)
+			withResource(api, unregisteredID)
+			handler, _ := serve(t, api, fullStore(t), testNow)
+
+			_, body, _ := get(t, handler, "/resources?resources.sort=project")
+			first, second := strings.Index(body, ">vm-2</a>"), strings.Index(body, ">vm-1</a>")
+			if first < 0 || second < 0 || first > second {
+				t.Errorf("vm-2 at %d is not before vm-1 at %d: %s not registered sorts before the first project:\n%s",
+					first, second, unregisteredID, body)
+			}
+		}
+	})
+
+	t.Run("a project without a name prints its id", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.projects.Items[0].Name = nil
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		_, body, _ := get(t, handler, "/resources")
+		if want := `<td><a href="/project?cloud=os-sim&amp;external_id=p-1">p-1</a></td>`; !strings.Contains(body, want) {
+			t.Errorf("the project cell is not %s:\n%s", want, body)
+		}
+		for _, unwanted := range []string{`<code class="muted">`, "not registered"} {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("the page carries %q for a registered project without a name", unwanted)
+			}
+		}
+	})
+
+	t.Run("an unregistered project leads to its resources", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.projects.Items = nil
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		_, body, _ := get(t, handler, "/resources")
+		if want := "<td>" + unregistered("p-1") + "</td>"; !strings.Contains(body, want) {
+			t.Errorf("the project cell is not %s:\n%s", want, body)
+		}
+		if strings.Contains(body, "/project?cloud=os-sim") {
+			t.Error("the page links the project page of a project the registry does not hold")
+		}
+		if _, body, _ := get(t, handler, "/resources?resources.q=not+registered"); !strings.Contains(body, ">vm-1</a>") {
+			t.Errorf("resources.q=not+registered drops the row of vm-1:\n%s", body)
+		}
+	})
+
+	t.Run("a resource without a project reads no registry", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.resources.Items[0].ProjectId = ""
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		status, body, _ := get(t, handler, "/resources")
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want %d:\n%s", status, http.StatusOK, body)
+		}
+		if !strings.Contains(body, "<td>openstack</td>\n<td></td>\n<td>instance</td>") {
+			t.Errorf("the project cell is not empty:\n%s", body)
+		}
+		if strings.Contains(body, "not registered") {
+			t.Error("a resource that names no project is marked as not registered")
+		}
+		if strings.Contains(body, "GET /api/v1/projects") || len(api.projectsQueries) != 0 {
+			t.Errorf("the registry was read %d times for a page naming no project", len(api.projectsQueries))
+		}
+	})
+
+	t.Run("an empty list reads no registry", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.resources.Items = nil
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		status, body, _ := get(t, handler, "/resources")
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want %d:\n%s", status, http.StatusOK, body)
+		}
+		if strings.Contains(body, "GET /api/v1/projects") || len(api.projectsQueries) != 0 {
+			t.Errorf("the registry was read %d times for an empty page", len(api.projectsQueries))
+		}
+	})
+
+	t.Run("the registry is read to the end of its list", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		withResource(api, "p-2")
+		second := api.projects.Items[0]
+		second.ExternalId, second.Name = "p-2", pointerTo("the second project")
+		api.projectPages = map[string]httpapi.ProjectList{
+			"":   {Items: []httpapi.Project{api.projects.Items[0]}, NextCursor: pointerTo("c2")},
+			"c2": {Items: []httpapi.Project{second}},
+		}
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		_, body, _ := get(t, handler, "/resources")
+		for _, want := range []string{named("p-1", "the first project"), named("p-2", "the second project")} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the page does not print %s:\n%s", want, body)
+			}
+		}
+		for _, want := range []string{"GET /api/v1/projects?limit=1000<", "GET /api/v1/projects?cursor=c2&amp;limit=1000<"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the provenance panel does not list %s", want)
+			}
+		}
+		if got := strings.Count(body, "GET /api/v1/projects"); got != 2 {
+			t.Errorf("the provenance panel lists %d registry reads, want 2", got)
+		}
+		if got := len(api.projectsQueries); got != 2 {
+			t.Errorf("the registry was read %d times, want 2", got)
+		}
+	})
+
+	t.Run("the walk keeps the page's own filters", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		get(t, handler, "/resources?cloud=os-sim&project_id=p-1")
+		if want := []reporting.ProjectsQuery{walked("os-sim", "p-1")}; !slices.Equal(api.projectsQueries, want) {
+			t.Errorf("the registry was read with %+v, want %+v", api.projectsQueries, want)
+		}
+	})
+
+	t.Run("a cursor cycle fails the page", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.projectPages = map[string]httpapi.ProjectList{
+			"":   {Items: api.projects.Items, NextCursor: pointerTo("c2")},
+			"c2": {NextCursor: pointerTo("c3")},
+			"c3": {NextCursor: pointerTo("c2")},
+		}
+		handler, logged := serve(t, api, fullStore(t), testNow)
+
+		status, body, _ := get(t, handler, "/resources")
+		if status != http.StatusBadGateway {
+			t.Fatalf("status = %d, want %d:\n%s", status, http.StatusBadGateway, body)
+		}
+		assertLoggedOnly(t, "the resource list", body, "the Reporting API call failed", "a second time")
+		if !strings.Contains(logged.String(), `the cursor \"c2\" a second time`) {
+			t.Errorf("the log does not name the cursor c2:\n%s", logged.String())
+		}
+		if got := len(api.projectsQueries); got != 3 {
+			t.Errorf("the registry was read %d times, want the three pages up to the repeat", got)
+		}
+	})
+
+	t.Run("a failed registry read fails both pages", func(t *testing.T) {
+		t.Parallel()
+
+		endpoint := "http://127.0.0.1:1/api/v1/projects"
+		api := fullAPI(t)
+		api.projectsErr = fmt.Errorf("calling %s: %w", endpoint, errors.New("connection refused"))
+		handler, logged := serve(t, api, fullStore(t), testNow)
+
+		for _, path := range []string{"/resources", resourcePath} {
+			status, body, _ := get(t, handler, path)
+			if status != http.StatusBadGateway {
+				t.Errorf("%s: status = %d, want %d", path, status, http.StatusBadGateway)
+			}
+			assertLoggedOnly(t, path, body, "the Reporting API call failed", endpoint, "connection refused")
+		}
+		if got := strings.Count(logged.String(), "connection refused"); got != 2 {
+			t.Errorf("the log carries the wrapped error %d times, want once per page:\n%s", got, logged.String())
+		}
+	})
+
+	t.Run("a name is escaped", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.projects.Items[0].Name = pointerTo("<b>x</b>")
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		_, body, _ := get(t, handler, "/resources")
+		if !strings.Contains(body, "&lt;b&gt;x&lt;/b&gt;") {
+			t.Errorf("the name is not printed escaped:\n%s", body)
+		}
+		if strings.Contains(body, "<b>x</b>") {
+			t.Error("the name is printed as markup")
+		}
+	})
+
+	t.Run("the resource page names its project in the head and the events", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		status, body, _ := get(t, handler, resourcePath)
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want %d:\n%s", status, http.StatusOK, body)
+		}
+		for _, want := range []string{
+			"<dt>project</dt><dd>" + named("p-1", "the first project") + "</dd>",
+			"<td>collector</td>\n<td>" + named("p-1", "the first project") + "</td>",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the page does not carry %s:\n%s", want, body)
+			}
+		}
+		if got := strings.Count(body, "GET /api/v1/projects"); got != 1 ||
+			!strings.Contains(body, "GET /api/v1/projects?cloud=os-sim&amp;external_id=p-1&amp;limit=1000") {
+			t.Errorf("the provenance panel lists %d registry reads, want the one of p-1:\n%s", got, body)
+		}
+	})
+
+	t.Run("a resource that moved names both projects", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.lifecycle.Resource.ProjectId = "p-2"
+		moved := api.lifecycle.Events[0]
+		moved.EventId, moved.ProjectId, moved.Source = "e-2", "p-2", "transfer"
+		api.lifecycle.Events = append(api.lifecycle.Events, moved)
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		_, body, _ := get(t, handler, resourcePath)
+		if want := []reporting.ProjectsQuery{walked("os-sim", "p-1"), walked("os-sim", "p-2")}; !slices.Equal(api.projectsQueries, want) {
+			t.Errorf("the registry was read with %+v, want %+v", api.projectsQueries, want)
+		}
+		for _, want := range []string{
+			"<td>collector</td>\n<td>" + named("p-1", "the first project") + "</td>",
+			"<td>transfer</td>\n<td>" + unregistered("p-2") + "</td>",
+			"<dt>project</dt><dd>" + unregistered("p-2") + "</dd>",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the page does not carry %s:\n%s", want, body)
+			}
+		}
+	})
+
+	t.Run("the events filter finds a project by its name", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), fullStore(t), testNow)
+
+		row := "<td>collector</td>\n<td>" + named("p-1", "the first project") + "</td>"
+		if _, body, _ := get(t, handler, resourcePath+"&events.q=first+project"); !strings.Contains(body, row) {
+			t.Errorf("events.q=first+project drops the event of p-1:\n%s", body)
+		}
+		if _, body, _ := get(t, handler, resourcePath+"&events.q=second+project"); strings.Contains(body, row) {
+			t.Error("a filter naming another project keeps the event of p-1")
+		}
+	})
+
+	t.Run("a resource without events reads its own project", func(t *testing.T) {
+		t.Parallel()
+
+		api := fullAPI(t)
+		api.lifecycle.Events = nil
+		handler, _ := serve(t, api, fullStore(t), testNow)
+
+		get(t, handler, resourcePath)
+		if want := []reporting.ProjectsQuery{walked("os-sim", "p-1")}; !slices.Equal(api.projectsQueries, want) {
+			t.Errorf("the registry was read with %+v, want %+v", api.projectsQueries, want)
 		}
 	})
 }

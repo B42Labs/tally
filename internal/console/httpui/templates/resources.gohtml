@@ -22,7 +22,7 @@
 {{range .Items.Rows}}<tr>
 <td>{{.Resource.Cloud}}</td>
 <td>{{.Resource.Platform}}</td>
-<td>{{if .ProjectLink}}<a href="{{.ProjectLink}}">{{.Resource.ProjectId}}</a>{{else}}{{.Resource.ProjectId}}{{end}}</td>
+<td>{{template "projectRef" .Project}}</td>
 <td>{{.Resource.ResourceType}}</td>
 <td><a href="{{.Link}}">{{.Resource.ResourceId}}</a></td>
 <td>{{.Resource.State}}</td>
