@@ -47,7 +47,7 @@ carries a problem document as `application/problem+json`.
 | Scheme | Type | Description |
 | --- | --- | --- |
 | `apiToken` | `http bearer` | An API token passed as `Authorization: Bearer <token>`. Each operation names the role it needs; a token below it is answered 403. |
-| `ingestToken` | `http bearer` | An ingest credential, issued per (platform, cloud) and passed as `Authorization: Bearer <token>`. It may report events for that pair alone. |
+| `ingestToken` | `http bearer` | An ingest credential, issued per (platform, cloud) and passed as `Authorization: Bearer <token>`. It may report events for that pair alone, and ask for the refresh of one project of that cloud. |
 | `internalToken` | `http bearer` | The shared secret the other Tally components call the internal routes with, passed as `Authorization: Bearer <token>`. It is not issued to public callers. |
 <!-- refdoc:end security -->
 
@@ -337,6 +337,27 @@ The request body is `application/json`, a [CreateProject](/reference/api/reporti
 | `403` | The request failed. The body says how. | `application/problem+json` | none |
 | `409` | The request failed. The body says how. | `application/problem+json` | none |
 | `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `POST /api/v1/project-refreshes`
+
+Refresh one project from its platform
+
+Reads one project of a cloud from the platform's identity service and registers it, or brings its registry row in line with what the platform reports: the platform's name replaces the stored one, and the platform's facts replace their metadata member while every other member stays. The request names the project and nothing else about it; what is stored is read from the platform, never taken from the request. A row that already reads as observed is left alone and answered `unchanged`.
+
+The answer is 404 for a cloud the clouds file does not name, for one whose entry does not set `register_projects`, and for an id the cloud does not hold as a project. An ingest credential may ask for a project of its own cloud alone, and is answered 403 for any other.
+
+Security: `ingestToken`
+
+The request body is `application/json`, a [ProjectRefreshRequest](/reference/api/reporting-api-schemas#projectrefreshrequest).
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The project was read and its registry row is current. | [ProjectRefreshResult](/reference/api/reporting-api-schemas#projectrefreshresult) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
 ### `GET /api/v1/events`

@@ -15,8 +15,8 @@ const realContract = "../../api/reporting/openapi.yaml"
 // The size of that contract, asserted so that an operation or a schema added
 // without a section on the page is noticed here rather than by a reader.
 const (
-	realOperations = 26
-	realComponents = 38
+	realOperations = 27
+	realComponents = 40
 )
 
 // loadDocument reads a contract the way the caller of these renderers does:

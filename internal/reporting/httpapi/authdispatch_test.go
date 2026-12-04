@@ -63,6 +63,21 @@ func TestAuthDispatch(t *testing.T) {
 		}
 	})
 
+	t.Run("puts the project refresh behind an ingest credential", func(t *testing.T) {
+		// The guard is the ingest one, so a request carrying no credential meets
+		// it rather than being refused as a route no rule covers; which
+		// credential it takes is the integration test's business.
+		ran := false
+		handler := dispatchOn(t, http.MethodPost, "/api/v1/project-refreshes", &ran)
+
+		rec := serve(handler, httptest.NewRequest(http.MethodPost, "/api/v1/project-refreshes", nil))
+
+		assertChallenged(t, rec)
+		if ran {
+			t.Error("the refresh handler ran for a request carrying no credential")
+		}
+	})
+
 	t.Run("puts the dead-letter list behind a credential", func(t *testing.T) {
 		// The route is the query-class one that takes read_all. What the table is
 		// keyed with is the pattern, so a request carrying no credential meets the

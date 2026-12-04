@@ -197,6 +197,24 @@ Which project an answer is about, as much of it as a project-scoped read carries
 | `external_id` | string | yes | The project as its cloud names it, which is the id an event carries. |
 | `id` | string, `uuid` | yes | The project, as this API names it. |
 
+### `ProjectRefreshRequest`
+
+The one project of a cloud to read from its platform.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The cloud the project lives in, as the clouds file names it. |
+| `external_id` | string, `^[0-9A-Za-z_-]+$` | yes | The project as its cloud names it. It becomes part of the path the platform is asked at, so it carries no `/` and no `.`. |
+
+### `ProjectRefreshResult`
+
+What one project refresh did to the registry.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `outcome` | `registered`, `updated`, `unchanged` | yes | `registered` for a project the registry did not hold, `updated` for one whose name or facts changed, and `unchanged` for one that already read as observed. |
+| `project` | [Project](#project) | yes | One registered project. The registry is keyed by `(cloud, external_id)`, and `id` is what the other operations address the project by. |
+
 ### `ProjectSummary`
 
 One project and what its resource types did inside one window.
