@@ -248,6 +248,53 @@ paths:
         "500":
           $ref: "#/components/responses/Problem"
 
+  /api/v1/project-refreshes:
+    post:
+      operationId: refreshProject
+      summary: Refresh one project from its platform
+      description: >-
+        Reads one project of a cloud from the platform's identity service and
+        registers it, or brings its registry row in line with what the
+        platform reports: the platform's name replaces the stored one, and the
+        platform's facts replace their metadata member while every other
+        member stays. The request names the project and nothing else about it;
+        what is stored is read from the platform, never taken from the
+        request. A row that already reads as observed is left alone and
+        answered `unchanged`.
+
+        The answer is 404 for a cloud the clouds file does not name, for one
+        whose entry does not set `register_projects`, and for an id the cloud
+        does not hold as a project. An ingest credential may ask for a project
+        of its own cloud alone, and is answered 403 for any other.
+      security:
+        - ingestToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectRefreshRequest"
+      responses:
+        "200":
+          description: The project was read and its registry row is current.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectRefreshResult"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
   /api/v1/resources:
     get:
       operationId: listResources
@@ -2124,6 +2171,40 @@ components:
           format: date-time
           description: When the project was registered.
 
+    ProjectRefreshRequest:
+      type: object
+      description: The one project of a cloud to read from its platform.
+      required: [cloud, external_id]
+      properties:
+        cloud:
+          type: string
+          minLength: 1
+          description: >-
+            The cloud the project lives in, as the clouds file names it.
+        external_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[0-9A-Za-z_-]+$"
+          description: >-
+            The project as its cloud names it. It becomes part of the path the
+            platform is asked at, so it carries no `/` and no `.`.
+
+    ProjectRefreshResult:
+      type: object
+      description: What one project refresh did to the registry.
+      required: [outcome, project]
+      properties:
+        outcome:
+          type: string
+          enum: [registered, updated, unchanged]
+          description: >-
+            `registered` for a project the registry did not hold,
+            `updated` for one whose name or facts changed, and `unchanged` for
+            one that already read as observed.
+        project:
+          $ref: "#/components/schemas/Project"
+
     ProjectList:
       type: object
       description: One page of registered projects.
@@ -2618,7 +2699,7 @@ components:
       description: >-
         An ingest credential, issued per (platform, cloud) and passed as
         `Authorization: Bearer <token>`. It may report events for that pair
-        alone.
+        alone, and ask for the refresh of one project of that cloud.
     apiToken:
       type: http
       scheme: bearer

@@ -60,6 +60,10 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		http.MethodGet + " /api/v1/events":  auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodPost + " /api/v1/events": auth.Ingest(opts.Queries, opts.AuthMode, Logger),
 
+		// A collector asks for the refresh of a project its platform announced,
+		// with the credential it reports events with.
+		http.MethodPost + " /api/v1/project-refreshes": auth.Ingest(opts.Queries, opts.AuthMode, Logger),
+
 		http.MethodGet + " /api/v1/resources":               auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodGet + " " + resourceRoute + "/events":    auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodGet + " " + resourceRoute + "/lifecycle": auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
