@@ -234,6 +234,10 @@ type Consumer struct {
 	buffer  eventBuffer
 	metrics *Metrics
 	logger  *slog.Logger
+	// refresher passes keystone's project notifications on to the Reporting
+	// API. It is nil while TALLY_OSC_REFRESH_PROJECTS is off, which leaves them
+	// skipped like any other type the mapping table does not claim.
+	refresher *projectRefresher
 
 	// connected is what Connected reports, written as the session that owns the
 	// connection begins and ends.
@@ -260,6 +264,7 @@ func NewConsumer(cfg Config, buffer eventBuffer, m *Metrics, logger *slog.Logger
 		buffer:      buffer,
 		metrics:     m,
 		logger:      logger,
+		refresher:   newProjectRefresher(cfg, m, logger),
 		minBackoff:  minReconnectBackoff,
 		maxBackoff:  maxReconnectBackoff,
 		pausePoll:   pausePollInterval,
@@ -493,12 +498,17 @@ func (c *Consumer) deliver(ctx context.Context, channel *amqp091.Channel,
 	return nil
 }
 
-// handle decides one delivery's fate. Exactly one of four things happens to it:
+// handle decides one delivery's fate. Exactly one of five things happens to it:
 //
 //   - the body is past bodyMax or does not parse: it is acknowledged and counted
 //     as unparseable, because a body that failed to parse fails again on every
 //     redelivery, and requeueing it would keep the same message in front of
 //     every other one for as long as the collector runs;
+//   - it is a keystone project notification and TALLY_OSC_REFRESH_PROJECTS is
+//     on: the project it names is passed on to the Reporting API, and it is
+//     acknowledged once that call returned, whatever its answer, and counted as
+//     a project refresh rather than as consumed; one that names no project is
+//     acknowledged and counted as skipped;
 //   - the mapping table claims nothing for its type, or the event it maps to is
 //     past eventMax: acknowledged and counted as skipped;
 //   - it maps and the outbox takes the event: acknowledged after the commit and
@@ -527,6 +537,16 @@ func (c *Consumer) handle(ctx context.Context, delivery amqp091.Delivery) error 
 		c.logger.Warn("a delivery carried an unusable body, acknowledging it",
 			"exchange", delivery.Exchange, "routing_key", delivery.RoutingKey, "error", err)
 		c.metrics.Unparseable()
+		return ack(delivery)
+	}
+
+	if c.refresher != nil && projectRefreshTypes[notification.EventType] {
+		externalID := stringAt(notification.Payload, "resource_info")
+		if externalID == "" {
+			c.metrics.Skipped(notification.EventType)
+			return ack(delivery)
+		}
+		c.refresher.refresh(ctx, externalID)
 		return ack(delivery)
 	}
 

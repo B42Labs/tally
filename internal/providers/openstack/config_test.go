@@ -107,6 +107,9 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.SummaryIntervalSeconds != 60 {
 		t.Errorf("SummaryIntervalSeconds = %d, want 60", cfg.SummaryIntervalSeconds)
 	}
+	if cfg.RefreshProjects {
+		t.Error("RefreshProjects = true, want false")
+	}
 	if err := cfg.ValidateServe(); err != nil {
 		t.Errorf("ValidateServe() error = %v, want nil", err)
 	}
@@ -127,6 +130,7 @@ func TestLoadReadsExplicitValues(t *testing.T) {
 		"TALLY_OSC_PREFETCH":              "10",
 		"TALLY_OSC_UNHEALTHY_THRESHOLD_S": "30",
 		"TALLY_OSC_SUMMARY_INTERVAL_S":    "15",
+		"TALLY_OSC_REFRESH_PROJECTS":      "true",
 	}))
 
 	cfg, err := Load()
@@ -173,6 +177,9 @@ func TestLoadReadsExplicitValues(t *testing.T) {
 	if cfg.SummaryIntervalSeconds != 15 {
 		t.Errorf("SummaryIntervalSeconds = %d, want 15", cfg.SummaryIntervalSeconds)
 	}
+	if !cfg.RefreshProjects {
+		t.Error("RefreshProjects = false, want true")
+	}
 }
 
 func TestLoadRejectsAnUnparsablePort(t *testing.T) {
@@ -189,6 +196,18 @@ func TestLoadRejectsAnUnparsablePort(t *testing.T) {
 
 func TestLoadRejectsAnUnparsableSummaryInterval(t *testing.T) {
 	setEnv(t, withVars(map[string]string{"TALLY_OSC_SUMMARY_INTERVAL_S": "60s"}))
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want an error")
+	}
+	if prefix := "parsing the environment:"; !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("Load() error = %q, want it to start with %q", err, prefix)
+	}
+}
+
+func TestLoadRejectsAnUnparsableRefreshProjects(t *testing.T) {
+	setEnv(t, withVars(map[string]string{"TALLY_OSC_REFRESH_PROJECTS": "yes"}))
 
 	_, err := Load()
 	if err == nil {

@@ -51,6 +51,7 @@ so a lower-case `info` is refused.
 | `TALLY_OSC_PREFETCH` | integer | `100` | no | Prefetch is the AMQP QoS bound: how many unacknowledged messages the broker hands out. Acks follow the outbox insert, so this bounds how much work a crash replays. |
 | `TALLY_OSC_UNHEALTHY_THRESHOLD_S` | integer | `600` | no | UnhealthyThresholdSeconds is how long readiness may keep failing before liveness fails too and the orchestrator restarts the pod. |
 | `TALLY_OSC_SUMMARY_INTERVAL_S` | integer | `60` | no | SummaryIntervalSeconds is how often the collector logs its summary line: the notifications consumed, skipped and unparseable and the events delivered since the previous line, with the state of the session and of the outbox. The line is logged whether or not anything happened, so a collector at rest still reports itself. It cannot be turned off; TALLY_LOG_LEVEL=WARN hides it. |
+| `TALLY_OSC_REFRESH_PROJECTS` | boolean | `false` | no | RefreshProjects has the collector pass keystone's project notifications on to the Reporting API, which then reads the project from keystone and registers it or updates its registry row. It needs the keystone exchange in TALLY_OSC_EXCHANGES and a clouds file entry that sets register_projects for TALLY_OSC_CLOUD; it is off unless set. |
 <!-- refdoc:end settings -->
 
 ## What is checked

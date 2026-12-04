@@ -391,6 +391,7 @@ func recordedCollectorRegistry() *prometheus.Registry {
 	c.Unparseable()
 	c.Delivered(1)
 	c.DeliveryError()
+	c.ProjectRefreshed("refreshed")
 	return reg
 }
 

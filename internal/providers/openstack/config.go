@@ -59,6 +59,7 @@ const (
 	envPrefetch           = "TALLY_OSC_PREFETCH"
 	envUnhealthyThreshold = "TALLY_OSC_UNHEALTHY_THRESHOLD_S"
 	envSummaryInterval    = "TALLY_OSC_SUMMARY_INTERVAL_S"
+	envRefreshProjects    = "TALLY_OSC_REFRESH_PROJECTS"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -86,6 +87,7 @@ var EnvNames = []string{
 	envPrefetch,
 	envUnhealthyThreshold,
 	envSummaryInterval,
+	envRefreshProjects,
 }
 
 // logLevels maps the accepted values of TALLY_LOG_LEVEL to their slog level.
@@ -195,6 +197,12 @@ type Config struct {
 	// The line is logged whether or not anything happened, so a collector at rest
 	// still reports itself. It cannot be turned off; TALLY_LOG_LEVEL=WARN hides it.
 	SummaryIntervalSeconds int `env:"TALLY_OSC_SUMMARY_INTERVAL_S" envDefault:"60"`
+	// RefreshProjects has the collector pass keystone's project notifications on
+	// to the Reporting API, which then reads the project from keystone and
+	// registers it or updates its registry row. It needs the keystone exchange
+	// in TALLY_OSC_EXCHANGES and a clouds file entry that sets
+	// register_projects for TALLY_OSC_CLOUD; it is off unless set.
+	RefreshProjects bool `env:"TALLY_OSC_REFRESH_PROJECTS" envDefault:"false"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
