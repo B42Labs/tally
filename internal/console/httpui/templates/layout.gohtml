@@ -53,6 +53,13 @@
 {{define "tableHead"}}<thead><tr>{{range .Headers}}{{if .Link}}<th{{if .Numeric}} class="number"{{end}}{{if .Sort}} aria-sort="{{.Sort}}"{{end}}><a href="{{.Link}}">{{.Label}}</a></th>{{else}}<th>{{.Label}}</th>{{end}}{{end}}</tr></thead>
 {{end}}
 
+{{/* projectRef is a project as the resource pages print it: a registered
+     project's name over its external id, which stays visible rather than in a
+     tooltip, and an unregistered one's id with the words that say so. The link
+     leads to the project page, or for an unregistered project to its
+     resources. A resource that names no project prints nothing. */}}
+{{define "projectRef"}}{{if .ID}}<a href="{{.Link}}">{{if .Name}}{{.Name}}{{else}}{{.ID}}{{end}}</a>{{if .Name}}<br><code class="muted">{{.ID}}</code>{{end}}{{if not .Registered}} <span class="muted">not registered</span>{{end}}{{end}}{{end}}
+
 {{/* exportFile is one file the JSON export writes, or the note saying why
      there is none. The statement page and the credit-note page print the file
      of their document under their Export heading, and the run page the two
