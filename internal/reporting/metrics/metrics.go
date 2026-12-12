@@ -221,8 +221,9 @@ func (m *Metrics) SyncRunFinished(cloud, status string) {
 
 // ResourcesReconciled counts n resources a reconciliation run acted on. action
 // is created, updated, refreshed, or deleted. refreshed is an update whose
-// whole difference lay in what no platform event reports, so it is no sign of
-// a lost event.
+// whole difference lay in what no platform event reports, or in members an
+// older collector did not book that the projection row did not hold yet, so it
+// is no sign of a lost event.
 func (m *Metrics) ResourcesReconciled(cloud, action string, n int) {
 	if m == nil {
 		return

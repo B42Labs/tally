@@ -91,6 +91,16 @@ type ObservedResource struct {
 	// difference lies in them is counted as refreshed rather than updated: it is no
 	// sign of a lost event. It is nil on a resource whose size the events report.
 	Unannounced []string
+	// Introduced names the size members of this resource that the platform's
+	// events carry, but that the events of an older collector did not, so a
+	// projection row built from those lacks them. A correction whose whole
+	// difference lies in Unannounced members and in Introduced members the row
+	// does not hold is counted as refreshed too: the sync delivers the member for
+	// the first time rather than making up for a lost event. An Introduced member
+	// the row holds, with another value or without the observation holding it,
+	// still differs. It is nil on a resource whose collector always booked every
+	// member.
+	Introduced []string
 }
 
 // Adapter is the platform-specific half of a sync, and the only half. What the

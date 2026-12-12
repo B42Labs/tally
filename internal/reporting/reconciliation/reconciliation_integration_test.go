@@ -350,6 +350,37 @@ func TestSync(t *testing.T) {
 		})
 	})
 
+	t.Run("counts an introduced member the projection did not hold as refreshed", func(t *testing.T) {
+		const cloud = "os-sync-refresh-new-member"
+		held := map[string]any{"vcpus": 1, "ram_gb": 1, "disk_gb": 10, "flavor": "m1.tiny"}
+		fake, syncer := seedFleet(t, db, pipeline, cloud,
+			seen(typeShare, "share-1", projectA, "available", held))
+
+		// The row was built from events of a collector that did not book the
+		// member yet, so the sync delivers it for the first time rather than
+		// making up for a lost event, even though the observation names nothing
+		// unannounced.
+		observed := seen(typeShare, "share-1", projectA, "available", maps.Clone(held))
+		observed.Size["image_id"] = "image-a"
+		observed.Introduced = []string{"image_id"}
+		fake.steps = stream(observed)
+		res := mustSync(t, syncer, cloud)
+
+		want := tally(0, 0, 0)
+		want.Refreshed = 1
+		assertStats(t, res.Stats, want)
+		assertRun(t, db, res, statusCompleted)
+		assertStoredCount(t, db, res, "refreshed", 1)
+		assertStoredCount(t, db, res, "updated", 0)
+		assertCorrection(t, db, cloud, "sync.update", correction{
+			eventType: "sync.update", resourceType: typeShare, resourceID: "share-1",
+			projectID: projectA, at: rfc(pollTime), state: "available",
+			size: map[string]any{
+				"vcpus": 1.0, "ram_gb": 1.0, "disk_gb": 10.0, "flavor": "m1.tiny", "image_id": "image-a",
+			},
+		})
+	})
+
 	t.Run("counts an update as refreshed only when its whole difference is unannounced", func(t *testing.T) {
 		held := map[string]any{"size_gb": 10, "exports": 0}
 		grown := map[string]any{"size_gb": 10, "exports": 2}

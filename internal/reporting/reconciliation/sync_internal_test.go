@@ -56,16 +56,19 @@ func TestChangedRecently(t *testing.T) {
 	}
 }
 
-// TestUnannouncedOnly pins when an update is a refresh: every member the two
-// sizes differ in is one no platform event carries. A member only one side
-// holds differs, and a stored document that is not an object makes no refresh.
-func TestUnannouncedOnly(t *testing.T) {
+// TestRefreshOnly pins when an update is a refresh: every member the two sizes
+// differ in is one no platform event carries, or one an older collector did not
+// book that only the observation holds. Any other member only one side holds
+// differs, and a stored document that is not an object makes no refresh.
+func TestRefreshOnly(t *testing.T) {
 	counts := []string{"listeners", "pools"}
+	image := []string{"image_id"}
 
 	for name, tc := range map[string]struct {
 		observed    map[string]any
 		stored      string
 		unannounced []string
+		introduced  []string
 		want        bool
 	}{
 		"no unannounced member makes no refresh": {
@@ -101,6 +104,38 @@ func TestUnannouncedOnly(t *testing.T) {
 			stored:      `{"listeners": 2}`,
 			unannounced: counts, want: true,
 		},
+		"an unannounced member only the row holds is a refresh": {
+			observed:    map[string]any{"listeners": 2},
+			stored:      `{"listeners": 2, "pools": 1}`,
+			unannounced: counts, want: true,
+		},
+		"an introduced member the row does not hold is a refresh": {
+			observed:   map[string]any{"vcpus": 1, "image_id": "A"},
+			stored:     `{"vcpus": 1}`,
+			introduced: image, want: true,
+		},
+		"an introduced member whose value changed is no refresh": {
+			observed:   map[string]any{"vcpus": 1, "image_id": "B"},
+			stored:     `{"vcpus": 1, "image_id": "A"}`,
+			introduced: image, want: false,
+		},
+		"an introduced member the observation dropped is no refresh": {
+			observed:   map[string]any{"vcpus": 1},
+			stored:     `{"vcpus": 1, "image_id": "A"}`,
+			introduced: image, want: false,
+		},
+		"a member the row does not hold differs unless it is introduced": {
+			observed:   map[string]any{"vcpus": 1, "flavor": "small", "image_id": "A"},
+			stored:     `{"vcpus": 1}`,
+			introduced: image, want: false,
+		},
+		// A lost create followed by an event that carries no size leaves the row
+		// without members. The size the sync then books makes up for that event.
+		"a row without members is no refresh of a whole size": {
+			observed:   map[string]any{"vcpus": 1, "flavor": "small", "image_id": "A"},
+			stored:     `{}`,
+			introduced: image, want: false,
+		},
 		"a stored null reads as a size without members": {
 			observed: map[string]any{"listeners": 2}, stored: `null`,
 			unannounced: counts, want: true,
@@ -120,44 +155,49 @@ func TestUnannouncedOnly(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := unannouncedOnly(tc.observed, []byte(tc.stored), tc.unannounced)
+			got, err := refreshOnly(tc.observed, []byte(tc.stored), tc.unannounced, tc.introduced)
 			if err != nil {
-				t.Fatalf("unannouncedOnly() error = %v, want nil", err)
+				t.Fatalf("refreshOnly() error = %v, want nil", err)
 			}
 			if got != tc.want {
-				t.Errorf("unannouncedOnly() = %t, want %t", got, tc.want)
+				t.Errorf("refreshOnly() = %t, want %t", got, tc.want)
 			}
 		})
 	}
 
-	t.Run("an empty list decodes nothing", func(t *testing.T) {
+	t.Run("empty lists decode nothing", func(t *testing.T) {
 		// The stored document does not parse, so a nil error says the function
 		// answered before it decoded anything.
-		got, err := unannouncedOnly(map[string]any{"listeners": 3}, []byte(`{`), nil)
+		got, err := refreshOnly(map[string]any{"listeners": 3}, []byte(`{`), nil, nil)
 		if err != nil || got {
-			t.Errorf("unannouncedOnly() = %t, %v, want false, nil", got, err)
+			t.Errorf("refreshOnly() = %t, %v, want false, nil", got, err)
 		}
 	})
 
-	t.Run("a stored document that does not parse is an error", func(t *testing.T) {
-		_, err := unannouncedOnly(map[string]any{"listeners": 3}, []byte(`{`), counts)
+	for name, lists := range map[string][2][]string{
+		"with unannounced members": {counts, nil},
+		"with introduced members":  {nil, image},
+	} {
+		t.Run("a stored document that does not parse is an error "+name, func(t *testing.T) {
+			_, err := refreshOnly(map[string]any{"listeners": 3}, []byte(`{`), lists[0], lists[1])
 
-		const prefix = "decoding the stored size:"
-		if err == nil || !strings.HasPrefix(err.Error(), prefix) {
-			t.Fatalf("unannouncedOnly() error = %v, want one starting %q", err, prefix)
-		}
-		var syntax *json.SyntaxError
-		if !errors.As(err, &syntax) {
-			t.Errorf("unannouncedOnly() error = %v, want a *json.SyntaxError in its chain", err)
-		}
-	})
+			const prefix = "decoding the stored size:"
+			if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+				t.Fatalf("refreshOnly() error = %v, want one starting %q", err, prefix)
+			}
+			var syntax *json.SyntaxError
+			if !errors.As(err, &syntax) {
+				t.Errorf("refreshOnly() error = %v, want a *json.SyntaxError in its chain", err)
+			}
+		})
+	}
 
 	t.Run("an observed member JSON cannot hold is an error", func(t *testing.T) {
-		_, err := unannouncedOnly(map[string]any{"listeners": make(chan int)}, []byte(`{}`), counts)
+		_, err := refreshOnly(map[string]any{"listeners": make(chan int)}, []byte(`{}`), counts, nil)
 
 		const prefix = "marshaling the observed size:"
 		if err == nil || !strings.HasPrefix(err.Error(), prefix) {
-			t.Errorf("unannouncedOnly() error = %v, want one starting %q", err, prefix)
+			t.Errorf("refreshOnly() error = %v, want one starting %q", err, prefix)
 		}
 	})
 }
