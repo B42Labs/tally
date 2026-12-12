@@ -30,6 +30,17 @@ the last completed run, which is the one listing that dates a missed delete at
 the instant the platform performed it. The images come from two glance listings:
 the images glance shows and the ones it hides.
 
+An instance is observed with the image it runs, as `image_id`. Nova names the
+image of a server booted from an image. A server booted from a volume names
+none, so the adapter looks its root volume up in cinder: the first such server
+of a run makes it list the volumes of every project once, and every such server
+is then observed with the `image_id` cinder records in the
+`volume_image_metadata` of the volume attached to it as its root device. A run
+whose servers all boot from an image lists no volumes for the instance pass. An
+image is observed with its `name` and the glance properties `os_distro` and
+`os_version`. Each of these members is observed only when it is a non-empty
+string, which is the rule the collector follows when it books them.
+
 After the listings, a run reads cinder's volume types, the private ones
 included, and stores each type's id with its name in the `size_names` table.
 Cinder's notifications carry a volume's type by id while its volume listing
@@ -403,6 +414,26 @@ running on a flavor the operator has since retired still says what it is made
 of. The microversion is negotiated, not demanded, so an older nova answers the
 listing as it always did and the flavor catalog is read as before.
 
+A volume listing cinder refuses during the instance pass is reported the same
+way, as `enumerating instance: reading the boot volumes: ...`, once per run. The
+servers booted from an image are still observed with their whole size. Every
+server booted from a volume is observed without a size, which the diff reads as
+no evidence: its row keeps the size it holds, `image_id` included, and the
+instance type counts as incomplete for the run. A server nova reports without a
+root device name is observed without a size as well, because nothing then tells
+which of its volumes holds the image. That costs the run nothing else, and the
+run logs how many servers it observed that way. Nova reports the root device
+only from compute microversion 2.3 on, and only to a credential its policy
+grants `os_compute_api:os-extended-server-attributes`. A server whose root
+attachment the volume listing does not hold is observed without a size too:
+cinder lists an attachment once it is attached, so neither the root of a
+shelved server, whose attachment nova only reserves, nor a root still being
+attached says anything about the image. The run logs how many servers it
+observed that way as well. Cinder ignores `all_tenants` for a caller it does not
+treat as an admin and lists that caller's own project alone, so a count well
+past the shelved servers points at a credential that is an admin to nova and
+not to cinder.
+
 An image glance names no owner for costs the run its images, in the same way and
 for the same reason. The collector books such an image to the project of whoever
 registered it, which this run has no way to recover, so the image type stays
@@ -514,14 +545,34 @@ and a delete by absence at the poll of the run that books them.
 Some size members reach Tally through a sync alone. Octavia notifies on a load
 balancer and on nothing below it, and the dictionary it publishes names neither
 the listeners nor the pools, so the adapter reports `listeners` and `pools` of
-every load balancer as members no event carries. The other four types report
+every load balancer as members no event carries. Glance's `image.update` is not
+booked, so a renamed image, or one whose `os_distro` or `os_version` changed,
+reaches Tally through a sync alone, and the adapter reports `name`, `os_distro`
+and `os_version` of every image the same way. No notification names the image
+of a server booted from a volume, so the adapter reports `image_id` of every
+such server the same way too. The volumes and the floating IP addresses report
 none.
 
+Other members reach Tally through the collector's events, but not through the
+events of an older collector. A collector up to v0.9.0 did not book `image_id`
+on an instance, so the adapter reports `image_id` of every instance as a member
+an older collector did not book.
+
 An update is counted as `refreshed` rather than `updated` when the observed
-state and project match the row, and every size member that differs is one of
-those members. A member that only one side holds differs. A state, an owner,
-or any other member that differs is something an event could have reported, so
-such an update stays `updated`, whatever else it changes.
+state and project match the row, and every size member that differs is one no
+event carries, or one an older collector did not book that the observation
+holds and the stored size lacks. Any other member that only one side holds
+differs, and so does a member an older collector did not book that the stored
+size holds with another value. A state, an owner, or any other member that
+differs is something an event could have reported, so such an update stays
+`updated`, whatever else it changes. A row a lost create left without a size
+is one of those: the sync that books its whole size counts as `updated`.
+
+The member an older collector did not book is what an upgrade relies on. The
+events it booked carry none of that member, and no stored event is rewritten,
+so the first sync after the upgrade books the member on every resource that has
+it. Counted as `updated`, those corrections would fire
+`TallyReconciliationDriftHigh` on every cloud with more than 50 instances.
 
 The correction itself is the same `sync.update` either way, with the same id
 and the same payload. The difference lives in the run's tally alone: `refreshed`
@@ -532,8 +583,9 @@ balancer is in `pending_*` and as `recent` inside the settle window, and a
 deferred one is not counted as refreshed.
 
 `TallyReconciliationDriftHigh` sums every action but `refreshed`. A cloud whose
-load balancers gain and lose listeners would otherwise fire it on routine
-work, and an alert that fires on routine work hides the drift it is there for.
+load balancers gain and lose listeners, or whose images are renamed, would
+otherwise fire it on routine work, and an alert that fires on routine work hides
+the drift it is there for.
 The Reconciliation Drift dashboard still draws `refreshed` as a series of its
 own.
 

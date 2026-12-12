@@ -399,8 +399,9 @@ instant its caller picked.
    above zero for the same cloud points at a resource stuck in transition.
 
    `refreshed` counts the updates that changed only what no notification
-   carries, the listener and pool counts of a load balancer, and `updated`
-   counts every other update
+   carries, the listener and pool counts of a load balancer or the name of an
+   image for example, or that added the image of an instance an older collector
+   did not book, and `updated` counts every other update
    ([what a run counts as refreshed](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed)).
    A row an earlier release wrote carries no `refreshed`.
 

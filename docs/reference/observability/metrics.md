@@ -70,8 +70,13 @@ which is the text of the pipeline's reason before its first colon: `schema`,
 `action` on `tally_sync_resources_reconciled_total` is `created`, `updated`,
 `refreshed` or `deleted`. Every finished run adds to all four, zeros included.
 `refreshed` counts the updates whose whole difference lay in size members no
-platform event carries, the listener and pool counts of a load balancer, so a
-sync is their only source and the correction is no sign of a lost event.
+platform event carries, or in members an older collector did not book that the
+stored size did not hold, so the correction is no sign of a lost event. The
+members no event carries are the listener and pool counts of a load balancer,
+the name and the release of an image, and the image of an instance booted from
+a volume, and a sync is their only source. The member an older collector did
+not book is the image of an instance, which the first sync after the upgrade
+books.
 `updated` counts every other update. `TallyReconciliationDriftHigh` sums every
 action but `refreshed`.
 

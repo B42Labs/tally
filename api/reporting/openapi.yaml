@@ -2876,8 +2876,10 @@ components:
           type: integer
           description: >-
             How many it corrected only in what no platform event reports, such
-            as the listener and pool counts of a load balancer. Such a
-            correction is no sign of a lost event.
+            as the listener and pool counts of a load balancer or the name of
+            an image, or only by size members an older collector did not book
+            that the stored size did not hold, such as the image of an
+            instance. Such a correction is no sign of a lost event.
         deleted:
           type: integer
           description: How many it reported as gone.
