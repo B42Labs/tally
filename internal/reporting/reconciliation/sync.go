@@ -93,8 +93,10 @@ type Stats struct {
 	//
 	// Updated counts the corrections of a difference a platform event could have
 	// carried. Refreshed counts the updates whose whole difference lay in the
-	// observation's Unannounced members, which no event carries: a sync is their
-	// only source, so such a correction is no sign of a lost event.
+	// observation's Unannounced members, which no event carries, or in its
+	// Introduced members the projection row did not hold yet, which the events
+	// of an older collector did not carry. Such a correction is no sign of a
+	// lost event.
 	Created   int `json:"created"`
 	Updated   int `json:"updated"`
 	Refreshed int `json:"refreshed"`
@@ -885,13 +887,13 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 			continue
 		}
 		// An update whose whole difference lies in members no platform event
-		// carries is a refresh: the sync is their only source, so it delivers
-		// them rather than correcting a lost event. A state or an owner that
-		// differs is something an event could have said, so only a size can make
-		// a refresh.
+		// carries, or in members an older collector did not book that the row
+		// does not hold yet, is a refresh: the sync delivers them rather than
+		// correcting a lost event. A state or an owner that differs is something
+		// an event could have said, so only a size can make a refresh.
 		refresh := false
 		if row.State == obs.State && row.ProjectID == obs.ProjectID {
-			refresh, err = unannouncedOnly(obs.Size, row.Size, obs.Unannounced)
+			refresh, err = refreshOnly(obs.Size, row.Size, obs.Unannounced, obs.Introduced)
 			if err != nil {
 				return nil, nil, Deferred{}, fmt.Errorf("comparing the size of %s %s: %w",
 					key.ResourceType, key.ResourceID, err)
@@ -1031,17 +1033,20 @@ func sameSize(observed map[string]any, stored []byte) (bool, error) {
 	return reflect.DeepEqual(reported, held), nil
 }
 
-// unannouncedOnly reports whether every member the observed size and the stored
-// one differ in is named in unannounced, the members no platform event carries.
-// An update whose whole difference lies there is a refresh rather than drift.
+// refreshOnly reports whether every member the observed size and the stored one
+// differ in is named in unannounced, the members no platform event carries, or
+// is named in introduced and held by the observed size alone: a member the
+// events of an older collector did not carry, which the sync delivers for the
+// first time. An update whose whole difference lies there is a refresh rather
+// than drift.
 //
-// An empty unannounced makes no update a refresh, and nothing is decoded for
-// it. Otherwise both sides are decoded the way sameSize decodes them. A stored
-// null reads as a size without members, and a stored document that is not an
-// object has no members to tell apart, so it makes no refresh either. A member
-// one side holds and the other does not differs.
-func unannouncedOnly(observed map[string]any, stored []byte, unannounced []string) (bool, error) {
-	if len(unannounced) == 0 {
+// Empty unannounced and introduced lists make no update a refresh, and nothing
+// is decoded for them. Otherwise both sides are decoded the way sameSize decodes
+// them. A stored null reads as a size without members, and a stored document
+// that is not an object has no members to tell apart, so it makes no refresh
+// either. Any other member one side holds and the other does not differs.
+func refreshOnly(observed map[string]any, stored []byte, unannounced, introduced []string) (bool, error) {
+	if len(unannounced) == 0 && len(introduced) == 0 {
 		return false, nil
 	}
 
@@ -1065,13 +1070,18 @@ func unannouncedOnly(observed map[string]any, stored []byte, unannounced []strin
 		return false, nil
 	}
 
-	// The union of both sides' members: one that only one side holds differs.
+	// The union of both sides' members: one that only one side holds differs,
+	// unless it is unannounced or an introduced member the row does not hold.
 	for _, members := range []map[string]any{reportedMembers, heldMembers} {
 		for member := range members {
-			if !sameMember(reportedMembers, heldMembers, member) &&
-				!slices.Contains(unannounced, member) {
-				return false, nil
+			if sameMember(reportedMembers, heldMembers, member) ||
+				slices.Contains(unannounced, member) {
+				continue
 			}
+			if _, inRow := heldMembers[member]; !inRow && slices.Contains(introduced, member) {
+				continue
+			}
+			return false, nil
 		}
 	}
 	return true, nil
