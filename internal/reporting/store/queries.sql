@@ -344,6 +344,26 @@ WHERE r.target_id = sqlc.arg('target_id')
   AND (r.valid_to IS NULL OR r.valid_to > sqlc.arg('from_ts'))
 ORDER BY p.cloud, p.external_id;
 
+-- The project registry, read whole and unpaged, as the engine's ListProjects
+-- in internal/engine/source/queries.sql reads it: a rollup of a run names its
+-- groups and their members by these rows.
+-- name: ListRegistryProjects :many
+SELECT id, platform, cloud, external_id
+FROM projects
+ORDER BY id;
+
+-- The relations of one type whose validity overlaps the half-open period
+-- [period_from, period_to), with the predicates of the engine's
+-- ListRelationsOverlapping in internal/engine/source/queries.sql, which is what
+-- a rollup of a run sums under.
+-- name: ListRelationsOverlapping :many
+SELECT id, source_id, target_id, relation_type, valid_from, valid_to
+FROM project_relations
+WHERE relation_type = sqlc.arg('relation_type')
+  AND valid_from < sqlc.arg('period_to')::timestamptz
+  AND (valid_to IS NULL OR valid_to > sqlc.arg('period_from')::timestamptz)
+ORDER BY id;
+
 -- name: UpdateProjectRelation :one
 UPDATE project_relations
 SET metadata = COALESCE(sqlc.narg('metadata'), metadata),
