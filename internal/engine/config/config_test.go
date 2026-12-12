@@ -122,6 +122,33 @@ func TestLoadResolvesFileSecrets(t *testing.T) {
 		}
 	})
 
+	t.Run("the reporting role password comes from the file with the trailing newline trimmed", func(t *testing.T) {
+		setEnv(t, map[string]string{
+			"TALLY_ENGINE_REPORTING_ROLE_PASSWORD_FILE": writeSecret(t, "rep0rting-secret\n"),
+		})
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if want := "rep0rting-secret"; cfg.ReportingRolePassword != want {
+			t.Errorf("ReportingRolePassword = %q, want %q", cfg.ReportingRolePassword, want)
+		}
+	})
+
+	t.Run("the reporting role password and its file companion are mutually exclusive", func(t *testing.T) {
+		setEnv(t, map[string]string{
+			"TALLY_ENGINE_REPORTING_ROLE_PASSWORD":      "rep0rting-secret",
+			"TALLY_ENGINE_REPORTING_ROLE_PASSWORD_FILE": writeSecret(t, "rep0rting-other\n"),
+		})
+
+		_, err := config.Load()
+		want := "set TALLY_ENGINE_REPORTING_ROLE_PASSWORD or TALLY_ENGINE_REPORTING_ROLE_PASSWORD_FILE, not both"
+		if err == nil || err.Error() != want {
+			t.Errorf("Load() error = %v, want %q", err, want)
+		}
+	})
+
 	t.Run("the console password and its file companion are mutually exclusive", func(t *testing.T) {
 		setEnv(t, map[string]string{
 			"TALLY_ENGINE_CONSOLE_PASSWORD":      "c0ns0le-secret",
@@ -539,6 +566,59 @@ func TestValidateConsoleRole(t *testing.T) {
 			// The message goes to a log a password must never reach.
 			if value := cfg.ConsolePassword; value != "" && strings.Contains(err.Error(), value) {
 				t.Errorf("ValidateConsoleRole() error = %q, want it free of the value", err)
+			}
+		})
+	}
+}
+
+// TestValidateReportingRole holds the Reporting API's password to the rules the
+// console's is held to, under its own variable.
+func TestValidateReportingRole(t *testing.T) {
+	tests := []struct {
+		name string
+		vars map[string]string
+		// want is the whole message, or empty for a pass.
+		want string
+	}{
+		{name: "an unset variable", vars: nil, want: "TALLY_ENGINE_REPORTING_ROLE_PASSWORD: must be set"},
+		{
+			name: "a space",
+			vars: map[string]string{"TALLY_ENGINE_REPORTING_ROLE_PASSWORD": "pass word"},
+			want: "TALLY_ENGINE_REPORTING_ROLE_PASSWORD: must be printable ASCII without spaces",
+		},
+		{
+			name: "what openssl rand -hex 32 prints",
+			vars: map[string]string{"TALLY_ENGINE_REPORTING_ROLE_PASSWORD": strings.Repeat("0f", 32)},
+		},
+		{
+			// The console's password is a variable of its own and sets nothing here.
+			name: "the console's password alone",
+			vars: map[string]string{"TALLY_ENGINE_CONSOLE_PASSWORD": "console-password"},
+			want: "TALLY_ENGINE_REPORTING_ROLE_PASSWORD: must be set",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, tc.vars)
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v, want nil", err)
+			}
+
+			err = cfg.ValidateReportingRole()
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("ValidateReportingRole() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("ValidateReportingRole() error = %v, want %q", err, tc.want)
+			}
+			if value := cfg.ReportingRolePassword; err != nil && value != "" && strings.Contains(err.Error(), value) {
+				t.Errorf("ValidateReportingRole() error = %q, want it free of the value", err)
 			}
 		})
 	}

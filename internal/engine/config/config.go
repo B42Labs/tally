@@ -29,6 +29,7 @@ const (
 	envDBURL            = "TALLY_ENGINE_DB_URL"
 	envReportingDBURL   = "TALLY_ENGINE_REPORTING_DB_URL"
 	envConsolePassword  = "TALLY_ENGINE_CONSOLE_PASSWORD"
+	envReportingRolePwd = "TALLY_ENGINE_REPORTING_ROLE_PASSWORD"
 	envVMURL            = "TALLY_ENGINE_VM_URL"
 	envGraceHours       = "TALLY_ENGINE_GRACE_HOURS"
 	envAutoFinalize     = "TALLY_ENGINE_AUTO_FINALIZE"
@@ -49,6 +50,8 @@ var EnvNames = []string{
 	envReportingDBURL + envsecret.Suffix,
 	envConsolePassword,
 	envConsolePassword + envsecret.Suffix,
+	envReportingRolePwd,
+	envReportingRolePwd + envsecret.Suffix,
 	envVMURL,
 	envGraceHours,
 	envAutoFinalize,
@@ -86,6 +89,11 @@ type Config struct {
 	// produces, and it reaches the server only as a SCRAM-SHA-256 verifier. No
 	// other subcommand reads it. Supports the *_FILE convention.
 	ConsolePassword string `env:"TALLY_ENGINE_CONSOLE_PASSWORD"`
+	// ReportingRolePassword is the password tally-engine ensure-reporting-role
+	// sets on tally_reporting, the login role the Reporting API reads the
+	// engine database as. It follows the rules of ConsolePassword, and no other
+	// subcommand reads it. Supports the *_FILE convention.
+	ReportingRolePassword string `env:"TALLY_ENGINE_REPORTING_ROLE_PASSWORD"`
 	// VMURL is the base URL of the VictoriaMetrics instance the metricsql
 	// counter sources are queried against. It is needed only when the counter
 	// sources file declares metricsql sources. It has no default because the
@@ -145,6 +153,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.ConsolePassword, err = envsecret.Resolve(envConsolePassword, cfg.ConsolePassword); err != nil {
+		return Config{}, err
+	}
+	if cfg.ReportingRolePassword, err = envsecret.Resolve(envReportingRolePwd, cfg.ReportingRolePassword); err != nil {
 		return Config{}, err
 	}
 
@@ -228,12 +239,26 @@ func (c Config) ValidateReporting() error {
 // verifier is computed without SASLprep, which every client agrees with only
 // on such a password. Neither message carries the value.
 func (c Config) ValidateConsoleRole() error {
-	if c.ConsolePassword == "" {
-		return fmt.Errorf("%s: must be set", envConsolePassword)
+	return validateRolePassword(envConsolePassword, c.ConsolePassword)
+}
+
+// ValidateReportingRole is the gate of ensure-reporting-role. It holds the
+// Reporting API's password to the rules ValidateConsoleRole holds the
+// console's to, and neither message carries the value.
+func (c Config) ValidateReportingRole() error {
+	return validateRolePassword(envReportingRolePwd, c.ReportingRolePassword)
+}
+
+// validateRolePassword refuses the password of a login role that the variable
+// name sets when it is empty or holds a byte outside printable ASCII or a
+// space.
+func validateRolePassword(name, password string) error {
+	if password == "" {
+		return fmt.Errorf("%s: must be set", name)
 	}
-	for i := range len(c.ConsolePassword) {
-		if b := c.ConsolePassword[i]; b < 0x21 || b > 0x7e {
-			return fmt.Errorf("%s: must be printable ASCII without spaces", envConsolePassword)
+	for i := range len(password) {
+		if b := password[i]; b < 0x21 || b > 0x7e {
+			return fmt.Errorf("%s: must be printable ASCII without spaces", name)
 		}
 	}
 	return nil
