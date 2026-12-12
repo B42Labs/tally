@@ -51,6 +51,7 @@ The request body is `application/json`, an [Item](/reference/api/reporting-api-s
 | Status | Description | Body | Headers |
 | --- | --- | --- | --- |
 | `200` | The batch was processed. | [ItemList](/reference/api/reporting-api-schemas#itemlist) | none |
+| `202` | The batch was queued, and the body is what it holds. | [Item](/reference/api/reporting-api-schemas#item) or [ItemList](/reference/api/reporting-api-schemas#itemlist) | none |
 | `413` | The batch carried more items than one call takes. | `application/problem+json` | none |
 
 ### `PUT /api/v1/items/{cloud}`
