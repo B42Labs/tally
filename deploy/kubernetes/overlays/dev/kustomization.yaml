@@ -82,6 +82,12 @@ secretGenerator:
   - name: tally-console-db
     literals:
       - db-url=postgres://tally_console:tally-dev-password@timescaledb:5432/tally_engine?sslmode=disable
+  # The engine database as tally_reporting, the role the Reporting API reads
+  # rated cost as, which only selects. `make migrate` sets its password to
+  # TALLY_DEV_REPORTING_ROLE_PASSWORD, whose default this literal carries.
+  - name: tally-reporting-engine-db
+    literals:
+      - db-url=postgres://tally_reporting:tally-dev-password@timescaledb:5432/tally_engine?sslmode=disable
 
 # What the Reporting API reconciles here. The file is mounted by the patch at the
 # end of this file, beside the clouds.yaml of the Secret above. Generating the

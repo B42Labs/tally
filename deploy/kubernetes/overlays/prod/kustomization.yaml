@@ -101,6 +101,9 @@ secretGenerator:
   - name: tally-console-db
     envs:
       - secrets/tally-console-db.env
+  - name: tally-reporting-engine-db
+    envs:
+      - secrets/tally-reporting-engine-db.env
   - name: tally-internal-token
     envs:
       - secrets/tally-internal-token.env
