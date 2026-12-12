@@ -380,9 +380,17 @@ func seedSummaryFixture(t *testing.T, a api) {
 func newAPIAtInstant(t *testing.T, s *store.Store, now time.Time) api {
 	t.Helper()
 
+	return newAPIAtInstantLogging(t, s, now, io.Discard)
+}
+
+// newAPIAtInstantLogging is newAPIAtInstant with the router's log written to
+// logs, for a test that holds the handler to a line it logs.
+func newAPIAtInstantLogging(t *testing.T, s *store.Store, now time.Time, logs io.Writer) api {
+	t.Helper()
+
 	q := sqlcgen.New(s.Pool())
 	handler, err := NewRouter(Options{
-		Logger:             slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Logger:             slog.New(slog.NewJSONHandler(logs, nil)),
 		DB:                 s,
 		UnhealthyThreshold: time.Minute,
 		Now:                func() time.Time { return now },

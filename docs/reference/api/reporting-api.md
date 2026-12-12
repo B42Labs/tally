@@ -561,6 +561,42 @@ Security: `apiToken`
 | `404` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
+### `GET /api/v1/projects/{id}/images`
+
+Report which images the instances of a project ran inside a window
+
+Returns, per image, how many instances of the project ran it inside the half-open window `[from, to)` and how many core-hours and memory-hours they ran it while active.
+
+The rows come from folding the histories of the project's instances with the fold every other read of a history runs, clipped to the window, and an interval still open is counted up to the instant of the request. An instance counts in `instances` when any of its intervals under an image overlaps the window, whatever state it was in. `core_hours` and `memory_hours` accrue only over the intervals in which the instance was `active`, as its vCPUs and its memory in gibibytes times the hours the interval overlaps the window. A rebuild to another image opens a new interval, so an instance rebuilt inside the window counts under both images. An instance whose image was never recorded, an instance booted from a volume before a sync booked its image for example, is counted under the row whose `image_id` is null. An interval whose size names no image after an earlier interval of the instance named one, the resize of an instance booted from a volume for example, is counted under the image named before. The rebuild of an instance booted from a volume names no image either, and may have put it on another image, so the intervals from the rebuild on are counted under the row whose `image_id` is null until a sync books the image. Nova sends the evacuation of such an instance as a rebuild, so it is counted the same way.
+
+For a meta-project the report covers the projects that were a `member_of` source of it at any instant of the window, one hop deep and not prorated inside the window; `members` names them. A meta-project with no membership in the window is answered with no member and no row. For any other project the report covers the project itself and `members` is the empty array.
+
+`name`, `os_distro` and `os_version` describe each image the way the projection holds it now, and are null for an image the projection holds no row of or whose size names no such member. The image of a row can be one another project owns, a public image for example; its description is served to a caller whose instances ran it.
+
+A `from` at or past `to` is an empty window and is answered with no member and no row.
+
+A project this registry does not hold and a project outside the token's scope are answered the same 404, body for body. A meta-project is answered that 404 for every token whose scope is filtered, because its members are projects that scope need not reach.
+
+A project whose instances, with those of its members, have more stored events than one report folds at once is answered 422 (`urn:tally:error:history_too_long`) rather than a report folded from part of them.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The project or the meta-project the report is about. |
+| `from` | `query` | yes | string, `date-time` | When the window starts, the inclusive bound. |
+| `to` | `query` | yes | string, `date-time` | When the window ends, the exclusive bound. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The project, its members, and the usage per image in the window. | [ProjectImageUsage](/reference/api/reporting-api-schemas#projectimageusage) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
 ### `GET /api/v1/projects/{id}`
 
 Read one registered project
