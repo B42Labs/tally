@@ -269,12 +269,21 @@ func responseRows(operation *openapi3.Operation) [][]string {
 //
 // A status carrying a body of another type is named by that type rather than by
 // none: the probes and the metrics route answer text/plain, and none is what a
-// status without a body at all reads as.
+// status without a body at all reads as. A body that is one of several schemas
+// names each of them, joined the way bodyWords joins the alternatives of a
+// request body.
 func responseBody(ref *openapi3.ResponseRef) string {
 	if ref.Ref == problemResponse || ref.Value.Content[problemMediaType] != nil {
 		return code(problemMediaType)
 	}
 	if media := ref.Value.Content[jsonMediaType]; media != nil && media.Schema != nil {
+		if _, named := schemaName(media.Schema); !named && media.Schema.Value != nil && len(media.Schema.Value.OneOf) > 0 {
+			alternatives := make([]string, 0, len(media.Schema.Value.OneOf))
+			for _, alternative := range media.Schema.Value.OneOf {
+				alternatives = append(alternatives, apiTypeWord(alternative, schemaPageLink))
+			}
+			return strings.Join(alternatives, " or ")
+		}
 		return apiTypeWord(media.Schema, schemaPageLink)
 	}
 	return codeSpans(slices.Sorted(maps.Keys(ref.Value.Content)), ", ")

@@ -97,6 +97,11 @@ func TestOpenAPIOperationsRendersEachOperationShape(t *testing.T) {
 		// A body of two alternatives names both.
 		"The request body is `application/json`, an [Item](/reference/api/reporting-api-schemas#item) " +
 			"or an array of [Item](/reference/api/reporting-api-schemas#item).",
+		// A response of two alternatives names both, the way a request body of
+		// two does.
+		"| `202` | The batch was queued, and the body is what it holds. | " +
+			"[Item](/reference/api/reporting-api-schemas#item) or " +
+			"[ItemList](/reference/api/reporting-api-schemas#itemlist) | none |",
 		// A body that is not JSON is named by its media type, which is what
 		// keeps it apart from a status carrying no body at all.
 		"| `200` | The service is alive. | `text/plain` | none |",

@@ -3,9 +3,9 @@
 # one that names two of them at once and an alternative to the pair, a parameter
 # declared on the path rather than on the operations, a referenced parameter, a
 # bounded parameter with a default, a description folded over two paragraphs, a
-# body of two alternatives, a body that is not JSON, a created resource
-# addressed by a header, the shared problem response, and a schema that
-# constrains a scalar rather than naming members.
+# body of two alternatives, a response of two alternatives, a body that is not
+# JSON, a created resource addressed by a header, the shared problem response,
+# and a schema that constrains a scalar rather than naming members.
 openapi: 3.0.3
 
 info:
@@ -115,6 +115,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ItemList"
+        "202":
+          description: The batch was queued, and the body is what it holds.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Item"
+                  - $ref: "#/components/schemas/ItemList"
         "413":
           description: The batch carried more items than one call takes.
           content:
