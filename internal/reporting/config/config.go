@@ -29,6 +29,8 @@ const (
 	envHTTPPort           = "TALLY_REPORTING_HTTP_PORT"
 	envDBURL              = "TALLY_REPORTING_DB_URL"
 	envDBMaxConns         = "TALLY_REPORTING_DB_MAX_CONNS"
+	envEngineDBURL        = "TALLY_REPORTING_ENGINE_DB_URL"
+	envEngineDBMaxConns   = "TALLY_REPORTING_ENGINE_DB_MAX_CONNS"
 	envAuthMode           = "TALLY_REPORTING_AUTH_MODE"
 	envInternalToken      = "TALLY_REPORTING_INTERNAL_TOKEN"
 	envUnhealthyThreshold = "TALLY_REPORTING_UNHEALTHY_THRESHOLD_S"
@@ -52,6 +54,9 @@ var EnvNames = []string{
 	envDBURL,
 	envDBURL + envsecret.Suffix,
 	envDBMaxConns,
+	envEngineDBURL,
+	envEngineDBURL + envsecret.Suffix,
+	envEngineDBMaxConns,
 	envAuthMode,
 	envInternalToken,
 	envInternalToken + envsecret.Suffix,
@@ -110,6 +115,15 @@ type Config struct {
 	// pod landing on a large node opens far more connections than the database
 	// budgeted for.
 	DBMaxConns int32 `env:"TALLY_REPORTING_DB_MAX_CONNS" envDefault:"10"`
+	// EngineDBURL is the connection string of the engine database, as the
+	// login role tally_reporting, which may only select. It is optional: a
+	// deployment that leaves it empty serves no rated cost, and the run and
+	// billing-period operations answer 404. Supports the *_FILE convention.
+	EngineDBURL string `env:"TALLY_REPORTING_ENGINE_DB_URL"`
+	// EngineDBMaxConns bounds the pool on the engine database, for the reason
+	// DBMaxConns bounds its own. It is small because every request it serves
+	// is one read of a finished run.
+	EngineDBMaxConns int32 `env:"TALLY_REPORTING_ENGINE_DB_MAX_CONNS" envDefault:"4"`
 	// AuthMode is "enforced" or "disabled". Disabled short-circuits every
 	// authentication middleware and exists for development and tests only.
 	AuthMode string `env:"TALLY_REPORTING_AUTH_MODE" envDefault:"enforced"`
@@ -195,6 +209,9 @@ func Load() (Config, error) {
 	if cfg.DBURL, err = envsecret.Resolve(envDBURL, cfg.DBURL); err != nil {
 		return Config{}, err
 	}
+	if cfg.EngineDBURL, err = envsecret.Resolve(envEngineDBURL, cfg.EngineDBURL); err != nil {
+		return Config{}, err
+	}
 	if cfg.InternalToken, err = envsecret.Resolve(envInternalToken, cfg.InternalToken); err != nil {
 		return Config{}, err
 	}
@@ -213,6 +230,9 @@ func Load() (Config, error) {
 	}
 	if cfg.DBMaxConns <= 0 {
 		return Config{}, fmt.Errorf("%s: %d must be positive", envDBMaxConns, cfg.DBMaxConns)
+	}
+	if cfg.EngineDBMaxConns <= 0 {
+		return Config{}, fmt.Errorf("%s: %d must be positive", envEngineDBMaxConns, cfg.EngineDBMaxConns)
 	}
 	if cfg.MetricsRefreshSeconds <= 0 {
 		return Config{}, fmt.Errorf("%s: %d must be positive", envMetricsRefresh, cfg.MetricsRefreshSeconds)

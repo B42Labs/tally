@@ -35,6 +35,8 @@ so a lower-case `info` is refused.
 | `TALLY_REPORTING_HTTP_PORT` | integer | `8080` | no | HTTPPort is the port the API server listens on. |
 | `TALLY_REPORTING_DB_URL` | string | none | yes (`TALLY_REPORTING_DB_URL_FILE`) | DBURL is the PostgreSQL connection string. It has no default because a guessed database is worse than none. Supports the *_FILE convention. |
 | `TALLY_REPORTING_DB_MAX_CONNS` | integer | `10` | no | DBMaxConns bounds the connection pool. It is sized against the database's max_connections divided by the replica count, which is what pgxpool cannot know: left to itself it derives the bound from the node's CPU count, so a pod landing on a large node opens far more connections than the database budgeted for. |
+| `TALLY_REPORTING_ENGINE_DB_URL` | string | none | yes (`TALLY_REPORTING_ENGINE_DB_URL_FILE`) | EngineDBURL is the connection string of the engine database, as the login role tally_reporting, which may only select. It is optional: a deployment that leaves it empty serves no rated cost, and the run and billing-period operations answer 404. Supports the *_FILE convention. |
+| `TALLY_REPORTING_ENGINE_DB_MAX_CONNS` | integer | `4` | no | EngineDBMaxConns bounds the pool on the engine database, for the reason DBMaxConns bounds its own. It is small because every request it serves is one read of a finished run. |
 | `TALLY_REPORTING_AUTH_MODE` | string | `enforced` | no | AuthMode is "enforced" or "disabled". Disabled short-circuits every authentication middleware and exists for development and tests only. |
 | `TALLY_REPORTING_INTERNAL_TOKEN` | string | none | yes (`TALLY_REPORTING_INTERNAL_TOKEN_FILE`) | InternalToken is the shared secret guarding the /internal/* routes. Supports the *_FILE convention. |
 | `TALLY_REPORTING_UNHEALTHY_THRESHOLD_S` | integer | `600` | no | UnhealthyThresholdSeconds is how long readiness may keep failing before liveness fails too and the orchestrator restarts the pod. |
@@ -51,13 +53,14 @@ so a lower-case `info` is refused.
 
 ## What is checked
 
-`Load` runs for both programs. It resolves the two file-backed secrets and then
-checks:
+`Load` runs for both programs. It resolves the three file-backed secrets and
+then checks:
 
 - `TALLY_LOG_LEVEL` is one of the four levels above.
 - `TALLY_REPORTING_AUTH_MODE` is `enforced` or `disabled`.
 - `TALLY_REPORTING_UNHEALTHY_THRESHOLD_S` is positive.
 - `TALLY_REPORTING_DB_MAX_CONNS` is positive.
+- `TALLY_REPORTING_ENGINE_DB_MAX_CONNS` is positive.
 - `TALLY_REPORTING_METRICS_REFRESH_S` is positive.
 - `TALLY_REPORTING_SYNC_BUDGET_S` is positive and at most 86400.
 - `TALLY_REPORTING_SYNC_SETTLE_S` is not negative and at most 3600.
@@ -74,6 +77,13 @@ checks:
   is `disabled`.
 - `TALLY_REPORTING_OIDC_JWKS_URL` is unset. Nothing implements OIDC
   authentication, so a value there refuses startup rather than being ignored.
+
+`TALLY_REPORTING_ENGINE_DB_URL` is optional. Left empty, the server starts,
+logs `rated cost is not served: TALLY_REPORTING_ENGINE_DB_URL is unset` once
+at `INFO`, and answers the run and billing-period operations 404. A value that
+does not parse as a connection string refuses startup. The pool connects
+lazily and readiness does not read it, so an engine database that is down
+fails those operations alone.
 
 `ValidateAdmin` is the admin CLI's gate. It asks for `TALLY_REPORTING_DB_URL`
 and nothing else: the CLI works on the database directly and serves no route.

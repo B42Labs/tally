@@ -75,6 +75,14 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.DBMaxConns != 10 {
 		t.Errorf("DBMaxConns = %d, want 10", cfg.DBMaxConns)
 	}
+	// Rated cost is optional, so a deployment that names no engine database
+	// loads and serves.
+	if cfg.EngineDBURL != "" {
+		t.Errorf("EngineDBURL = %q, want empty", cfg.EngineDBURL)
+	}
+	if cfg.EngineDBMaxConns != 4 {
+		t.Errorf("EngineDBMaxConns = %d, want 4", cfg.EngineDBMaxConns)
+	}
 	if cfg.OIDCJWKSURL != "" {
 		t.Errorf("OIDCJWKSURL = %q, want empty", cfg.OIDCJWKSURL)
 	}
@@ -115,6 +123,8 @@ func TestLoadReadsExplicitValues(t *testing.T) {
 		"TALLY_REPORTING_AUTH_MODE":                  "disabled",
 		"TALLY_REPORTING_UNHEALTHY_THRESHOLD_S":      "30",
 		"TALLY_REPORTING_DB_MAX_CONNS":               "4",
+		"TALLY_REPORTING_ENGINE_DB_URL":              "postgres://tally_reporting@db/tally_engine",
+		"TALLY_REPORTING_ENGINE_DB_MAX_CONNS":        "2",
 		"TALLY_INGEST_REQUIRE_SIZE_SCHEMA":           "true",
 		"TALLY_REPORTING_ATTRIBUTING_RELATION_TYPES": "infrastructure_tenant,same_owner",
 		"TALLY_REPORTING_CLOUDS_CONFIG":              "/etc/tally/clouds.yaml",
@@ -132,6 +142,12 @@ func TestLoadReadsExplicitValues(t *testing.T) {
 
 	if cfg.DBMaxConns != 4 {
 		t.Errorf("DBMaxConns = %d, want 4", cfg.DBMaxConns)
+	}
+	if want := "postgres://tally_reporting@db/tally_engine"; cfg.EngineDBURL != want {
+		t.Errorf("EngineDBURL = %q, want %q", cfg.EngineDBURL, want)
+	}
+	if cfg.EngineDBMaxConns != 2 {
+		t.Errorf("EngineDBMaxConns = %d, want 2", cfg.EngineDBMaxConns)
 	}
 	if !cfg.RequireSizeSchema {
 		t.Error("RequireSizeSchema = false, want true")
@@ -324,6 +340,16 @@ func TestLoadRejectsNonPositiveBounds(t *testing.T) {
 			name:     "a zero pool bound leaves no connection to query with",
 			vars:     map[string]string{"TALLY_REPORTING_DB_MAX_CONNS": "0"},
 			wantText: "TALLY_REPORTING_DB_MAX_CONNS",
+		},
+		{
+			name:     "a zero engine pool bound leaves no connection to read rated cost with",
+			vars:     map[string]string{"TALLY_REPORTING_ENGINE_DB_MAX_CONNS": "0"},
+			wantText: "TALLY_REPORTING_ENGINE_DB_MAX_CONNS: 0 must be positive",
+		},
+		{
+			name:     "a negative engine pool bound behaves the same way",
+			vars:     map[string]string{"TALLY_REPORTING_ENGINE_DB_MAX_CONNS": "-1"},
+			wantText: "TALLY_REPORTING_ENGINE_DB_MAX_CONNS: -1 must be positive",
 		},
 		{
 			name:     "a zero metrics refresh interval leaves the refresher no interval to wait",
@@ -597,6 +623,35 @@ func TestLoadResolvesFileSecrets(t *testing.T) {
 		}
 		if cfg.InternalToken != "s3cret" {
 			t.Errorf("InternalToken = %q, want %q", cfg.InternalToken, "s3cret")
+		}
+	})
+
+	t.Run("engine database url comes from the file with the trailing newline trimmed", func(t *testing.T) {
+		setEnv(t, map[string]string{
+			"TALLY_REPORTING_DB_URL":             "postgres://tally@localhost/tally",
+			"TALLY_REPORTING_ENGINE_DB_URL_FILE": writeSecret(t, "postgres://tally_reporting@db/tally_engine\n"),
+		})
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if want := "postgres://tally_reporting@db/tally_engine"; cfg.EngineDBURL != want {
+			t.Errorf("EngineDBURL = %q, want %q", cfg.EngineDBURL, want)
+		}
+	})
+
+	t.Run("the engine database url and its file companion are mutually exclusive", func(t *testing.T) {
+		setEnv(t, map[string]string{
+			"TALLY_REPORTING_DB_URL":             "postgres://tally@localhost/tally",
+			"TALLY_REPORTING_ENGINE_DB_URL":      "postgres://tally_reporting@db/tally_engine",
+			"TALLY_REPORTING_ENGINE_DB_URL_FILE": writeSecret(t, "postgres://tally_reporting@db/tally_engine\n"),
+		})
+
+		_, err := config.Load()
+		want := "set TALLY_REPORTING_ENGINE_DB_URL or TALLY_REPORTING_ENGINE_DB_URL_FILE, not both"
+		if err == nil || err.Error() != want {
+			t.Errorf("Load() error = %v, want %q", err, want)
 		}
 	})
 

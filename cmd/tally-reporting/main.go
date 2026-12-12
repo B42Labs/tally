@@ -4,7 +4,9 @@
 // cannot honor, and then serves the routes of the OpenAPI contract on the
 // configured port. Its database pool connects lazily, so the process comes up
 // while TimescaleDB is unavailable and reports that state through the probes
-// rather than through a failed start.
+// rather than through a failed start. A second pool, on the engine database,
+// serves rated cost when TALLY_REPORTING_ENGINE_DB_URL names one; it connects
+// lazily as well, and the probes do not read it.
 //
 // SIGINT and SIGTERM begin a graceful shutdown: the server stops accepting
 // connections, in-flight requests get a bounded budget to finish, and the
@@ -27,6 +29,7 @@ import (
 
 	"github.com/b42labs/tally/internal/reporting/auth"
 	"github.com/b42labs/tally/internal/reporting/config"
+	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi"
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
@@ -97,6 +100,19 @@ func run(ctx context.Context) error {
 	}
 	defer db.Close()
 
+	// Rated cost is served only by a deployment that names the engine database.
+	// An engine outage fails the rated cost operations alone: readiness reads
+	// the reporting database, so ingest stays in rotation.
+	var ratedCost *costs.Store
+	if cfg.EngineDBURL == "" {
+		logger.Info("rated cost is not served: TALLY_REPORTING_ENGINE_DB_URL is unset")
+	} else {
+		if ratedCost, err = costs.New(ctx, cfg.EngineDBURL, cfg.EngineDBMaxConns); err != nil {
+			return fmt.Errorf("opening the engine database pool: %w", err)
+		}
+		defer ratedCost.Close()
+	}
+
 	queries := sqlcgen.New(db.Pool())
 	// One Prometheus registry for the process. Every component that records gets
 	// the same Metrics value, so what a batch counts and what a sync run counts
@@ -142,6 +158,7 @@ func run(ctx context.Context) error {
 		SyncBudget:               time.Duration(cfg.SyncBudgetSeconds) * time.Second,
 		Metrics:                  m,
 		MetricsEnabled:           cfg.MetricsEnabled,
+		Costs:                    ratedCost,
 	})
 	if err != nil {
 		return fmt.Errorf("building the router: %w", err)
