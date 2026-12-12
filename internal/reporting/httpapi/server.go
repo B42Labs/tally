@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/b42labs/tally/internal/core/health"
+	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi/problem"
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
@@ -45,6 +46,10 @@ type server struct {
 	metrics *metrics.Metrics
 	// metricsEnabled is whether the scrape route serves the instruments at all.
 	metricsEnabled bool
+	// costs is the read-only seam into the engine database the rated cost
+	// operations read through. A nil value is a deployment that serves no rated
+	// cost, which those operations answer 404.
+	costs *costs.Store
 	// now is the clock the project summary clips an open interval at, so that a
 	// window reaching into the future reports no time that has not been served
 	// yet. It comes from Options.Now, which is what pins it in a test.

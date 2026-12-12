@@ -1553,6 +1553,415 @@ paths:
         "500":
           $ref: "#/components/responses/Problem"
 
+  /api/v1/billing-periods:
+    get:
+      operationId: listBillingPeriods
+      summary: List the billing periods
+      description: >-
+        Serves every billing period the engine database holds, newest first. A
+        deployment holds twelve periods a year, so the list is not paged: it
+        answers `items` and a `next_cursor` that is always null.
+
+        This operation and the eight under `/api/v1/runs` read the engine
+        database, through a role that may only select. A deployment that does
+        not set `TALLY_REPORTING_ENGINE_DB_URL` serves no rated cost and
+        answers each of them 404. Each takes `read_all`: a `project` token is
+        answered 403, because a statement shows adjustment rates, kickbacks and
+        the line items of attributed projects.
+      security:
+        - apiToken: []
+      responses:
+        "200":
+          description: Every billing period.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BillingPeriodList"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs:
+    get:
+      operationId: listRuns
+      summary: List the completed and finalized runs
+      description: >-
+        Serves the billing runs whose status is `completed` or `finalized`,
+        ordered by period, newest first, and inside a period by start, newest
+        first. A superseded, a failed and a running run are not listed: they
+        hold nothing a caller can bill from. `status` is what tells a finalized
+        run from one a later run may still supersede.
+
+        A period holds one regular run and its corrections, so the list is not
+        paged: it answers `items` and a `next_cursor` that is always null.
+      security:
+        - apiToken: []
+      parameters:
+        - name: period_from
+          in: query
+          description: >-
+            Serve only the runs of the billing period that starts at this
+            instant. A period without runs is answered the empty list.
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: The runs.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs/{run_id}:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      operationId: getRun
+      summary: Read one run
+      description: >-
+        Serves one completed or finalized run. Any other id, a superseded, a
+        failed or a running run included, is answered 404 with the same body
+        as an id no run carries.
+      security:
+        - apiToken: []
+      responses:
+        "200":
+          description: The run.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs/{run_id}/costs:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      operationId: listRunCosts
+      summary: List the cost of every project a run billed
+      description: >-
+        Serves one item per statement or credit note the run stored, ordered by
+        the statement key, which is the cloud and the project id joined by a
+        slash. An item carries what the project was billed and the amounts per
+        platform and resource type that add up to it.
+
+        The amounts per resource type are summed from the line items of the
+        stored document, the related costs included, so they add up to `base`,
+        what the document shows before adjustments. `total` is what the
+        document bills after them. For a correction run every amount is a
+        difference to the run it corrects, negative for a credit.
+
+        A page holds at most 200 items, because every item decodes one stored
+        document.
+      security:
+        - apiToken: []
+      parameters:
+        - name: limit
+          in: query
+          description: How many items one page carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 100
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of project costs.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectCostList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs/{run_id}/documents/{cloud}/{project_id}:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+      - name: cloud
+        in: path
+        required: true
+        description: The installation the project lives in, os-prod for example.
+        schema:
+          type: string
+      - name: project_id
+        in: path
+        required: true
+        description: >-
+          The project as its cloud names it. A project id that holds a slash is
+          sent with the slash percent-encoded.
+        schema:
+          type: string
+    get:
+      operationId: getRunDocument
+      summary: Read the statement or credit note of one project
+      description: >-
+        Serves the document the run stored for one project: a statement for a
+        regular run, a credit note for a correction. The body holds the bytes
+        `tally-engine export` writes for the same run and project, so the two
+        are identical.
+
+        A pair the run billed nothing under is answered 404.
+      security:
+        - apiToken: []
+      responses:
+        "200":
+          description: The statement or the credit note.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Statement"
+                  - $ref: "#/components/schemas/CreditNote"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs/{run_id}/rollup:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      operationId: getRunRollup
+      summary: Sum a run under its meta-projects or partners
+      description: >-
+        Groups the projects the run billed under the virtual projects they
+        point at through one relation type, and sums each group: the
+        meta-projects they are members of, or the partners that manage them. A
+        project counts towards a group when a relation of that type between the
+        two was valid at any instant of the run's period. A virtual project none
+        of whose members the run billed is no group.
+
+        The relations are read from the registry when the request runs, the
+        rule `tally-engine export` follows. This is the one answer of a
+        finalized run that can change between two requests: a relation created
+        or closed retroactively changes it.
+
+        A registry that relates the projects of a group in a way no sum
+        covers, members billed in two currencies for example, is answered 422.
+      security:
+        - apiToken: []
+      parameters:
+        - name: relation_type
+          in: query
+          required: true
+          description: >-
+            The relation the groups follow: `member_of` for meta-projects,
+            `managed_by` for partners.
+          schema:
+            type: string
+            enum: [member_of, managed_by]
+        - name: target_id
+          in: query
+          description: >-
+            Serve only the group of this virtual project, as this API names
+            it. An id the registry does not hold is answered 404, and one none
+            of whose members the run billed is answered an empty `groups`.
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      responses:
+        "200":
+          description: The groups of the run.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Rollup"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs/{run_id}/kickbacks:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      operationId: getRunKickbacks
+      summary: Read the partner settlement of a run
+      description: >-
+        Serves what the run owes each partner in kickbacks, per partner and
+        currency, with the rows each total was summed from. The body holds the
+        bytes of the `kickbacks.json` that `tally-engine export` writes for the
+        same run. A run that owes nobody answers an empty `beneficiaries`.
+      security:
+        - apiToken: []
+      responses:
+        "200":
+          description: The settlement.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settlement"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs/{run_id}/rated-records:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      operationId: listRunRatedRecords
+      summary: List the rated records of a run
+      description: >-
+        Serves one item per dimension of every rated usage period of the run,
+        in the order and with the values of the rows of the `rated.csv` that
+        `tally-engine export --format csv` writes: by cloud, platform, resource
+        type, resource id, start and dimension. It is the owner view of the
+        run's cost, before any project is billed for what another one owns.
+
+        Each page sorts the rows of the run again, so a walk of a large run
+        costs the engine database one sort per page.
+      security:
+        - apiToken: []
+      parameters:
+        - name: limit
+          in: query
+          description: How many items one page carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of rated records.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RatedRecordList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/runs/{run_id}/deltas:
+    parameters:
+      - $ref: "#/components/parameters/RunID"
+    get:
+      operationId: listRunDeltas
+      summary: List the deltas of a correction run
+      description: >-
+        Serves one item per key on which a correction run disagrees with the
+        run it corrects, in the order and with the values of the rows of the
+        `deltas.csv` that `tally-engine export --format csv` writes. A regular
+        run holds no deltas and answers an empty `items`.
+      security:
+        - apiToken: []
+      parameters:
+        - name: limit
+          in: query
+          description: How many items one page carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of deltas.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CostDeltaList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
   # This route is not part of the public API: the other Tally components call it
   # with the shared internal token. It is described here because the request
   # validator refuses a path the contract does not carry, so leaving it out
@@ -1678,7 +2087,7 @@ components:
         type: string
 
   parameters:
-    # The three paginated lists declare this parameter verbatim, so it lives
+    # The seven paginated lists declare this parameter verbatim, so it lives
     # here once: the wording a caller reads about the cursor's opacity is the
     # same on every list, and it stays that way.
     Cursor:
@@ -1690,6 +2099,17 @@ components:
         it.
       schema:
         type: string
+
+    # The rated cost operations all address one run, so the parameter lives
+    # here once rather than at each of their paths.
+    RunID:
+      name: run_id
+      in: path
+      required: true
+      description: >-
+        The run, a completed or a finalized one. Any other id is answered 404.
+      schema:
+        $ref: "#/components/schemas/Uuid"
 
   schemas:
     Problem:
@@ -2883,6 +3303,1005 @@ components:
         deleted:
           type: integer
           description: How many it reported as gone.
+
+    # The schemas below describe rated cost, read out of the engine database.
+    # Every amount is rendered with two decimal places, every quantity with
+    # four and every rate with six, the scales the engine stores them at.
+    BillingPeriod:
+      type: object
+      description: One calendar month the engine bills.
+      required: [period_from, period_to, status, finalized_run_id, finalized_at]
+      properties:
+        period_from:
+          type: string
+          format: date-time
+          description: The inclusive start of the period.
+        period_to:
+          type: string
+          format: date-time
+          description: The exclusive end of the period.
+        status:
+          type: string
+          enum: [open, grace, finalized]
+          description: >-
+            `open` while the month runs, `grace` after it ended and before it
+            is finalized, and `finalized` once a run's numbers are the ones
+            billed.
+        finalized_run_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The run the period was finalized with, null before that.
+        finalized_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the period was finalized, null before that.
+
+    BillingPeriodList:
+      type: object
+      description: Every billing period.
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: The periods, newest first.
+          items:
+            $ref: "#/components/schemas/BillingPeriod"
+        next_cursor:
+          type: string
+          nullable: true
+          description: Always null, because the list is not paged.
+
+    Run:
+      type: object
+      description: One completed or finalized billing run.
+      required:
+        - id
+        - kind
+        - corrects_run_id
+        - period_from
+        - period_to
+        - status
+        - pricing_version
+        - clouds
+        - started_at
+        - completed_at
+        - stats
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The run.
+        kind:
+          type: string
+          enum: [regular, correction]
+          description: >-
+            `regular` for a run that bills a period, `correction` for one that
+            bills the difference to an earlier run of the period.
+        corrects_run_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The run a correction corrects, null for a regular run.
+        period_from:
+          type: string
+          format: date-time
+          description: The inclusive start of the billed period.
+        period_to:
+          type: string
+          format: date-time
+          description: The exclusive end of the billed period.
+        status:
+          type: string
+          enum: [completed, finalized]
+          description: >-
+            `finalized` for the run the period is billed with, `completed` for
+            a run a later one may still supersede.
+        pricing_version:
+          type: string
+          nullable: true
+          description: >-
+            The version of the pricing model the run rated with, null where the
+            run recorded none.
+        clouds:
+          type: array
+          description: The clouds the run rated.
+          items:
+            type: string
+        started_at:
+          type: string
+          format: date-time
+          description: When the run started.
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the run completed, null where the run recorded none.
+        stats:
+          type: object
+          # The generated file imports encoding/json on its own, so naming the
+          # package here as well would import it twice.
+          x-go-type: json.RawMessage
+          description: >-
+            The counters the run recorded, served as the run stored them.
+
+    RunList:
+      type: object
+      description: The completed and finalized runs.
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: >-
+            The runs, ordered by period, newest first, and inside a period by
+            start, newest first.
+          items:
+            $ref: "#/components/schemas/Run"
+        next_cursor:
+          type: string
+          nullable: true
+          description: Always null, because the list is not paged.
+
+    ProjectCost:
+      type: object
+      description: >-
+        What one run billed one project, and the amounts per resource type it
+        was summed from.
+      required: [cloud, project_id, currency, base, total, resource_types]
+      properties:
+        cloud:
+          type: string
+          description: The installation the project lives in.
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        currency:
+          type: string
+          description: The currency of every amount of the item.
+        base:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What the line items and the related costs of the document add up
+            to before adjustments: the sum of `resource_types`.
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the document bills, after adjustments.
+        resource_types:
+          type: array
+          description: >-
+            The amounts per platform and resource type, ordered by both. It is
+            the empty array for a document without line items.
+          items:
+            $ref: "#/components/schemas/ResourceTypeCost"
+
+    ResourceTypeCost:
+      type: object
+      description: What the resources of one type add up to on one document.
+      required: [platform, resource_type, amount]
+      properties:
+        platform:
+          type: string
+          description: The platform the resources live on.
+        resource_type:
+          type: string
+          description: The type of the resources.
+        amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The sum of their line item totals.
+
+    ProjectCostList:
+      type: object
+      description: One page of project costs.
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: The items of this page, ordered by statement key.
+          items:
+            $ref: "#/components/schemas/ProjectCost"
+        next_cursor:
+          type: string
+          nullable: true
+          description: >-
+            Where the next page starts, passed back as `cursor`. It is null on
+            the last page.
+
+    RatedRecord:
+      type: object
+      description: >-
+        One dimension of one usage period of one resource, and what it was
+        rated at.
+      required:
+        - cloud
+        - platform
+        - resource_type
+        - resource_id
+        - project_id
+        - state
+        - from_ts
+        - to_ts
+        - dimension
+        - quantity
+        - amount
+        - currency
+      properties:
+        cloud:
+          type: string
+          description: The installation the resource lives in.
+        platform:
+          type: string
+          description: The platform the resource lives on.
+        resource_type:
+          type: string
+          description: The type of the resource.
+        resource_id:
+          type: string
+          description: The resource as its platform names it.
+        project_id:
+          type: string
+          description: The project that owned the resource over the period.
+        state:
+          type: string
+          description: The state the resource was in over the period.
+        from_ts:
+          type: string
+          format: date-time
+          description: The inclusive start of the usage period.
+        to_ts:
+          type: string
+          format: date-time
+          description: The exclusive end of the usage period.
+        dimension:
+          type: string
+          description: What was measured, vcpus or disk_gb for example.
+        quantity:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The quantity the dimension was rated from.
+        amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the dimension was rated at.
+        currency:
+          type: string
+          description: The currency of `amount`.
+
+    RatedRecordList:
+      type: object
+      description: One page of rated records.
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: >-
+            The records of this page, ordered by cloud, platform, resource
+            type, resource id, start and dimension.
+          items:
+            $ref: "#/components/schemas/RatedRecord"
+        next_cursor:
+          type: string
+          nullable: true
+          description: >-
+            Where the next page starts, passed back as `cursor`. It is null on
+            the last page.
+
+    CostDelta:
+      type: object
+      description: >-
+        One key on which a correction disagrees with the run it corrects.
+      required:
+        - cloud
+        - platform
+        - resource_type
+        - resource_id
+        - project_id
+        - dimension
+        - old_amount
+        - new_amount
+        - delta
+        - currency
+      properties:
+        cloud:
+          type: string
+          description: The installation the resource lives in.
+        platform:
+          type: string
+          description: The platform the resource lives on.
+        resource_type:
+          type: string
+          description: The type of the resource.
+        resource_id:
+          type: string
+          description: The resource as its platform names it.
+        project_id:
+          type: string
+          description: The project the amounts are billed to.
+        dimension:
+          type: string
+          description: What was measured, vcpus or disk_gb for example.
+        old_amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the corrected run billed.
+        new_amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the correction rated.
+        delta:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The difference, negative for a credit.
+        currency:
+          type: string
+          description: The currency of the three amounts.
+
+    CostDeltaList:
+      type: object
+      description: One page of deltas.
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          description: >-
+            The deltas of this page, ordered by cloud, platform, resource type,
+            resource id, project id and dimension.
+          items:
+            $ref: "#/components/schemas/CostDelta"
+        next_cursor:
+          type: string
+          nullable: true
+          description: >-
+            Where the next page starts, passed back as `cursor`. It is null on
+            the last page.
+
+    Rollup:
+      type: object
+      description: What a run bills under the virtual projects of one relation type.
+      required: [relation_type, groups]
+      properties:
+        relation_type:
+          type: string
+          enum: [member_of, managed_by]
+          description: The relation the groups follow.
+        groups:
+          type: array
+          description: >-
+            One entry per virtual project at least one billed project points
+            at, ordered by cloud and project id. It is the empty array when no
+            billed project points at one.
+          items:
+            $ref: "#/components/schemas/RollupGroup"
+
+    RollupGroup:
+      type: object
+      description: One meta-project or partner and what the run billed under it.
+      required: [cloud, project_id, platform, members, total, currency]
+      properties:
+        cloud:
+          type: string
+          description: >-
+            The cloud the registry holds the virtual project under, which is
+            its platform.
+        project_id:
+          type: string
+          description: The virtual project as the registry names it.
+        platform:
+          type: string
+          enum: [meta, partner]
+          description: The platform of the virtual project.
+        members:
+          type: array
+          description: >-
+            The billed projects of the group, ordered by statement key. It
+            holds at least one entry.
+          items:
+            $ref: "#/components/schemas/RollupMember"
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The sum of the member totals.
+        currency:
+          type: string
+          description: The currency every member was billed in.
+
+    RollupMember:
+      type: object
+      description: One billed project of a group.
+      required: [cloud, project_id, total, currency]
+      properties:
+        cloud:
+          type: string
+          description: The installation the project lives in.
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the run billed the project.
+        currency:
+          type: string
+          description: The currency of `total`.
+
+    # The schemas from here to the end of the rated cost describe bytes the
+    # engine renders, which the API serves unchanged. Each declares the members
+    # of the Go type it mirrors and nothing else, so a member the engine starts
+    # writing fails the response validation of the tests rather than reaching
+    # a client undescribed.
+    Statement:
+      type: object
+      additionalProperties: false
+      description: >-
+        One project's statement for a regular run, the document
+        `tally-engine export` writes as `statement-<key>.json`. The four
+        members `base_cost`, `adjustments`, `net_cost` and `kickback_total`
+        are there only on a statement an adjustment reached.
+      required: [billing_period, project_id, platform, line_items, related_costs, total, currency]
+      properties:
+        billing_period:
+          $ref: "#/components/schemas/DocumentPeriod"
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        platform:
+          type: string
+          description: The platform the project lives on.
+        line_items:
+          type: array
+          nullable: true
+          description: >-
+            One entry per resource the project owned. It is null on the
+            statement of a project that owned nothing and carries related
+            costs alone.
+          items:
+            $ref: "#/components/schemas/StatementLineItem"
+        related_costs:
+          type: array
+          description: >-
+            The costs of the projects attributed to this one, one entry per
+            attributed project.
+          items:
+            $ref: "#/components/schemas/StatementRelatedCost"
+        base_cost:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What the line items and the related costs add up to before the
+            adjustments.
+        adjustments:
+          type: array
+          description: Every adjustment that reached the statement.
+          items:
+            $ref: "#/components/schemas/AdjustmentLine"
+        net_cost:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the base comes to after the adjustments.
+        kickback_total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What a partner is owed beside the net cost rather than as part of
+            it.
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the project pays, the net cost where there is one.
+        currency:
+          type: string
+          description: The currency of every amount in the document.
+
+    DocumentPeriod:
+      type: object
+      additionalProperties: false
+      description: The billing period a document bills, both ends in UTC.
+      required: [from, to]
+      properties:
+        from:
+          type: string
+          format: date-time
+          description: The inclusive start of the period.
+        to:
+          type: string
+          format: date-time
+          description: The exclusive end of the period.
+
+    StatementLineItem:
+      type: object
+      additionalProperties: false
+      description: One resource as a project is billed for it.
+      required: [resource_type, resource_id, platform, description, periods, total]
+      properties:
+        resource_type:
+          type: string
+          description: The type of the resource.
+        resource_id:
+          type: string
+          description: The resource as its platform names it.
+        platform:
+          type: string
+          description: The platform the resource lives on.
+        description:
+          type: string
+          description: What the resource is, as the statement prints it.
+        periods:
+          type: array
+          description: Every usage period the project owned the resource for.
+          items:
+            $ref: "#/components/schemas/StatementPeriod"
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the periods add up to.
+
+    StatementPeriod:
+      type: object
+      additionalProperties: false
+      description: >-
+        One usage period of a resource: its state, its hours, what each
+        dimension measured and cost, and what the state was billed at.
+      required: [state, hours, usage, cost, state_modifier]
+      properties:
+        state:
+          type: string
+          description: The state the resource was in.
+        hours:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: How many hours the period lasted.
+        usage:
+          type: object
+          description: The quantity of every dimension, keyed by dimension.
+          additionalProperties:
+            type: number
+            x-go-type: money.Quantity
+            x-go-type-import:
+              path: github.com/b42labs/tally/internal/core/money
+        cost:
+          type: object
+          description: >-
+            What every dimension cost, keyed by dimension, and their sum under
+            `total`.
+          additionalProperties:
+            type: number
+            x-go-type: money.Amount
+            x-go-type-import:
+              path: github.com/b42labs/tally/internal/core/money
+        state_modifier:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The factor the state was billed at.
+
+    StatementRelatedCost:
+      type: object
+      additionalProperties: false
+      description: >-
+        One attributed project's costs on the statement of the project they
+        are billed under.
+      required: [relation_type, project_id, platform, line_items, total]
+      properties:
+        relation_type:
+          type: string
+          description: The type of the relation that attributed the project.
+        project_id:
+          type: string
+          description: The attributed project as its cloud names it.
+        platform:
+          type: string
+          description: The platform the attributed project lives on.
+        line_items:
+          type: array
+          description: The line items it would carry on a statement of its own.
+          items:
+            $ref: "#/components/schemas/StatementLineItem"
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What its line items add up to.
+
+    AdjustmentLine:
+      type: object
+      additionalProperties: false
+      description: One adjustment applied to a statement.
+      required: [type, relation_type, relation_target, relation_id, scope, rate, base, amount]
+      properties:
+        type:
+          type: string
+          description: >-
+            What kind of adjustment it is: `discount`, `surcharge`, `kickback`
+            or `project_discount`.
+        relation_type:
+          type: string
+          description: The type of the relation the adjustment came from.
+        relation_target:
+          type: string
+          description: >-
+            The external id of the relation's target, which is the beneficiary
+            of a kickback.
+        relation_id:
+          type: string
+          description: The relation the adjustment came from.
+        scope:
+          type: string
+          description: What the adjustment applies to.
+        description:
+          type: string
+          description: What the relation says about the adjustment, where it says anything.
+        rate:
+          type: number
+          x-go-type: money.Rate
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The rate applied.
+        base:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The amount the rate was applied to.
+        amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The adjustment, negative for a discount.
+
+    CreditNote:
+      type: object
+      additionalProperties: false
+      description: >-
+        One project's credit note for a correction run, the document
+        `tally-engine export` writes as `credit-note-<key>.json`. Every amount
+        is a difference to the run it corrects. The four members `base_delta`,
+        `adjustments`, `net_delta` and `kickback_delta` are there only on a
+        note an adjustment delta reached.
+      required:
+        - billing_period
+        - project_id
+        - platform
+        - corrects_run_id
+        - line_items
+        - related_costs
+        - total
+        - currency
+      properties:
+        billing_period:
+          $ref: "#/components/schemas/DocumentPeriod"
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        platform:
+          type: string
+          description: The platform the project lives on.
+        corrects_run_id:
+          type: string
+          format: uuid
+          description: The run the correction corrects.
+        line_items:
+          type: array
+          nullable: true
+          description: >-
+            One entry per resource of the project with a delta. It is null on
+            the note of a project that carries related costs alone.
+          items:
+            $ref: "#/components/schemas/CreditNoteLineItem"
+        related_costs:
+          type: array
+          description: >-
+            The deltas of the projects attributed to this one, one entry per
+            attributed project.
+          items:
+            $ref: "#/components/schemas/CreditNoteRelatedCost"
+        base_delta:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What the line items and the related costs add up to before the
+            adjustments.
+        adjustments:
+          type: array
+          description: Every adjustment the correction changed.
+          items:
+            $ref: "#/components/schemas/CreditNoteAdjustment"
+        net_delta:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the base delta comes to after the adjustments.
+        kickback_delta:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What a partner's kickback changed by, beside the net delta rather
+            than as part of it.
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What the correction settles, the net delta where there is one.
+        currency:
+          type: string
+          description: The currency of every amount on the note.
+
+    CreditNoteLineItem:
+      type: object
+      additionalProperties: false
+      description: One resource's deltas as a project is credited or debited for them.
+      required: [resource_type, resource_id, platform, dimensions, total]
+      properties:
+        resource_type:
+          type: string
+          description: The type of the resource.
+        resource_id:
+          type: string
+          description: The resource as its platform names it.
+        platform:
+          type: string
+          description: The platform the resource lives on.
+        dimensions:
+          type: object
+          description: One entry per dimension the two runs disagree on.
+          additionalProperties:
+            $ref: "#/components/schemas/CreditNoteChange"
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the deltas add up to.
+
+    CreditNoteChange:
+      type: object
+      additionalProperties: false
+      description: One dimension of one resource on a credit note.
+      required: [old, new, delta]
+      properties:
+        old:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the corrected run billed.
+        new:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the correction rated.
+        delta:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The difference, negative for a credit.
+
+    CreditNoteAdjustment:
+      type: object
+      additionalProperties: false
+      description: One adjustment on a credit note, before and after the correction.
+      required: [type, relation_type, relation_target, relation_id, scope, rate, old, new, delta]
+      properties:
+        type:
+          type: string
+          description: >-
+            What kind of adjustment it is: `discount`, `surcharge`, `kickback`
+            or `project_discount`.
+        relation_type:
+          type: string
+          description: The type of the relation the adjustment came from.
+        relation_target:
+          type: string
+          description: >-
+            The external id of the relation's target, which is the beneficiary
+            of a kickback.
+        relation_id:
+          type: string
+          description: The relation the adjustment came from.
+        scope:
+          type: string
+          description: What the adjustment applies to.
+        rate:
+          type: number
+          x-go-type: money.Rate
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The rate applied.
+        old:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the corrected run applied.
+        new:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the correction applied.
+        delta:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The difference.
+
+    CreditNoteRelatedCost:
+      type: object
+      additionalProperties: false
+      description: >-
+        One attributed project's deltas on the credit note of the project they
+        are billed under.
+      required: [relation_type, project_id, platform, line_items, total]
+      properties:
+        relation_type:
+          type: string
+          description: The type of the relation that attributed the project.
+        project_id:
+          type: string
+          description: The attributed project as its cloud names it.
+        platform:
+          type: string
+          description: The platform the attributed project lives on.
+        line_items:
+          type: array
+          description: The line items it would carry on a note of its own.
+          items:
+            $ref: "#/components/schemas/CreditNoteLineItem"
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What its line items add up to.
+
+    Settlement:
+      type: object
+      additionalProperties: false
+      description: >-
+        What a run owes each partner in kickbacks, the document
+        `tally-engine export` writes as `kickbacks.json`. For a correction run
+        every amount is a difference to the run it corrects.
+      required: [run_id, kind, corrects_run_id, period_from, period_to, beneficiaries]
+      properties:
+        run_id:
+          type: string
+          format: uuid
+          description: The run.
+        kind:
+          type: string
+          enum: [regular, correction]
+          description: The kind of the run.
+        corrects_run_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The run a correction corrects, null for a regular run.
+        period_from:
+          type: string
+          format: date-time
+          description: The inclusive start of the billed period.
+        period_to:
+          type: string
+          format: date-time
+          description: The exclusive end of the billed period.
+        beneficiaries:
+          type: array
+          description: >-
+            One entry per partner and currency, ordered by both. It is the
+            empty array for a run that owes nobody.
+          items:
+            $ref: "#/components/schemas/SettlementBeneficiary"
+
+    SettlementBeneficiary:
+      type: object
+      additionalProperties: false
+      description: What one partner is settled with in one currency.
+      required: [beneficiary, currency, kickback_total, projects, breakdown]
+      properties:
+        beneficiary:
+          type: string
+          description: The partner as the registry names it.
+        currency:
+          type: string
+          description: The currency of every amount of the entry.
+        kickback_total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the partner is paid.
+        projects:
+          type: integer
+          description: How many projects the total came off.
+        breakdown:
+          type: array
+          description: The kickbacks the total was summed from.
+          items:
+            $ref: "#/components/schemas/SettlementKickback"
+
+    SettlementKickback:
+      type: object
+      additionalProperties: false
+      description: One kickback a partner is settled with.
+      required: [cloud, project_id, relation_id, scope, rate, base, amount]
+      properties:
+        cloud:
+          type: string
+          description: The installation of the project the kickback came off.
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        relation_id:
+          type: string
+          description: The relation the kickback was computed from.
+        scope:
+          type: string
+          description: What the kickback applies to.
+        rate:
+          type: number
+          x-go-type: money.Rate
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The rate applied.
+        base:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The amount the rate was applied to.
+        amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the partner is paid off this project.
 
   securitySchemes:
     # Referenced per operation by the authenticated endpoints. The health probes

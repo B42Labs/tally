@@ -213,6 +213,37 @@ func TestAuthDispatch(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("puts the rated cost operations behind a credential", func(t *testing.T) {
+		// Seven of the nine hang off one run, so what says the table names each
+		// of them is every one meeting a guard rather than being refused as a
+		// route no rule covers. Which role each demands is the integration
+		// test's business.
+		const run = "/api/v1/runs/3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4"
+		for _, tc := range []struct{ pattern, path string }{
+			{pattern: "/api/v1/billing-periods", path: "/api/v1/billing-periods"},
+			{pattern: "/api/v1/runs", path: "/api/v1/runs"},
+			{pattern: runRoute, path: run},
+			{pattern: runCostsRoute, path: run + "/costs"},
+			{pattern: runDocumentRoute, path: run + "/documents/os-prod/proj-456"},
+			{pattern: runRollupRoute, path: run + "/rollup?relation_type=member_of"},
+			{pattern: runKickbacksRoute, path: run + "/kickbacks"},
+			{pattern: runRatedRecordsRoute, path: run + "/rated-records"},
+			{pattern: runDeltasRoute, path: run + "/deltas"},
+		} {
+			t.Run(tc.pattern, func(t *testing.T) {
+				ran := false
+				handler := dispatchOn(t, http.MethodGet, tc.pattern, &ran)
+
+				rec := serve(handler, httptest.NewRequest(http.MethodGet, tc.path, nil))
+
+				assertChallenged(t, rec)
+				if ran {
+					t.Error("the handler ran for a request carrying no credential")
+				}
+			})
+		}
+	})
 }
 
 // dispatchOn mounts the dispatch middleware on one chi route the way the

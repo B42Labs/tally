@@ -16,6 +16,69 @@ each body it answers with, and links it here.
 ## Schemas
 
 <!-- refdoc:begin schemas -->
+### `AdjustmentLine`
+
+One adjustment applied to a statement.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `amount` | number | yes | The adjustment, negative for a discount. |
+| `base` | number | yes | The amount the rate was applied to. |
+| `description` | string | no | What the relation says about the adjustment, where it says anything. |
+| `rate` | number | yes | The rate applied. |
+| `relation_id` | string | yes | The relation the adjustment came from. |
+| `relation_target` | string | yes | The external id of the relation's target, which is the beneficiary of a kickback. |
+| `relation_type` | string | yes | The type of the relation the adjustment came from. |
+| `scope` | string | yes | What the adjustment applies to. |
+| `type` | string | yes | What kind of adjustment it is: `discount`, `surcharge`, `kickback` or `project_discount`. |
+
+### `BillingPeriod`
+
+One calendar month the engine bills.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `finalized_at` | string or null, `date-time` | yes | When the period was finalized, null before that. |
+| `finalized_run_id` | string or null, `uuid` | yes | The run the period was finalized with, null before that. |
+| `period_from` | string, `date-time` | yes | The inclusive start of the period. |
+| `period_to` | string, `date-time` | yes | The exclusive end of the period. |
+| `status` | `open`, `grace`, `finalized` | yes | `open` while the month runs, `grace` after it ended and before it is finalized, and `finalized` once a run's numbers are the ones billed. |
+
+### `BillingPeriodList`
+
+Every billing period.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [BillingPeriod](#billingperiod) | yes | The periods, newest first. |
+| `next_cursor` | string or null | yes | Always null, because the list is not paged. |
+
+### `CostDelta`
+
+One key on which a correction disagrees with the run it corrects.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the resource lives in. |
+| `currency` | string | yes | The currency of the three amounts. |
+| `delta` | number | yes | The difference, negative for a credit. |
+| `dimension` | string | yes | What was measured, vcpus or disk_gb for example. |
+| `new_amount` | number | yes | What the correction rated. |
+| `old_amount` | number | yes | What the corrected run billed. |
+| `platform` | string | yes | The platform the resource lives on. |
+| `project_id` | string | yes | The project the amounts are billed to. |
+| `resource_id` | string | yes | The resource as its platform names it. |
+| `resource_type` | string | yes | The type of the resource. |
+
+### `CostDeltaList`
+
+One page of deltas.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [CostDelta](#costdelta) | yes | The deltas of this page, ordered by cloud, platform, resource type, resource id, project id and dimension. |
+| `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
+
 ### `CreateProject`
 
 The project to register. Its `(cloud, external_id)` pair has to be one the registry does not hold yet.
@@ -39,6 +102,75 @@ The relation to create. It leaves the project the path names, so only the other 
 | `target_id` | string, `uuid`, `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$` | yes | The project the relation reaches. It has to be registered, and it cannot be the project the relation leaves. |
 | `valid_from` | string, `date-time` | no | When the relation starts being valid. It defaults to the instant the relation is written. |
 
+### `CreditNote`
+
+One project's credit note for a correction run, the document `tally-engine export` writes as `credit-note-<key>.json`. Every amount is a difference to the run it corrects. The four members `base_delta`, `adjustments`, `net_delta` and `kickback_delta` are there only on a note an adjustment delta reached.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `adjustments` | array of [CreditNoteAdjustment](#creditnoteadjustment) | no | Every adjustment the correction changed. |
+| `base_delta` | number | no | What the line items and the related costs add up to before the adjustments. |
+| `billing_period` | [DocumentPeriod](#documentperiod) | yes | The billing period a document bills, both ends in UTC. |
+| `corrects_run_id` | string, `uuid` | yes | The run the correction corrects. |
+| `currency` | string | yes | The currency of every amount on the note. |
+| `kickback_delta` | number | no | What a partner's kickback changed by, beside the net delta rather than as part of it. |
+| `line_items` | array of [CreditNoteLineItem](#creditnotelineitem) or null | yes | One entry per resource of the project with a delta. It is null on the note of a project that carries related costs alone. |
+| `net_delta` | number | no | What the base delta comes to after the adjustments. |
+| `platform` | string | yes | The platform the project lives on. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `related_costs` | array of [CreditNoteRelatedCost](#creditnoterelatedcost) | yes | The deltas of the projects attributed to this one, one entry per attributed project. |
+| `total` | number | yes | What the correction settles, the net delta where there is one. |
+
+### `CreditNoteAdjustment`
+
+One adjustment on a credit note, before and after the correction.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `delta` | number | yes | The difference. |
+| `new` | number | yes | What the correction applied. |
+| `old` | number | yes | What the corrected run applied. |
+| `rate` | number | yes | The rate applied. |
+| `relation_id` | string | yes | The relation the adjustment came from. |
+| `relation_target` | string | yes | The external id of the relation's target, which is the beneficiary of a kickback. |
+| `relation_type` | string | yes | The type of the relation the adjustment came from. |
+| `scope` | string | yes | What the adjustment applies to. |
+| `type` | string | yes | What kind of adjustment it is: `discount`, `surcharge`, `kickback` or `project_discount`. |
+
+### `CreditNoteChange`
+
+One dimension of one resource on a credit note.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `delta` | number | yes | The difference, negative for a credit. |
+| `new` | number | yes | What the correction rated. |
+| `old` | number | yes | What the corrected run billed. |
+
+### `CreditNoteLineItem`
+
+One resource's deltas as a project is credited or debited for them.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `dimensions` | object | yes | One entry per dimension the two runs disagree on. |
+| `platform` | string | yes | The platform the resource lives on. |
+| `resource_id` | string | yes | The resource as its platform names it. |
+| `resource_type` | string | yes | The type of the resource. |
+| `total` | number | yes | What the deltas add up to. |
+
+### `CreditNoteRelatedCost`
+
+One attributed project's deltas on the credit note of the project they are billed under.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `line_items` | array of [CreditNoteLineItem](#creditnotelineitem) | yes | The line items it would carry on a note of its own. |
+| `platform` | string | yes | The platform the attributed project lives on. |
+| `project_id` | string | yes | The attributed project as its cloud names it. |
+| `relation_type` | string | yes | The type of the relation that attributed the project. |
+| `total` | number | yes | What its line items add up to. |
+
 ### `DeadLetterList`
 
 One page of dead-lettered events.
@@ -58,6 +190,15 @@ One ingest item this API refused, as the dead-letter table holds it.
 | `raw` | any | yes | The item as it was submitted, with NUL characters scrubbed at ingest. Nothing is constrained here: what a collector sent need not be a JSON object, and this member carries whatever it was. |
 | `reason` | string | yes | Why ingestion refused the item, a schema violation for example, prefixed the way the ingest response reports it. |
 | `received_at` | string, `date-time` | yes | When this API refused the item. |
+
+### `DocumentPeriod`
+
+The billing period a document bills, both ends in UTC.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | string, `date-time` | yes | The inclusive start of the period. |
+| `to` | string, `date-time` | yes | The exclusive end of the period. |
 
 ### `EventInput`
 
@@ -193,6 +334,28 @@ What one resource type of a project did inside the window of a summary.
 | `resource_type` | string | yes | The kind of resource this row is about. |
 | `total_minutes` | integer, `int64` | yes | How long the resources of the type ran inside the window, in whole minutes, truncated. An interval still open is counted up to the instant of the request, so a window reaching into the future carries no time that has not been served yet. |
 
+### `ProjectCost`
+
+What one run billed one project, and the amounts per resource type it was summed from.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `base` | number | yes | What the line items and the related costs of the document add up to before adjustments: the sum of `resource_types`. |
+| `cloud` | string | yes | The installation the project lives in. |
+| `currency` | string | yes | The currency of every amount of the item. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `resource_types` | array of [ResourceTypeCost](#resourcetypecost) | yes | The amounts per platform and resource type, ordered by both. It is the empty array for a document without line items. |
+| `total` | number | yes | What the document bills, after adjustments. |
+
+### `ProjectCostList`
+
+One page of project costs.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [ProjectCost](#projectcost) | yes | The items of this page, ordered by statement key. |
+| `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
+
 ### `ProjectImageUsage`
 
 One project or meta-project and the usage per image of its instances inside one window.
@@ -248,6 +411,34 @@ One project and what its resource types did inside one window.
 | --- | --- | --- | --- |
 | `project` | [ProjectRef](#projectref) | yes | Which project an answer is about, as much of it as a project-scoped read carries. The registry row itself — the name, the operator-set metadata, the platform, and when it was registered — is what `getProject` serves, and reading that takes `read_all`. |
 | `resource_types` | array of [ProjectActivity](#projectactivity) | yes | One row per resource type the project has events or resources of, ordered by resource type. It is the empty array for a project with neither. |
+
+### `RatedRecord`
+
+One dimension of one usage period of one resource, and what it was rated at.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `amount` | number | yes | What the dimension was rated at. |
+| `cloud` | string | yes | The installation the resource lives in. |
+| `currency` | string | yes | The currency of `amount`. |
+| `dimension` | string | yes | What was measured, vcpus or disk_gb for example. |
+| `from_ts` | string, `date-time` | yes | The inclusive start of the usage period. |
+| `platform` | string | yes | The platform the resource lives on. |
+| `project_id` | string | yes | The project that owned the resource over the period. |
+| `quantity` | number | yes | The quantity the dimension was rated from. |
+| `resource_id` | string | yes | The resource as its platform names it. |
+| `resource_type` | string | yes | The type of the resource. |
+| `state` | string | yes | The state the resource was in over the period. |
+| `to_ts` | string, `date-time` | yes | The exclusive end of the usage period. |
+
+### `RatedRecordList`
+
+One page of rated records.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [RatedRecord](#ratedrecord) | yes | The records of this page, ordered by cloud, platform, resource type, resource id, start and dimension. |
+| `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
 
 ### `RebuildRequest`
 
@@ -387,6 +578,16 @@ One registered resource type and the size schema the sizes reported for it are v
 | `size_schema` | object | yes | The registered JSON Schema draft 2020-12 document. |
 | `updated_at` | string, `date-time` | yes | When the schema was last written. |
 
+### `ResourceTypeCost`
+
+What the resources of one type add up to on one document.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `amount` | number | yes | The sum of their line item totals. |
+| `platform` | string | yes | The platform the resources live on. |
+| `resource_type` | string | yes | The type of the resources. |
+
 ### `ResourceTypeList`
 
 The registered resource types.
@@ -395,6 +596,160 @@ The registered resource types.
 | --- | --- | --- | --- |
 | `items` | array of [ResourceType](#resourcetype) | yes | The resource types, ordered by platform and resource type. |
 | `next_cursor` | string or null | yes | Where the next page starts. It is always null today: the registry holds one row per resource type, so every registration fits into one answer. The registry list stays a single page, while the query lists page with cursors. |
+
+### `Rollup`
+
+What a run bills under the virtual projects of one relation type.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `groups` | array of [RollupGroup](#rollupgroup) | yes | One entry per virtual project at least one billed project points at, ordered by cloud and project id. It is the empty array when no billed project points at one. |
+| `relation_type` | `member_of`, `managed_by` | yes | The relation the groups follow. |
+
+### `RollupGroup`
+
+One meta-project or partner and what the run billed under it.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The cloud the registry holds the virtual project under, which is its platform. |
+| `currency` | string | yes | The currency every member was billed in. |
+| `members` | array of [RollupMember](#rollupmember) | yes | The billed projects of the group, ordered by statement key. It holds at least one entry. |
+| `platform` | `meta`, `partner` | yes | The platform of the virtual project. |
+| `project_id` | string | yes | The virtual project as the registry names it. |
+| `total` | number | yes | The sum of the member totals. |
+
+### `RollupMember`
+
+One billed project of a group.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the project lives in. |
+| `currency` | string | yes | The currency of `total`. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `total` | number | yes | What the run billed the project. |
+
+### `Run`
+
+One completed or finalized billing run.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `clouds` | array of string | yes | The clouds the run rated. |
+| `completed_at` | string or null, `date-time` | yes | When the run completed, null where the run recorded none. |
+| `corrects_run_id` | string or null, `uuid` | yes | The run a correction corrects, null for a regular run. |
+| `id` | string, `uuid` | yes | The run. |
+| `kind` | `regular`, `correction` | yes | `regular` for a run that bills a period, `correction` for one that bills the difference to an earlier run of the period. |
+| `period_from` | string, `date-time` | yes | The inclusive start of the billed period. |
+| `period_to` | string, `date-time` | yes | The exclusive end of the billed period. |
+| `pricing_version` | string or null | yes | The version of the pricing model the run rated with, null where the run recorded none. |
+| `started_at` | string, `date-time` | yes | When the run started. |
+| `stats` | object | yes | The counters the run recorded, served as the run stored them. |
+| `status` | `completed`, `finalized` | yes | `finalized` for the run the period is billed with, `completed` for a run a later one may still supersede. |
+
+### `RunList`
+
+The completed and finalized runs.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [Run](#run) | yes | The runs, ordered by period, newest first, and inside a period by start, newest first. |
+| `next_cursor` | string or null | yes | Always null, because the list is not paged. |
+
+### `Settlement`
+
+What a run owes each partner in kickbacks, the document `tally-engine export` writes as `kickbacks.json`. For a correction run every amount is a difference to the run it corrects.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `beneficiaries` | array of [SettlementBeneficiary](#settlementbeneficiary) | yes | One entry per partner and currency, ordered by both. It is the empty array for a run that owes nobody. |
+| `corrects_run_id` | string or null, `uuid` | yes | The run a correction corrects, null for a regular run. |
+| `kind` | `regular`, `correction` | yes | The kind of the run. |
+| `period_from` | string, `date-time` | yes | The inclusive start of the billed period. |
+| `period_to` | string, `date-time` | yes | The exclusive end of the billed period. |
+| `run_id` | string, `uuid` | yes | The run. |
+
+### `SettlementBeneficiary`
+
+What one partner is settled with in one currency.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `beneficiary` | string | yes | The partner as the registry names it. |
+| `breakdown` | array of [SettlementKickback](#settlementkickback) | yes | The kickbacks the total was summed from. |
+| `currency` | string | yes | The currency of every amount of the entry. |
+| `kickback_total` | number | yes | What the partner is paid. |
+| `projects` | integer | yes | How many projects the total came off. |
+
+### `SettlementKickback`
+
+One kickback a partner is settled with.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `amount` | number | yes | What the partner is paid off this project. |
+| `base` | number | yes | The amount the rate was applied to. |
+| `cloud` | string | yes | The installation of the project the kickback came off. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `rate` | number | yes | The rate applied. |
+| `relation_id` | string | yes | The relation the kickback was computed from. |
+| `scope` | string | yes | What the kickback applies to. |
+
+### `Statement`
+
+One project's statement for a regular run, the document `tally-engine export` writes as `statement-<key>.json`. The four members `base_cost`, `adjustments`, `net_cost` and `kickback_total` are there only on a statement an adjustment reached.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `adjustments` | array of [AdjustmentLine](#adjustmentline) | no | Every adjustment that reached the statement. |
+| `base_cost` | number | no | What the line items and the related costs add up to before the adjustments. |
+| `billing_period` | [DocumentPeriod](#documentperiod) | yes | The billing period a document bills, both ends in UTC. |
+| `currency` | string | yes | The currency of every amount in the document. |
+| `kickback_total` | number | no | What a partner is owed beside the net cost rather than as part of it. |
+| `line_items` | array of [StatementLineItem](#statementlineitem) or null | yes | One entry per resource the project owned. It is null on the statement of a project that owned nothing and carries related costs alone. |
+| `net_cost` | number | no | What the base comes to after the adjustments. |
+| `platform` | string | yes | The platform the project lives on. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `related_costs` | array of [StatementRelatedCost](#statementrelatedcost) | yes | The costs of the projects attributed to this one, one entry per attributed project. |
+| `total` | number | yes | What the project pays, the net cost where there is one. |
+
+### `StatementLineItem`
+
+One resource as a project is billed for it.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `description` | string | yes | What the resource is, as the statement prints it. |
+| `periods` | array of [StatementPeriod](#statementperiod) | yes | Every usage period the project owned the resource for. |
+| `platform` | string | yes | The platform the resource lives on. |
+| `resource_id` | string | yes | The resource as its platform names it. |
+| `resource_type` | string | yes | The type of the resource. |
+| `total` | number | yes | What the periods add up to. |
+
+### `StatementPeriod`
+
+One usage period of a resource: its state, its hours, what each dimension measured and cost, and what the state was billed at.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cost` | object | yes | What every dimension cost, keyed by dimension, and their sum under `total`. |
+| `hours` | number | yes | How many hours the period lasted. |
+| `state` | string | yes | The state the resource was in. |
+| `state_modifier` | number | yes | The factor the state was billed at. |
+| `usage` | object | yes | The quantity of every dimension, keyed by dimension. |
+
+### `StatementRelatedCost`
+
+One attributed project's costs on the statement of the project they are billed under.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `line_items` | array of [StatementLineItem](#statementlineitem) | yes | The line items it would carry on a statement of its own. |
+| `platform` | string | yes | The platform the attributed project lives on. |
+| `project_id` | string | yes | The attributed project as its cloud names it. |
+| `relation_type` | string | yes | The type of the relation that attributed the project. |
+| `total` | number | yes | What its line items add up to. |
 
 ### `StoredEvent`
 

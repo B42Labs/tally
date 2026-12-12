@@ -3,6 +3,7 @@ package export
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -79,6 +80,22 @@ type RollupMember struct {
 // the statement key under it.
 type rollupMemberKey struct{ group, member string }
 
+// ErrRollupRefused is what the two refusals of BuildRollup match under
+// errors.Is: a billed member related to a target that owns resources, and a
+// group billed in two currencies. The registry relates the projects that way,
+// so no caller can sum the run under it. Every other error of BuildRollup is a
+// caller's mistake. The message of a refusal is its own and names the relation
+// or the group.
+var ErrRollupRefused = errors.New("the registry relates the projects in a way no rollup sums")
+
+// rollupRefusal is one of the two refusals.
+type rollupRefusal struct{ message string }
+
+func (r rollupRefusal) Error() string { return r.message }
+
+// Is reports the refusal as ErrRollupRefused.
+func (rollupRefusal) Is(target error) bool { return target == ErrRollupRefused }
+
 // BuildRollup sums a run's statements under the virtual projects the relations
 // reach. One group is one target: the meta-project or the partner a relation
 // points at, the projects related to it that the run billed, and the sum of what
@@ -150,10 +167,10 @@ func BuildRollup(run Run, relationType string, projects []source.Project, relati
 			continue
 		}
 		if !project.IsVirtualPlatform(target.Platform) {
-			return Rollup{}, fmt.Errorf(
+			return Rollup{}, rollupRefusal{fmt.Sprintf(
 				"relation %s reaches %s/%s, whose platform %q is not meta or partner, "+
 					"and a rollup sums under a virtual project alone",
-				relation.ID, target.Cloud, target.ExternalID, target.Platform)
+				relation.ID, target.Cloud, target.ExternalID, target.Platform)}
 		}
 		targetKey := statements.Key(target.Cloud, target.ExternalID)
 		if counted[rollupMemberKey{group: targetKey, member: key}] {
@@ -175,8 +192,8 @@ func BuildRollup(run Run, relationType string, projects []source.Project, relati
 		} else if group.Currency != statement.Currency {
 			// A sum over two currencies is not a total anybody invoices, the way two
 			// currencies under one partner are two entries of a settlement.
-			return Rollup{}, fmt.Errorf("the rollup of %s holds statements in %s and in %s",
-				group.Key, group.Currency, statement.Currency)
+			return Rollup{}, rollupRefusal{fmt.Sprintf("the rollup of %s holds statements in %s and in %s",
+				group.Key, group.Currency, statement.Currency)}
 		}
 		group.Members = append(group.Members, RollupMember{
 			StatementKey: key,
