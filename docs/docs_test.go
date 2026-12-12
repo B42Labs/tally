@@ -333,6 +333,95 @@ func TestNoMarkdownFileEscapesTheGate(t *testing.T) {
 	}
 }
 
+// The two H2 sections docs/contributing/writing-documentation.md has a how-to
+// guide open and close with, and the directory of alert runbooks, whose pages
+// are how-to pages of another shape: a symptom, its impact and the first
+// checks, opened from an alert rather than from the sidebar.
+const (
+	guideOpening = "Before you start"
+	guideClosing = "Check the result"
+	runbooksDir  = "how-to/alerts/"
+)
+
+// guidesWithAnAppendix are the guides whose check is followed by sections a
+// reader turns to after the task: rotating credentials and deploying from a
+// pipeline, passing Keystone's project changes on, and a longer budget for a
+// large cloud. Each still carries the check; only the rule that it comes last
+// is waived.
+var guidesWithAnAppendix = map[string]bool{
+	"how-to/cluster/deploy-the-collecting-stack.md": true,
+	"how-to/openstack/connect-the-collector.md":     true,
+	"how-to/openstack/reconcile-a-cloud.md":         true,
+}
+
+// A guide that starts on its steps leaves the reader to find out halfway
+// through that a token or a role is missing, and one without a check leaves
+// them unsure the steps did what they were for.
+func TestHowToGuidesOpenAndCloseWithTheirSections(t *testing.T) {
+	judged := map[string]bool{}
+	for _, path := range pagePaths(t) {
+		if !strings.HasPrefix(path, "how-to/") || path == "how-to/index.md" ||
+			strings.HasPrefix(path, runbooksDir) {
+			continue
+		}
+		judged[path] = true
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			p, err := loadPage(t, path)
+			if err != nil {
+				// TestEveryPageCarriesTheFrontmatterContract reports it.
+				t.Skip(err)
+			}
+			if err := guideShape(headings(p), guidesWithAnAppendix[path]); err != nil {
+				t.Errorf("%s: %v", path, err)
+			}
+		})
+	}
+
+	if len(judged) == 0 {
+		t.Fatal("no how-to guide found, so this test would judge nothing")
+	}
+	for _, path := range slices.Sorted(maps.Keys(guidesWithAnAppendix)) {
+		if !judged[path] {
+			t.Errorf("%s: in guidesWithAnAppendix but not a guide of the site (drop it from the list)", path)
+		}
+	}
+}
+
+// guideShape reports whether the H2 sections of a guide open with
+// guideOpening and close with guideClosing. A guide with an appendix has to
+// carry guideClosing after its opening and may follow it with more sections,
+// and one whose check comes last after all has no appendix to excuse.
+func guideShape(hs []heading, appendix bool) error {
+	var sections []string
+	for _, h := range hs {
+		if h.level == 2 {
+			sections = append(sections, h.text)
+		}
+	}
+	if len(sections) < 2 {
+		return fmt.Errorf("%d H2 sections, want at least %q and %q", len(sections), guideOpening, guideClosing)
+	}
+	if first := sections[0]; first != guideOpening {
+		return fmt.Errorf("the first H2 is %q, want %q", first, guideOpening)
+	}
+	last := sections[len(sections)-1]
+	if !appendix {
+		if last != guideClosing {
+			return fmt.Errorf("the last H2 is %q, want %q", last, guideClosing)
+		}
+		return nil
+	}
+	if last == guideClosing {
+		return fmt.Errorf("the last H2 is %q already (drop the page from guidesWithAnAppendix)", guideClosing)
+	}
+	if !slices.Contains(sections[1:], guideClosing) {
+		return fmt.Errorf("no H2 %q after %q", guideClosing, guideOpening)
+	}
+	return nil
+}
+
 // pagePaths returns every page of the site, slash separated and relative to
 // this directory: the root page, then the Markdown under each section
 // directory. Nothing else under docs/ is a page.
@@ -518,6 +607,48 @@ func TestHeadingsReadPastNestedCodeFences(t *testing.T) {
 	}
 	if want := []string{"Page", "Real heading"}; !slices.Equal(got, want) {
 		t.Errorf("headings = %q, want %q", got, want)
+	}
+}
+
+func TestGuideShapeRefusesAGuideOutOfShape(t *testing.T) {
+	h2 := func(texts ...string) []heading {
+		found := []heading{{line: 1, level: 1, text: "A guide"}}
+		for i, text := range texts {
+			found = append(found, heading{line: i + 2, level: 2, text: text})
+		}
+		return found
+	}
+
+	for _, tc := range []struct {
+		name     string
+		hs       []heading
+		appendix bool
+	}{
+		{"a guide in shape", h2(guideOpening, "Do the thing", guideClosing), false},
+		{"a guide with an appendix", h2(guideOpening, guideClosing, "Rotate"), true},
+	} {
+		if err := guideShape(tc.hs, tc.appendix); err != nil {
+			t.Errorf("guideShape() of %s = %v, want nil", tc.name, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		hs       []heading
+		appendix bool
+	}{
+		{"no section at all", h2(), false},
+		{"no opening section", h2("Do the thing", guideClosing), false},
+		{"no closing section", h2(guideOpening, "Do the thing"), false},
+		{"the two swapped", h2(guideClosing, "Do the thing", guideOpening), false},
+		{"a section after the check", h2(guideOpening, guideClosing, "More"), false},
+		{"an appendix without a check", h2(guideOpening, "Do the thing", "Rotate"), true},
+		{"an appendix that opens with the check", h2(guideClosing, guideOpening, "Rotate"), true},
+		{"an exemption the guide no longer needs", h2(guideOpening, guideClosing), true},
+	} {
+		if err := guideShape(tc.hs, tc.appendix); err == nil {
+			t.Errorf("guideShape() of %s = nil, want an error", tc.name)
+		}
 	}
 }
 
