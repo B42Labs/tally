@@ -159,6 +159,15 @@ failure.
 - `internal/core/testkit` is the conformance kit every provider collector
   passes: schema validity, deterministic event ids and the envelope rules,
   written once rather than once per provider.
+- `internal/reporting/httpapi/costs_integration_test.go` seeds the runs the
+  export's golden files were written from into an engine database and reads
+  them through the Reporting API as `tally_reporting`. A statement, a credit
+  note or a settlement the API serves is held against the golden file byte
+  for byte, and the rated records and deltas against the golden CSV rows.
+  Every 200 it receives goes through `assertMatchesContract`, which validates
+  the body against the response `api/reporting/openapi.yaml` declares for the
+  operation with `openapi3filter.ValidateResponse`, so a field the handler
+  adds or a type it changes fails there rather than in a client.
 
 ## Tests that pin manifests and pages
 
@@ -244,7 +253,10 @@ mismatch that would otherwise fail quietly.
   `up` and `demo` recipes print that credential and the console's address,
   and holds the `db-url` literal of `tally-console-db` to the role and the
   password `make migrate` sets, without which every page that reads the
-  engine database answers 503.
+  engine database answers 503. It holds the `db-url` literal of
+  `tally-reporting-engine-db` to `tally_reporting` the same way, and the
+  Reporting API's variable, mount and volume to that Secret, without which
+  every operation that reads rated cost answers 500.
 - `deploy/kubernetes/overlays/prod/manifest_test.go` pins where the prod
   overlay's names come from and what it keeps off the internet. A replacement
   aimed at the wrong field, a delete patch lost in an edit, or a listener index
@@ -254,8 +266,9 @@ mismatch that would otherwise fail quietly.
   cluster without a GatewayClass and without the OTLP rate limit, without a
   collector, without migrations, without a sync or without the console. It holds
   the five images to one release tag and to the names the containers carry,
-  every mounted Secret key to an example, the console's example `db-url` to
-  the role, host and database it connects to, the two token Secrets of the
+  every mounted Secret key to an example, the example `db-url` of the console
+  and the one of the Reporting API's engine connection to the role, host and
+  database each connects to, the two token Secrets of the
   collector and the console out of every generator, `collector.env` to one
   `TALLY_OSC_CLOUD` line and to no variable the component fixes, and
   `reconciliation/clouds-config.yaml` to empty names on the lines `make prod-up`
@@ -264,7 +277,9 @@ mismatch that would otherwise fail quietly.
   the refusal of each guard, in a throwaway Git repository and against a
   kubeconfig that names no cluster. Without the guards an empty secret value
   or a missing key applies, a console `db-url` without the console's
-  `password` leaves every page that reads the engine database on a 503, an
+  `password` leaves every page that reads the engine database on a 503, a
+  Reporting API engine `db-url` without its `password` leaves every
+  operation that reads rated cost on a 500, an
   empty `TALLY_OSC_CLOUD` ends the collector in a pod nothing waits on, a
   clouds config naming another cloud syncs nothing,
   and two images at two tags deploy two releases. A shell script it writes
@@ -272,11 +287,13 @@ mismatch that would otherwise fail quietly.
   that a Job still running is never deleted, that a finished one is deleted
   before the apply, and that a failed one stops the run with its log.
 - `deploy/kubernetes/components/migrations/manifest_test.go` pins the
-  migration Job's contract with the two binaries, with Secret `tally-db` and
+  migration Job's contract with the two binaries, with Secret `tally-db`, with
+  Secret `tally-reporting-engine-db`, which the `reporting-role` init
+  container reads the Reporting API's password from after both chains, and
   with Secret `tally-console-db`, which the `console-role` container reads the
-  console's password from after both chains. The engine chain applied before
-  the reporting chain, the role step run before the engine chain, a `*_FILE`
-  path that stopped matching its mount, or a deadline that kills migration 9
+  console's password from after that. The engine chain applied before the
+  reporting chain, a role step run before the engine chain, a `*_FILE` path
+  that stopped matching its mount, or a deadline that kills migration 9
   inside its index build all render and apply.
 - `deploy/kubernetes/components/reconciliation/manifest_test.go` pins the sync
   CronJob's contract with the Reporting API, with the collector's settings and
@@ -303,7 +320,10 @@ mismatch that would otherwise fail quietly.
   [Authoring conventions](/contributing/authoring-conventions) states. A page
   no sidebar links is published and never opened, a heading style drifts
   across six parallel pull requests before anyone compares two of them, and a
-  sidebar entry pointing at nothing renders as a dead link.
+  sidebar entry pointing at nothing renders as a dead link. It holds every
+  how-to guide outside `how-to/alerts/` to opening with `## Before you start`
+  and closing with `## Check the result`; three guides that follow the check
+  with sections for later carry an exemption from the closing rule only.
 - `docs/reference_test.go` pins the generated blocks of the reference pages to
   the sources they are rendered from. Nothing about a stale operation table
   looks stale, so each subtest renders one page's blocks and hands them to

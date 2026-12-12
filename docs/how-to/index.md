@@ -79,6 +79,10 @@ Tally sit together.
 - [Export a rollup per customer group](/how-to/engine/export-a-rollup) sums one
   run's statements under the groups its projects belong to and writes one
   document per group beside the statements.
+- [Read rated cost through the API](/how-to/engine/read-rated-cost-through-the-api)
+  lists the billing periods, finds a month's run and reads the cost of every
+  project, one statement, the settlement, a rollup and the rated records it
+  billed through the Reporting API.
 
 ### Observability
 

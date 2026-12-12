@@ -14,13 +14,14 @@ changes a schema.
 
 The prod overlay applies both chains on every deploy with Job `tally-migrate`
 of the `migrations` kustomize component: one init container runs
-`tally-reporting-admin migrate`, the next `tally-engine migrate`, and the Job's
-container `tally-engine ensure-console-role` after both, as
+`tally-reporting-admin migrate`, the next `tally-engine migrate`, a third
+`tally-engine ensure-reporting-role`, and the Job's container
+`tally-engine ensure-console-role` after them, as
 [deploy the stack to a cluster](/how-to/cluster/deploy-the-collecting-stack#deploy-the-overlay)
-shows. The last one creates `tally_console`, the login role the console reads
-the engine database as, or sets its password. The commands below are what the
-three containers run, and what an operator runs by hand for a rollback or a
-repair.
+shows. The two role steps create `tally_reporting` and `tally_console`, the
+login roles the Reporting API and the console read the engine database as, or
+set their passwords. The commands below are what the four steps run, and what
+an operator runs by hand for a rollback or a repair.
 
 ## Before you start
 
@@ -28,8 +29,10 @@ repair.
   connection string for a role that may run DDL on each. For
   `ensure-console-role`, the role on the engine database also has to be a
   superuser, or hold CREATEROLE and ADMIN OPTION on `tally_console_reader` and
-  `tally_console`. A role with CREATEROLE holds that option on the roles it
-  created itself, so it needs a grant only for a role another one created.
+  `tally_console`, and for `ensure-reporting-role` the same on
+  `tally_reporting_reader` and `tally_reporting`. A role with CREATEROLE holds
+  that option on the roles it created itself, so it needs a grant only for a
+  role another one created.
 - `tally-reporting-admin` and `tally-engine` at the version the deployment
   runs, with their subcommands on the
   [reporting admin CLI](/reference/command-line/tally-reporting-admin) and the
@@ -85,6 +88,8 @@ repair.
 
    ```text
    applied migration 3
+   applied migration 4
+   applied migration 5
    ```
 
 3. Create or update the console's login role. Write a password into a file only
@@ -106,10 +111,31 @@ repair.
    string carries the same password.
 
    The role is a member of `tally_console_reader`, which engine migration 3
-   creates, so the subcommand refuses a database below the chain's head before
-   it creates anything, with
-   `the database is on schema version 2, this build needs 3: run tally-engine migrate`
-   on a database at version 2.
+   creates. The subcommand refuses a database below the chain's head before it
+   creates anything, with
+   `the database is on schema version 3, this build needs 5: run tally-engine migrate`
+   on a database at version 3.
+
+4. Create or update the Reporting API's login role the same way, with a
+   password of its own:
+
+   ```sh
+   (umask 077; openssl rand -hex 32 > reporting-engine-db-password)
+   TALLY_ENGINE_REPORTING_ROLE_PASSWORD_FILE=reporting-engine-db-password tally-engine ensure-reporting-role
+   ```
+
+   ```text
+   created the login role tally_reporting
+   ```
+
+   Later runs print `updated the login role tally_reporting`, and the password
+   follows the rules of the console's. The role is a member of
+   `tally_reporting_reader`, which engine migration 4 creates and grants
+   `SELECT` on the seven tables a run's rated cost is read from. Keep the file:
+   the Reporting API's `TALLY_REPORTING_ENGINE_DB_URL` carries the same
+   password, as the
+   [Reporting API settings](/reference/configuration/tally-reporting) page
+   describes.
 
 ## When an apply fails
 
@@ -137,11 +163,14 @@ repair.
 
 A rollback runs the `Down` direction of every migration above the target, and
 those directions drop what their `Up` created. `tally-engine migrate-down-to 1`
-first runs the down of `migrations/engine/0003_console_reader_role.sql`, which
-revokes the console's grants and keeps both `tally_console_reader` and
-`tally_console`. A console reading as `tally_console` is refused with
-`permission denied` until the `migrate` after the rollback grants again, and
-that needs no second `ensure-console-role`. It then runs the down of
+first runs the down of `migrations/engine/0005_correction_deltas_page_index.sql`,
+which drops the index the Reporting API pages a correction's deltas through, and
+then the downs of `migrations/engine/0004_reporting_reader_role.sql` and
+`migrations/engine/0003_console_reader_role.sql`, which revoke the grants of
+the Reporting API and of the console and keep their four roles. A Reporting API
+or a console reading as its login role is refused with `permission denied`
+until the `migrate` after the rollback grants again, and that needs no second
+role step. It then runs the down of
 `migrations/engine/0002_adjustment_records.sql`, which is
 `DROP TABLE adjustment_records`: the applied pricing adjustments of every run,
 one row per adjustment with its rate, the base it was applied to, the signed
@@ -201,10 +230,14 @@ says the rows are gone. The dump taken first is what they come back from.
    ```text
    cronjob.batch/tally-engine patched
    a tick is still there (tally-engine-29354280); waiting at 2026-07-09T14:22:00Z
+   rolled back migration 5
+   rolled back migration 4
    rolled back migration 3
    rolled back migration 2
    applied migration 2
    applied migration 3
+   applied migration 4
+   applied migration 5
    cronjob.batch/tally-engine patched
    ```
 
@@ -379,6 +412,7 @@ says the rows are gone. The dump taken first is what they come back from.
    migration 1 applied
    migration 2 applied
    migration 3 applied
+   migration 4 applied
    ```
 
 2. A rollback prints one `rolled back migration <n>` line per migration it

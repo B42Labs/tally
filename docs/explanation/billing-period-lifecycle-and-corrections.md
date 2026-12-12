@@ -91,6 +91,15 @@ queries and no artifact recording when it was written, so exporting the same
 finalized run twice yields byte-identical files
 ([`internal/engine/export`](https://github.com/B42Labs/tally/blob/main/internal/engine/export/export.go)).
 
+The Reporting API is the second reader of the same rows. It serves the
+statements, credit notes and settlement of a run as the bytes the export would
+write, and lists the costs, rated records and deltas of a run from the same
+rows, under the same rule: a superseded, failed or running run is answered as
+an id no run carries. It reads the engine database through a role that may
+only `SELECT`, so serving a run changes nothing about it, as
+[Read rated cost through the API](/how-to/engine/read-rated-cost-through-the-api)
+shows.
+
 ## The commands
 
 `tally-engine` drives the lifecycle from the command line. These are the
