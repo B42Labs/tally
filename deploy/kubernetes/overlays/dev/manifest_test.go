@@ -21,16 +21,22 @@
 // development credential under bcrypt cost 10 is one the console refuses at
 // its start, and a connection string whose password is not the one `make
 // migrate` sets leaves every page that reads the engine database on a 503. The
-// tests read the YAML from disk and need neither a cluster nor kustomize.
+// Reporting API's connection to the engine database is held to the same
+// password, and the base Deployment's variable, mount and volume to its
+// Secret. The tests read the YAML from disk and need neither a cluster nor
+// kustomize.
 package dev_test
 
 import (
+	"errors"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -114,8 +120,14 @@ const (
 	consolePassword   = "tally-dev-console-password"
 
 	// The Secret the overlay generates for the Reporting API's read of the
-	// engine database.
-	reportingEngineDBSecret = "tally-reporting-engine-db"
+	// engine database, the key it carries, the base manifest whose Deployment
+	// mounts it, and the variable that names the mounted file, beside the
+	// plain variable the binary refuses next to it.
+	reportingEngineDBSecret  = "tally-reporting-engine-db"
+	reportingEngineDBKey     = "db-url"
+	baseReportingAPIFile     = "../../base/reporting-api/reporting-api.yaml"
+	reportingEngineDBFileVar = "TALLY_REPORTING_ENGINE_DB_URL_FILE"
+	reportingEngineDBVar     = "TALLY_REPORTING_ENGINE_DB_URL"
 
 	// The address `make up` and `make demo` print: the hostname this overlay
 	// patches into HTTPRoute console, on the port 8443 kind publishes.
@@ -129,6 +141,12 @@ var consolePasswordRe = regexp.MustCompile(`(?m)^TALLY_DEV_CONSOLE_DB_PASSWORD \
 // reportingPasswordRe is the Makefile line that names the password `make
 // migrate` sets on tally_reporting.
 var reportingPasswordRe = regexp.MustCompile(`(?m)^TALLY_DEV_REPORTING_ROLE_PASSWORD \?= (\S+)$`)
+
+// ensureReportingRoleLine is the line of the migrate recipe that sets the
+// password of tally_reporting to the one reportingPasswordRe names.
+const ensureReportingRoleLine = "\tTALLY_ENGINE_DB_URL='$(TALLY_DEV_ENGINE_DB_URL)' " +
+	"TALLY_ENGINE_REPORTING_ROLE_PASSWORD='$(TALLY_DEV_REPORTING_ROLE_PASSWORD)' " +
+	"go run ./cmd/tally-engine ensure-reporting-role"
 
 // scrapeConfig is the part of a scrape file these tests assert over. yaml.v3
 // ignores every field not named here, so the discovered jobs decode to their
@@ -717,6 +735,113 @@ func TestTheReportingAPIConnectsAsTheRoleMakeMigrateSets(t *testing.T) {
 	// while the pod reports ready, because readiness does not read the engine
 	// database.
 	assertConnectsAsTheRoleMakeMigrateSets(t, reportingEngineDBSecret, "tally_reporting", reportingPasswordRe)
+
+	// That password is the one the literal names only if the migrate recipe
+	// hands this variable, and no other, to ensure-reporting-role.
+	makefile, err := os.ReadFile(makefileFile)
+	if err != nil {
+		t.Fatalf("reading %s: %v", makefileFile, err)
+	}
+	if recipe := recipeOf(t, makefile, "migrate"); !strings.Contains(recipe, ensureReportingRoleLine) {
+		t.Errorf("the migrate recipe of %s does not run %s", makefileFile, ensureReportingRoleLine)
+	}
+
+	// The literal reaches the binary only if three things agree: the variable
+	// names a path, a read-only mount puts the Secret's directory at that path,
+	// and the volume carries the key under the file name the path ends in. A
+	// mismatch leaves the Reporting API serving no rated cost at all, or
+	// refusing to start on a file it cannot read.
+	deployment := baseDeploymentNamed(t, baseReportingAPIFile, reportingDeployment)
+	containers := deployment.Spec.Template.Spec.Containers
+	i := slices.IndexFunc(containers, func(c container) bool { return c.Name == reportingDeployment })
+	if i < 0 {
+		t.Fatalf("%s: Deployment %s carries no container %q", baseReportingAPIFile, reportingDeployment, reportingDeployment)
+	}
+	c := containers[i]
+
+	if _, set := envValue(c, reportingEngineDBVar); set {
+		t.Errorf("%s: %s is set, which tally-reporting refuses beside %s", baseReportingAPIFile, reportingEngineDBVar, reportingEngineDBFileVar)
+	}
+
+	volumes := deployment.Spec.Template.Spec.Volumes
+	j := slices.IndexFunc(volumes, func(v baseVolume) bool { return v.Secret.SecretName == reportingEngineDBSecret })
+	if j < 0 {
+		t.Fatalf("%s: the pod declares no volume backed by secret %s", baseReportingAPIFile, reportingEngineDBSecret)
+	}
+	v := volumes[j]
+	if len(v.Secret.Items) != 1 || v.Secret.Items[0].Key != reportingEngineDBKey {
+		t.Fatalf("%s: the %s volume carries the items %v, want the one key %s", baseReportingAPIFile, reportingEngineDBSecret, v.Secret.Items, reportingEngineDBKey)
+	}
+
+	k := slices.IndexFunc(c.VolumeMounts, func(m volumeMount) bool { return m.Name == v.Name })
+	if k < 0 {
+		t.Fatalf("%s: the container mounts %v and not volume %q, so secret %s reaches no path", baseReportingAPIFile, c.VolumeMounts, v.Name, reportingEngineDBSecret)
+	}
+	mount := c.VolumeMounts[k]
+	if !mount.ReadOnly {
+		t.Errorf("%s: the mount of secret %s at %s is not read-only", baseReportingAPIFile, reportingEngineDBSecret, mount.MountPath)
+	}
+
+	value, set := envValue(c, reportingEngineDBFileVar)
+	if want := path.Join(mount.MountPath, v.Secret.Items[0].Path); !set || value != want {
+		t.Errorf("%s: %s = %q (set: %t), want %q, which is where the %s volume mounts key %s",
+			baseReportingAPIFile, reportingEngineDBFileVar, value, set, want, reportingEngineDBSecret, reportingEngineDBKey)
+	}
+}
+
+// baseDeployment is the part of a Deployment in a base manifest that the
+// Secret wiring is read from: its containers and its volumes.
+type baseDeployment struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+	Spec struct {
+		Template struct {
+			Spec struct {
+				Containers []container  `yaml:"containers"`
+				Volumes    []baseVolume `yaml:"volumes"`
+			} `yaml:"spec"`
+		} `yaml:"template"`
+	} `yaml:"spec"`
+}
+
+type baseVolume struct {
+	Name   string `yaml:"name"`
+	Secret struct {
+		SecretName string `yaml:"secretName"`
+		Items      []struct {
+			Key  string `yaml:"key"`
+			Path string `yaml:"path"`
+		} `yaml:"items"`
+	} `yaml:"secret"`
+}
+
+// baseDeploymentNamed reads the one Deployment of that name out of a
+// multi-document manifest, failing rather than asserting over a zero value.
+func baseDeploymentNamed(t *testing.T, file, name string) baseDeployment {
+	t.Helper()
+
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("reading %s: %v", file, err)
+	}
+	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
+	for {
+		var doc baseDeployment
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("parsing %s: %v", file, err)
+		}
+		if doc.Kind == "Deployment" && doc.Metadata.Name == name {
+			return doc
+		}
+	}
+	t.Fatalf("%s holds no Deployment %s", file, name)
+	return baseDeployment{}
 }
 
 // assertConnectsAsTheRoleMakeMigrateSets checks that the db-url literal of a
