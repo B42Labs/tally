@@ -234,6 +234,127 @@ func TestRunRefusesToStart(t *testing.T) {
 
 		assertRunFails(t, "TALLY_REPORTING_SYNC_BUDGET_S")
 	})
+
+	t.Run("when the engine database URL does not parse", func(t *testing.T) {
+		env := serverEnv(freePort(t))
+		env["TALLY_REPORTING_ENGINE_DB_URL"] = "postgres://tally_reporting@%zz/tally_engine"
+		setEnv(t, env)
+
+		assertRunFails(t, "opening the engine database pool")
+	})
+
+	t.Run("when the engine pool bound is not positive", func(t *testing.T) {
+		env := serverEnv(freePort(t))
+		env["TALLY_REPORTING_ENGINE_DB_MAX_CONNS"] = "0"
+		setEnv(t, env)
+
+		assertRunFails(t, "TALLY_REPORTING_ENGINE_DB_MAX_CONNS")
+	})
+}
+
+// TestRunServesNoRatedCostWithoutTheEngineDatabase holds a deployment that
+// names no engine database to what the contract promises it: the process
+// starts, says once that it serves no rated cost, and answers each of the nine
+// rated cost operations 404. Authentication is off, because the token lookup
+// would otherwise fail first on the unreachable reporting database.
+func TestRunServesNoRatedCostWithoutTheEngineDatabase(t *testing.T) {
+	const notServed = "rated cost is not served: TALLY_REPORTING_ENGINE_DB_URL is unset"
+
+	stdout := captureStdout(t)
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_LOG_LEVEL"] = "INFO"
+	env["TALLY_REPORTING_AUTH_MODE"] = "disabled"
+	env["TALLY_METRICS_ENABLED"] = "false"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	const runPath = "/api/v1/runs/3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4"
+	for _, path := range []string{
+		"/api/v1/billing-periods",
+		"/api/v1/runs",
+		runPath,
+		runPath + "/costs",
+		runPath + "/documents/os-prod/proj-456",
+		runPath + "/rollup?relation_type=member_of",
+		runPath + "/kickbacks",
+		runPath + "/rated-records",
+		runPath + "/deltas",
+	} {
+		body, status := get(t, fmt.Sprintf("http://127.0.0.1:%d%s", port, path))
+		if status != http.StatusNotFound || !strings.Contains(body, `"urn:tally:error:not_found"`) ||
+			!strings.Contains(body, `"this deployment serves no rated cost"`) {
+			t.Errorf("GET %s = %d %s, want the 404 of a deployment that serves no rated cost", path, status, body)
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+		}
+	case <-time.After(shutdownTimeout / 2):
+		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
+	}
+
+	logged, err := os.ReadFile(stdout.Name())
+	if err != nil {
+		t.Fatalf("reading the captured log: %v", err)
+	}
+	if n := strings.Count(string(logged), notServed); n != 1 {
+		t.Errorf("the log carries %q %d times, want once:\n%s", notServed, n, logged)
+	}
+}
+
+// TestRunServesRatedCostWithTheEngineDatabase holds a deployment that names an
+// engine database to reading rated cost through it. The URL points at a port
+// nothing listens on: the pool connects lazily, so the process starts, and a
+// rated cost operation answers the 500 of an engine database that is down
+// rather than the 404 of a deployment that serves no rated cost.
+func TestRunServesRatedCostWithTheEngineDatabase(t *testing.T) {
+	stdout := captureStdout(t)
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_LOG_LEVEL"] = "INFO"
+	env["TALLY_REPORTING_AUTH_MODE"] = "disabled"
+	env["TALLY_METRICS_ENABLED"] = "false"
+	env["TALLY_REPORTING_ENGINE_DB_URL"] = "postgres://tally_reporting:x@127.0.0.1:1/tally_engine?connect_timeout=1"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	body, status := get(t, fmt.Sprintf("http://127.0.0.1:%d/api/v1/billing-periods", port))
+	if status != http.StatusInternalServerError || !strings.Contains(body, `"the rated cost could not be read"`) {
+		t.Errorf("GET /api/v1/billing-periods = %d %s, want the 500 of an engine database that is down", status, body)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+		}
+	case <-time.After(shutdownTimeout / 2):
+		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
+	}
+
+	logged, err := os.ReadFile(stdout.Name())
+	if err != nil {
+		t.Fatalf("reading the captured log: %v", err)
+	}
+	if strings.Contains(string(logged), "rated cost is not served") {
+		t.Errorf("the log says rated cost is not served although the engine database is named:\n%s", logged)
+	}
 }
 
 // TestEnvExampleListsEveryVariable keeps the example file complete: a variable
@@ -264,6 +385,24 @@ func assertRunFails(t *testing.T, want string) {
 	if !strings.Contains(err.Error(), want) {
 		t.Errorf("run() error = %q, want it to mention %q", err, want)
 	}
+}
+
+// captureStdout points os.Stdout at a file for the rest of the test, which is
+// where run writes its log, and returns the file.
+func captureStdout(t *testing.T) *os.File {
+	t.Helper()
+
+	file, err := os.CreateTemp(t.TempDir(), "stdout")
+	if err != nil {
+		t.Fatalf("creating the file the log is captured in: %v", err)
+	}
+	original := os.Stdout
+	os.Stdout = file
+	t.Cleanup(func() {
+		os.Stdout = original
+		_ = file.Close()
+	})
+	return file
 }
 
 // freePort reserves a port by taking one from the kernel and handing it back.
