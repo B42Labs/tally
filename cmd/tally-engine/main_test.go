@@ -30,6 +30,7 @@ import (
 	"github.com/b42labs/tally/internal/engine/scheduler"
 	"github.com/b42labs/tally/internal/engine/source"
 	"github.com/b42labs/tally/internal/engine/statements"
+	"github.com/b42labs/tally/internal/engine/store"
 	"github.com/b42labs/tally/internal/engine/store/storetest"
 	"github.com/b42labs/tally/internal/refdoc"
 	reportingtest "github.com/b42labs/tally/internal/reporting/store/storetest"
@@ -57,6 +58,7 @@ func TestHelpNeedsNoEnvironment(t *testing.T) {
 		{"migrate-status", []string{"migrate-status"}},
 		{"migrate-down-to", []string{"migrate-down-to"}},
 		{"ensure-console-role", []string{"ensure-console-role"}},
+		{"ensure-reporting-role", []string{"ensure-reporting-role"}},
 		{"periods list", []string{"periods", "list"}},
 		{"run", []string{"run"}},
 		{"finalize", []string{"finalize"}},
@@ -294,6 +296,128 @@ func TestEnsureConsoleRoleCLI(t *testing.T) {
 			t.Errorf("connecting with the password set before: %v, want SQLSTATE 28P01", err)
 		}
 	})
+}
+
+// TestEnsureReportingRoleCLI runs the Reporting API's role step the way Job
+// tally-migrate and make migrate do. The subtests share one server, and roles
+// are server-wide, so the refusals run before the subtest that creates the
+// role.
+func TestEnsureReportingRoleCLI(t *testing.T) {
+	const password = "reporting-cli-password"
+
+	t.Run("refuses a configuration without the password before it connects", func(t *testing.T) {
+		// Nothing listens on the discard port, so a command that dialed would
+		// fail on the connection rather than on the configuration.
+		useDatabase(t, "postgres://tally:tally@127.0.0.1:9/tally_engine?sslmode=disable&connect_timeout=1")
+
+		_, _, err := runCLI(t, "ensure-reporting-role")
+		if err == nil {
+			t.Fatal("ensure-reporting-role error = nil, want the missing password reported")
+		}
+		if want := "checking the configuration: TALLY_ENGINE_REPORTING_ROLE_PASSWORD: must be set"; err.Error() != want {
+			t.Errorf("ensure-reporting-role error = %q, want %q", err, want)
+		}
+	})
+
+	db := storetest.NewDB(t)
+
+	t.Run("refuses a database the chain has not reached version 4 on", func(t *testing.T) {
+		behind := db.NewSiblingDB(t, "reporting_role_cli")
+		if _, err := store.Migrate(t.Context(), behind); err != nil {
+			t.Fatalf("migrating the sibling database: %v", err)
+		}
+		if _, err := store.MigrateDownTo(t.Context(), behind, 3); err != nil {
+			t.Fatalf("rolling the sibling database back to version 3: %v", err)
+		}
+		useDatabase(t, behind)
+		t.Setenv("TALLY_ENGINE_REPORTING_ROLE_PASSWORD", password)
+
+		_, _, err := runCLI(t, "ensure-reporting-role")
+		want := fmt.Sprintf("the database is on schema version 3, this build needs %d: run tally-engine migrate",
+			enginemigrations.Version)
+		if err == nil || err.Error() != want {
+			t.Errorf("ensure-reporting-role error = %v, want %q", err, want)
+		}
+		if roles := countRoles(t, db, "tally_reporting"); roles != 0 {
+			t.Errorf("pg_roles holds %d tally_reporting after the refusal, want none", roles)
+		}
+	})
+
+	t.Run("creates the role and then updates it", func(t *testing.T) {
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_ENGINE_REPORTING_ROLE_PASSWORD", password)
+
+		for _, want := range []string{
+			"created the login role tally_reporting\n",
+			"updated the login role tally_reporting\n",
+		} {
+			stdout, stderr, err := runCLI(t, "ensure-reporting-role")
+			if err != nil {
+				t.Fatalf("ensure-reporting-role error = %v, want nil (stderr %q)", err, stderr)
+			}
+			if stdout != want {
+				t.Errorf("stdout = %q, want %q", stdout, want)
+			}
+			assertRoleConnects(t, db, "tally_reporting", password)
+		}
+	})
+
+	t.Run("reads the password from TALLY_ENGINE_REPORTING_ROLE_PASSWORD_FILE", func(t *testing.T) {
+		const filePassword = "reporting-cli-file-password"
+
+		useDatabase(t, db.URL)
+		file := filepath.Join(t.TempDir(), "password")
+		if err := os.WriteFile(file, []byte(filePassword+"\n"), 0o600); err != nil {
+			t.Fatalf("writing the password file: %v", err)
+		}
+		t.Setenv("TALLY_ENGINE_REPORTING_ROLE_PASSWORD_FILE", file)
+
+		stdout, stderr, err := runCLI(t, "ensure-reporting-role")
+		if err != nil {
+			t.Fatalf("ensure-reporting-role error = %v, want nil (stderr %q)", err, stderr)
+		}
+		if want := "updated the login role tally_reporting\n"; stdout != want {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+		assertRoleConnects(t, db, "tally_reporting", filePassword)
+	})
+
+	t.Run("leaves the console's role step working on the same server", func(t *testing.T) {
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_ENGINE_CONSOLE_PASSWORD", password)
+
+		stdout, stderr, err := runCLI(t, "ensure-console-role")
+		if err != nil {
+			t.Fatalf("ensure-console-role error = %v, want nil (stderr %q)", err, stderr)
+		}
+		if want := "created the login role tally_console\n"; stdout != want {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+	})
+}
+
+// assertRoleConnects checks that role connects to db with password, which is
+// what the reader's connection string carries.
+func assertRoleConnects(t *testing.T, db storetest.DB, role, password string) {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), storetest.URLAs(t, db.URL, role, password))
+	if err != nil {
+		t.Fatalf("connecting as %s: %v", role, err)
+	}
+	_ = conn.Close(context.Background())
+}
+
+// countRoles counts the roles named role on db's server.
+func countRoles(t *testing.T, db storetest.DB, role string) int {
+	t.Helper()
+
+	var roles int
+	if err := db.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM pg_roles WHERE rolname = $1`, role).Scan(&roles); err != nil {
+		t.Fatalf("querying pg_roles: %v", err)
+	}
+	return roles
 }
 
 // assertConsoleConnects checks that tally_console connects to db with password,

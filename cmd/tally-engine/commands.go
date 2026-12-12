@@ -178,6 +178,44 @@ func newEnsureConsoleRoleCmd() *cobra.Command {
 	}
 }
 
+// newEnsureReportingRoleCmd builds the ensure-reporting-role subcommand.
+func newEnsureReportingRoleCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "ensure-reporting-role",
+		Short: "Create the login role the Reporting API reads the engine database as, or set its password",
+		Long: "Create the login role the Reporting API reads the engine database as, or set its password.\n\n" +
+			"The role is tally_reporting, a member of tally_reporting_reader, which engine migration 4 grants " +
+			"SELECT on the tables a run's rated cost is read from and nothing else. The password comes from " +
+			"TALLY_ENGINE_REPORTING_ROLE_PASSWORD and reaches the server as a SCRAM-SHA-256 verifier. Every run " +
+			"sets it, so running this on every deploy is safe and a new value rotates the password.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			if err := cfg.ValidateReportingRole(); err != nil {
+				return fmt.Errorf("checking the configuration: %w", err)
+			}
+
+			db, err := openEngine(cmd.Context(), cfg)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+
+			created, err := db.EnsureReportingRole(cmd.Context(), cfg.ReportingRolePassword)
+			if err != nil {
+				return err
+			}
+			if created {
+				return write(cmd.OutOrStdout(), "created the login role "+store.ReportingRole)
+			}
+			return write(cmd.OutOrStdout(), "updated the login role "+store.ReportingRole)
+		},
+	}
+}
+
 // newPeriodsListCmd builds the periods list subcommand.
 func newPeriodsListCmd() *cobra.Command {
 	return &cobra.Command{

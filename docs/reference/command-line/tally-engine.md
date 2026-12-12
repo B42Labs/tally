@@ -20,7 +20,9 @@ database carries, and `migrate-down-to` runs the chain's down migrations.
 Nothing else migrates as a side effect, so a schema change stays an operator's
 decision rather than something a scheduled run brings along.
 `ensure-console-role` creates `tally_console`, the login role the console reads
-the engine database as, or sets its password. The tree is built
+the engine database as, or sets its password, and `ensure-reporting-role` does
+the same for `tally_reporting`, the login role the Reporting API reads it as.
+The tree is built
 in
 [`cmd/tally-engine/main.go`](https://github.com/B42Labs/tally/blob/main/cmd/tally-engine/main.go)
 and its subcommands in
@@ -37,7 +39,7 @@ How much of it a subcommand needs differs, and each gate refuses a missing value
 before the first query rather than at it.
 
 `migrate`, `migrate-status`, `migrate-down-to`, `ensure-console-role`,
-`periods list`, `finalize`, `pricing import`, `pricing list`, `kickbacks` and an
+`ensure-reporting-role`, `periods list`, `finalize`, `pricing import`, `pricing list`, `kickbacks` and an
 `export` without `--rollup` ask for the engine database alone, through
 `TALLY_ENGINE_DB_URL`. A pool opens on a database carrying an older schema as
 happily as on a migrated one, so every subcommand but the three migration ones
@@ -58,6 +60,14 @@ holds an attribute such as SUPERUSER or CREATEDB, a membership other than
 other than the connection's and `tally_console` is a member of either, with or
 without ADMIN OPTION, or when either owns an object in any database on the
 server.
+
+`ensure-reporting-role` asks for `TALLY_ENGINE_REPORTING_ROLE_PASSWORD` under
+the same rules, and refuses a database below the chain's head the same way,
+because the role it grants is created by engine migration 4. It checks
+`tally_reporting` and `tally_reporting_reader` as `ensure-console-role` checks
+its two roles, and refuses with the same message under their names. Each login
+role is a member of its own reader, so the two steps run on one server without
+refusing each other.
 
 `detect-late` and `export --rollup` ask for both databases: the engine one and
 the reporting one, through `TALLY_ENGINE_REPORTING_DB_URL`. The resources, the
@@ -136,6 +146,9 @@ A tick that moved nothing prints `nothing due`.
 created the role and `updated the login role tally_console` when the role was
 there already. Either way it has set the password and granted
 `tally_console_reader`, and the password appears on neither line.
+`ensure-reporting-role` prints `created the login role tally_reporting` or
+`updated the login role tally_reporting` the same way, having granted
+`tally_reporting_reader`.
 
 `kickbacks` writes the settlement document alone. Nothing else reaches stdout,
 so the report pipes into a file or a partner mailer as it is.
@@ -159,9 +172,9 @@ means the same model after parsing, as `Model.Equal` in
 compares them: a price respelled as `0.50` for `0.5` is the same model, a
 reordered dimension list is not.
 
-`ensure-console-role` exits 0 both when it created the role and when it updated
-it, so running it on every deploy is safe. A run that failed halfway leaves a
-role a second run completes.
+`ensure-console-role` and `ensure-reporting-role` exit 0 both when they created
+the role and when they updated it, so running them on every deploy is safe. A
+run that failed halfway leaves a role a second run completes.
 
 SIGINT and SIGTERM cancel the context the tree runs on, which reaches the
 database calls a run spends its minutes in. The bookkeeping of an interrupted
@@ -222,6 +235,7 @@ tally-engine
 | `correct` | Meter a finalized billing period again as a correction |
 | `detect-late` | Report the events that reached a metered period late |
 | `ensure-console-role` | Create the login role the console reads the engine database as, or set its password |
+| `ensure-reporting-role` | Create the login role the Reporting API reads the engine database as, or set its password |
 | `export` | Export the project statements of a run |
 | `finalize` | Finalize a completed run and close its billing period |
 | `kickbacks` | Report the kickbacks a run owes its partners |
@@ -277,6 +291,20 @@ The role is tally_console, a member of tally_console_reader, which engine migrat
 
 ```text
 tally-engine ensure-console-role
+```
+
+This command takes no flags.
+
+### `tally-engine ensure-reporting-role`
+
+Create the login role the Reporting API reads the engine database as, or set its password
+
+Create the login role the Reporting API reads the engine database as, or set its password.
+
+The role is tally_reporting, a member of tally_reporting_reader, which engine migration 4 grants SELECT on the tables a run's rated cost is read from and nothing else. The password comes from TALLY_ENGINE_REPORTING_ROLE_PASSWORD and reaches the server as a SCRAM-SHA-256 verifier. Every run sets it, so running this on every deploy is safe and a new value rotates the password.
+
+```text
+tally-engine ensure-reporting-role
 ```
 
 This command takes no flags.
