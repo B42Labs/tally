@@ -402,6 +402,170 @@ func TestEnsureConsoleRoleOnAStoppedDatabase(t *testing.T) {
 	assertNoSecret(t, err, password)
 }
 
+// TestEnsureReportingRole is the deployment's story for the Reporting API's
+// role: the role step creates it the first time and sets its password every
+// time, and what connects as it reads the tables a run's cost is read from and
+// nothing else. The subtests share one server and run in order.
+func TestEnsureReportingRole(t *testing.T) {
+	const (
+		firstPassword  = "reporting-first-password"
+		secondPassword = "reporting-second-password"
+	)
+
+	db := storetest.NewDB(t)
+
+	t.Run("the empty password is refused before anything is sent", func(t *testing.T) {
+		created, err := db.Store.EnsureReportingRole(t.Context(), "")
+		if err == nil {
+			t.Fatalf("EnsureReportingRole() = %t, want an error", created)
+		}
+		if want := "the password of the role tally_reporting is empty"; err.Error() != want {
+			t.Errorf("EnsureReportingRole() error = %q, want %q", err, want)
+		}
+	})
+
+	t.Run("the first call creates the role and the second updates it", func(t *testing.T) {
+		for _, want := range []bool{true, false} {
+			created, err := db.Store.EnsureReportingRole(t.Context(), firstPassword)
+			if err != nil {
+				t.Fatalf("EnsureReportingRole() error = %v, want nil", err)
+			}
+			if created != want {
+				t.Errorf("EnsureReportingRole() = %t, want %t", created, want)
+			}
+			assertReadsRuns(t, connectAsRole(t, db.URL, store.ReportingRole, firstPassword))
+		}
+	})
+
+	t.Run("a call with another password replaces the first", func(t *testing.T) {
+		if _, err := db.Store.EnsureReportingRole(t.Context(), secondPassword); err != nil {
+			t.Fatalf("EnsureReportingRole() error = %v, want nil", err)
+		}
+
+		old, err := pgx.Connect(t.Context(), storetest.URLAs(t, db.URL, store.ReportingRole, firstPassword))
+		if err == nil {
+			_ = old.Close(context.Background())
+			t.Fatal("the first password still connects, want it refused once the second is set")
+		}
+		if got := sqlState(err); got != invalidPassword {
+			t.Errorf("connecting with the first password: %v, want SQLSTATE %s", err, invalidPassword)
+		}
+		assertReadsRuns(t, connectAsRole(t, db.URL, store.ReportingRole, secondPassword))
+	})
+
+	t.Run("the role reads no pricing model and writes nothing", func(t *testing.T) {
+		conn := connectAsRole(t, db.URL, store.ReportingRole, secondPassword)
+
+		for _, stmt := range []string{
+			`INSERT INTO runs (period_from, period_to, status) VALUES ('2026-03-01Z', '2026-04-01Z', 'completed')`,
+			`UPDATE runs SET status = status`,
+			`DELETE FROM runs`,
+			`TRUNCATE runs`,
+			`SELECT count(*) FROM pricing_models`,
+			`SELECT count(*) FROM goose_db_version_engine`,
+			`CREATE TABLE reporting_probe (id int)`,
+		} {
+			_, err := conn.Exec(t.Context(), stmt)
+			if got := sqlState(err); got != insufficientPrivilege {
+				t.Errorf("%s as tally_reporting: %v, want SQLSTATE %s", stmt, err, insufficientPrivilege)
+			}
+		}
+	})
+}
+
+// TestEnsureReportingRoleRefusesARoleThatHoldsMore is
+// TestEnsureConsoleRoleRefusesARoleThatHoldsMore for the Reporting API's role:
+// a role made beforehand with more than it needs is refused before it gets a
+// login or a password, in the words the console's refusal uses.
+func TestEnsureReportingRoleRefusesARoleThatHoldsMore(t *testing.T) {
+	const password = "reporting-refused-password"
+
+	db := storetest.NewDB(t)
+
+	for _, tc := range []struct {
+		name  string
+		setup []string
+	}{
+		{"a role that may create databases", []string{"CREATE ROLE tally_reporting CREATEDB"}},
+		{"a member of the console's reader role", []string{
+			"CREATE ROLE tally_reporting",
+			"GRANT tally_console_reader TO tally_reporting",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dropAfterwards(t, db.Store, store.ReportingRole)
+			for _, stmt := range tc.setup {
+				if _, err := db.Store.Pool().Exec(t.Context(), stmt); err != nil {
+					t.Fatalf("%s: %v", stmt, err)
+				}
+			}
+
+			_, err := db.Store.EnsureReportingRole(t.Context(), password)
+			if err == nil {
+				t.Fatal("EnsureReportingRole() error = nil, want the role refused")
+			}
+			if want := "the role tally_reporting holds an attribute or a membership beyond tally_reporting_reader, " +
+				"tally_reporting_reader holds an attribute, a login or a membership, " +
+				"another role is a member of either, or either owns an object: " +
+				"revoke or reassign that and run again"; err.Error() != want {
+				t.Errorf("EnsureReportingRole() error = %q, want %q", err, want)
+			}
+			assertNoSecret(t, err, password)
+
+			var canLogin, hasPassword bool
+			if err := db.Store.Pool().QueryRow(t.Context(),
+				`SELECT rolcanlogin, rolpassword IS NOT NULL FROM pg_authid WHERE rolname = $1`,
+				store.ReportingRole).Scan(&canLogin, &hasPassword); err != nil {
+				t.Fatalf("reading pg_authid: %v", err)
+			}
+			if canLogin || hasPassword {
+				t.Errorf("tally_reporting has login %t and a password %t after the refusal, want neither", canLogin, hasPassword)
+			}
+		})
+	}
+}
+
+// TestTheConsoleAndTheReportingRoleShareAServer is the deployment that serves
+// both readers of the engine database: each login role is a member of its own
+// reader, so neither step takes the other's role for one that holds too much.
+func TestTheConsoleAndTheReportingRoleShareAServer(t *testing.T) {
+	const password = "shared-server-password"
+
+	db := storetest.NewDB(t)
+
+	for _, step := range []struct {
+		name   string
+		ensure func(context.Context, string) (bool, error)
+	}{
+		{"the reporting role", db.Store.EnsureReportingRole},
+		{"the console role", db.Store.EnsureConsoleRole},
+		{"the reporting role again", db.Store.EnsureReportingRole},
+	} {
+		if _, err := step.ensure(t.Context(), password); err != nil {
+			t.Fatalf("ensuring %s: %v, want nil", step.name, err)
+		}
+	}
+
+	for _, role := range []struct{ login, group string }{
+		{store.ReportingRole, store.ReportingReaderRole},
+		{store.ConsoleRole, store.ConsoleReaderRole},
+	} {
+		var groups []string
+		if err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT coalesce(array_agg(g.rolname ORDER BY g.rolname), '{}')
+			 FROM pg_auth_members m
+			 JOIN pg_roles g ON g.oid = m.roleid
+			 JOIN pg_roles r ON r.oid = m.member
+			 WHERE r.rolname = $1`, role.login).Scan(&groups); err != nil {
+			t.Fatalf("reading the memberships of %s: %v", role.login, err)
+		}
+		if len(groups) != 1 || groups[0] != role.group {
+			t.Errorf("%s is a member of %v, want %s alone", role.login, groups, role.group)
+		}
+		assertReadsRuns(t, connectAsRole(t, db.URL, role.login, password))
+	}
+}
+
 // assertRoleError checks that err names the step that failed, carries the
 // server's SQLSTATE, and gives nothing of the password away.
 func assertRoleError(t *testing.T, err error, step, code, password string) {
@@ -437,7 +601,7 @@ func assertReadsRuns(t *testing.T, conn *pgx.Conn) {
 
 	var runs int
 	if err := conn.QueryRow(t.Context(), "SELECT count(*) FROM runs").Scan(&runs); err != nil {
-		t.Errorf("reading runs as tally_console: %v, want the count", err)
+		t.Errorf("reading runs: %v, want the count", err)
 	}
 }
 
@@ -446,9 +610,17 @@ func assertReadsRuns(t *testing.T, conn *pgx.Conn) {
 func connectAs(t *testing.T, dbURL, password string) *pgx.Conn {
 	t.Helper()
 
-	conn, err := pgx.Connect(t.Context(), storetest.URLAs(t, dbURL, store.ConsoleRole, password))
+	return connectAsRole(t, dbURL, store.ConsoleRole, password)
+}
+
+// connectAsRole opens a connection as role with password, through the
+// container's mapped port, and closes it when the test ends.
+func connectAsRole(t *testing.T, dbURL, role, password string) *pgx.Conn {
+	t.Helper()
+
+	conn, err := pgx.Connect(t.Context(), storetest.URLAs(t, dbURL, role, password))
 	if err != nil {
-		t.Fatalf("connecting as tally_console: %v", err)
+		t.Fatalf("connecting as %s: %v", role, err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
