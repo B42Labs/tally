@@ -329,16 +329,13 @@ func loadRated(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, runID uu
 				row.Cloud, row.Platform, row.ResourceType, row.ResourceID,
 				row.ProjectID, row.Dimension, runID)
 		}
-		usage, err := usageOf(row)
+		quantity, err := Quantity(row.Usage, row.Dimension)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decoding the usage of %s/%s/%s/%s over [%s, %s): %w",
+				row.Cloud, row.Platform, row.ResourceType, row.ResourceID,
+				row.FromTs.Time.UTC().Format(time.RFC3339Nano),
+				row.ToTs.Time.UTC().Format(time.RFC3339Nano), err)
 		}
-		// The readable flag is ignored on purpose. A value nothing reads a number
-		// from was rated at 0.00 by the run that stored it, and the export shows
-		// the 0.0000 it was billed at rather than refusing a record the invoice
-		// already carries. Which values those are is reported by the run itself,
-		// as runs.stats.unreadable.
-		quantity, _ := rating.QuantityOf(usage, row.Dimension)
 		result = append(result, RatedRecord{
 			Resource: source.Resource{
 				Cloud:        row.Cloud,
@@ -351,7 +348,7 @@ func loadRated(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, runID uu
 			FromTS:    row.FromTs.Time.UTC(),
 			ToTS:      row.ToTs.Time.UTC(),
 			Dimension: row.Dimension,
-			Quantity:  money.RoundQuantity(quantity),
+			Quantity:  quantity,
 			Amount:    amount,
 			Currency:  row.Currency,
 		})
@@ -397,22 +394,39 @@ func loadDeltas(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, runID u
 	return result, nil
 }
 
-// usageOf decodes the usage object a rated record was computed from. The
-// decoder reads JSON numbers as json.Number, so a size that outgrew the range a
-// float64 holds exactly reaches rating.QuantityOf as the text it was stored as
-// rather than as the nearest float.
-func usageOf(row sqlcgen.ListRatedRecordsRow) (map[string]any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(row.Usage))
+// Quantity is the quantity a rated record of dimension was billed on, read back
+// out of the stored usage object of the usage record it rates, at the four
+// places every quantity carries. It is the one place that number is computed,
+// so rated.csv and every other reader of a rated record show the same one.
+//
+// A dimension the object does not hold, and a value nothing reads a number
+// from, come back as zero rather than as an error. The run that stored them
+// rated them at 0.00, and a reader shows the 0.0000 they were billed at rather
+// than refusing a record the invoice already carries. Which values those are is
+// reported by the run itself, as runs.stats.unreadable. A usage that is not a
+// JSON object is an error.
+func Quantity(usage []byte, dimension string) (decimal.Decimal, error) {
+	decoded, err := usageOf(usage)
+	if err != nil {
+		return decimal.Decimal{}, err
+	}
+	quantity, _ := rating.QuantityOf(decoded, dimension)
+	return money.RoundQuantity(quantity), nil
+}
+
+// usageOf decodes a stored usage object. The decoder reads JSON numbers as
+// json.Number, so a size that outgrew the range a float64 holds exactly
+// reaches rating.QuantityOf as the text it was stored as rather than as the
+// nearest float.
+func usageOf(usage []byte) (map[string]any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(usage))
 	decoder.UseNumber()
 
-	var usage map[string]any
-	if err := decoder.Decode(&usage); err != nil {
-		return nil, fmt.Errorf("decoding the usage of %s/%s/%s/%s over [%s, %s): %w",
-			row.Cloud, row.Platform, row.ResourceType, row.ResourceID,
-			row.FromTs.Time.UTC().Format(time.RFC3339Nano),
-			row.ToTs.Time.UTC().Format(time.RFC3339Nano), err)
+	var decoded map[string]any
+	if err := decoder.Decode(&decoded); err != nil {
+		return nil, err
 	}
-	return usage, nil
+	return decoded, nil
 }
 
 // amountOf maps a stored numeric to a decimal, and reports whether it is one. A
