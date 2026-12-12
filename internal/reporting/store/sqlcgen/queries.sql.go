@@ -294,6 +294,52 @@ func (q *Queries) CountEventsForResource(ctx context.Context, arg CountEventsFor
 	return count, err
 }
 
+const countOwnersInstanceFoldEvents = `-- name: CountOwnersInstanceFoldEvents :one
+SELECT count(*)
+FROM (
+    SELECT 1
+    FROM events e
+    JOIN (
+        SELECT DISTINCT own.cloud, own.resource_id
+        FROM events own
+        WHERE (own.cloud, own.project_id) IN (SELECT unnest($1::text[]),
+                                                     unnest($2::text[]))
+          AND own.resource_type = 'instance'
+          AND own.timestamp < $3::timestamptz
+    ) touched ON touched.cloud = e.cloud
+             AND touched.resource_id = e.resource_id
+    WHERE e.resource_type = 'instance'
+      AND e.timestamp < $3::timestamptz
+    LIMIT $4
+) probe
+`
+
+type CountOwnersInstanceFoldEventsParams struct {
+	Clouds     []string
+	ProjectIds []string
+	ToTs       pgtype.Timestamptz
+	ProbeLimit int32
+}
+
+// How many instance events one image report folds, counted no further than
+// probe_limit. It is CountProjectFoldEvents over every owner of the report at
+// once and narrowed to the instances, and it counts the read below for the
+// reason that one counts its own. The owners are the (cloud, project_id) pairs
+// the two arrays hold at one index each, and an instance that more than one of
+// them holds events of, one moved between two members of a meta-project, is
+// counted once.
+func (q *Queries) CountOwnersInstanceFoldEvents(ctx context.Context, arg CountOwnersInstanceFoldEventsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countOwnersInstanceFoldEvents,
+		arg.Clouds,
+		arg.ProjectIds,
+		arg.ToTs,
+		arg.ProbeLimit,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countProjectFoldEvents = `-- name: CountProjectFoldEvents :one
 SELECT count(*)
 FROM (
@@ -1345,6 +1391,199 @@ func (q *Queries) ListEventsForResource(ctx context.Context, arg ListEventsForRe
 			&i.ProjectID,
 			&i.Source,
 			&i.Payload,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImageDescriptions = `-- name: ListImageDescriptions :many
+SELECT resource_id, size
+FROM current_resources
+WHERE cloud = $1 AND resource_type = $2
+  AND resource_id = ANY($3::text[])
+`
+
+type ListImageDescriptionsParams struct {
+	Cloud        string
+	ResourceType string
+	ImageIds     []string
+}
+
+type ListImageDescriptionsRow struct {
+	ResourceID string
+	Size       []byte
+}
+
+// The descriptions of the images an image report names, out of the image rows
+// the projection holds for one cloud as they stand now. A deleted image keeps
+// its row and the size it last had, so an image an instance ran before it was
+// deleted is still described.
+func (q *Queries) ListImageDescriptions(ctx context.Context, arg ListImageDescriptionsParams) ([]ListImageDescriptionsRow, error) {
+	rows, err := q.db.Query(ctx, listImageDescriptions, arg.Cloud, arg.ResourceType, arg.ImageIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListImageDescriptionsRow
+	for rows.Next() {
+		var i ListImageDescriptionsRow
+		if err := rows.Scan(&i.ResourceID, &i.Size); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMemberProjectsInWindow = `-- name: ListMemberProjectsInWindow :many
+SELECT DISTINCT p.id, p.cloud, p.external_id
+FROM project_relations r
+JOIN projects p ON p.id = r.source_id
+WHERE r.target_id = $1
+  AND r.relation_type = $2
+  AND r.valid_from < $3
+  AND (r.valid_to IS NULL OR r.valid_to > $4)
+ORDER BY p.cloud, p.external_id
+`
+
+type ListMemberProjectsInWindowParams struct {
+	TargetID     uuid.UUID
+	RelationType string
+	ToTs         pgtype.Timestamptz
+	FromTs       pgtype.Timestamptz
+}
+
+type ListMemberProjectsInWindowRow struct {
+	ID         uuid.UUID
+	Cloud      string
+	ExternalID string
+}
+
+// The projects that were the source of one relation type to a project at any
+// instant of the half-open window [from_ts, to_ts): the members of a
+// meta-project over a window. A membership that ended at from_ts or began at
+// to_ts did not overlap it. A project that was a member twice inside the window
+// is one member.
+func (q *Queries) ListMemberProjectsInWindow(ctx context.Context, arg ListMemberProjectsInWindowParams) ([]ListMemberProjectsInWindowRow, error) {
+	rows, err := q.db.Query(ctx, listMemberProjectsInWindow,
+		arg.TargetID,
+		arg.RelationType,
+		arg.ToTs,
+		arg.FromTs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMemberProjectsInWindowRow
+	for rows.Next() {
+		var i ListMemberProjectsInWindowRow
+		if err := rows.Scan(&i.ID, &i.Cloud, &i.ExternalID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOwnersInstanceFoldEvents = `-- name: ListOwnersInstanceFoldEvents :many
+SELECT e.event_id, e.timestamp, e.received_at, e.event_type, e.platform, e.cloud,
+       e.resource_type, e.resource_id, e.project_id, e.source,
+       jsonb_build_object(
+           'state', e.payload->'state',
+           'size', CASE WHEN jsonb_typeof(e.payload->'size') = 'object'
+                        THEN jsonb_strip_nulls(jsonb_build_object(
+                                 'image_id', e.payload->'size'->'image_id',
+                                 'vcpus', e.payload->'size'->'vcpus',
+                                 'ram_gb', e.payload->'size'->'ram_gb'))
+                        ELSE e.payload->'size' END
+       ) AS fold_payload
+FROM events e
+JOIN (
+    SELECT DISTINCT own.cloud, own.resource_id
+    FROM events own
+    WHERE (own.cloud, own.project_id) IN (SELECT unnest($1::text[]),
+                                                 unnest($2::text[]))
+      AND own.resource_type = 'instance'
+      AND own.timestamp < $3::timestamptz
+) touched ON touched.cloud = e.cloud
+         AND touched.resource_id = e.resource_id
+WHERE e.resource_type = 'instance'
+  AND e.timestamp < $3::timestamptz
+ORDER BY e.timestamp, e.received_at, e.event_id
+LIMIT $4
+`
+
+type ListOwnersInstanceFoldEventsParams struct {
+	Clouds     []string
+	ProjectIds []string
+	ToTs       pgtype.Timestamptz
+	PageSize   int32
+}
+
+type ListOwnersInstanceFoldEventsRow struct {
+	EventID      string
+	Timestamp    pgtype.Timestamptz
+	ReceivedAt   pgtype.Timestamptz
+	EventType    string
+	Platform     string
+	Cloud        string
+	ResourceType string
+	ResourceID   string
+	ProjectID    string
+	Source       string
+	FoldPayload  []byte
+}
+
+// The instance events one image report folds: ListProjectFoldEvents over every
+// owner of the report at once, the way the count above reads them, with the
+// state and three members of the size of each payload. The report reads the
+// image and the dimensions off the size, and whether a run accrued hours off
+// the state, so it cannot do without them the way the summary does. The rest of
+// the size is left in the database: the fold splits an interval on any member
+// that changes, and an interval split on a member the report does not read adds
+// up to the same hours. A size that is not an object is passed on whole, so
+// decoding it fails as it would have, and an absent one stays absent:
+// jsonb_build_object carries a null for a member the event lacks and is never
+// SQL NULL itself.
+func (q *Queries) ListOwnersInstanceFoldEvents(ctx context.Context, arg ListOwnersInstanceFoldEventsParams) ([]ListOwnersInstanceFoldEventsRow, error) {
+	rows, err := q.db.Query(ctx, listOwnersInstanceFoldEvents,
+		arg.Clouds,
+		arg.ProjectIds,
+		arg.ToTs,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOwnersInstanceFoldEventsRow
+	for rows.Next() {
+		var i ListOwnersInstanceFoldEventsRow
+		if err := rows.Scan(
+			&i.EventID,
+			&i.Timestamp,
+			&i.ReceivedAt,
+			&i.EventType,
+			&i.Platform,
+			&i.Cloud,
+			&i.ResourceType,
+			&i.ResourceID,
+			&i.ProjectID,
+			&i.Source,
+			&i.FoldPayload,
 		); err != nil {
 			return nil, err
 		}
