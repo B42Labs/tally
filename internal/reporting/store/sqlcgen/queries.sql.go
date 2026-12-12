@@ -1848,6 +1848,47 @@ func (q *Queries) ListProjectsOfCloud(ctx context.Context, cloud string) ([]Proj
 	return items, nil
 }
 
+const listRegistryProjects = `-- name: ListRegistryProjects :many
+SELECT id, platform, cloud, external_id
+FROM projects
+ORDER BY id
+`
+
+type ListRegistryProjectsRow struct {
+	ID         uuid.UUID
+	Platform   string
+	Cloud      string
+	ExternalID string
+}
+
+// The project registry, read whole and unpaged, as the engine's ListProjects
+// in internal/engine/source/queries.sql reads it: a rollup of a run names its
+// groups and their members by these rows.
+func (q *Queries) ListRegistryProjects(ctx context.Context) ([]ListRegistryProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listRegistryProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRegistryProjectsRow
+	for rows.Next() {
+		var i ListRegistryProjectsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Platform,
+			&i.Cloud,
+			&i.ExternalID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRejectedEvents = `-- name: ListRejectedEvents :many
 SELECT id, received_at, reason, raw
 FROM rejected_events
@@ -1888,6 +1929,61 @@ func (q *Queries) ListRejectedEvents(ctx context.Context, arg ListRejectedEvents
 			&i.ReceivedAt,
 			&i.Reason,
 			&i.Raw,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRelationsOverlapping = `-- name: ListRelationsOverlapping :many
+SELECT id, source_id, target_id, relation_type, valid_from, valid_to
+FROM project_relations
+WHERE relation_type = $1
+  AND valid_from < $2::timestamptz
+  AND (valid_to IS NULL OR valid_to > $3::timestamptz)
+ORDER BY id
+`
+
+type ListRelationsOverlappingParams struct {
+	RelationType string
+	PeriodTo     pgtype.Timestamptz
+	PeriodFrom   pgtype.Timestamptz
+}
+
+type ListRelationsOverlappingRow struct {
+	ID           uuid.UUID
+	SourceID     uuid.UUID
+	TargetID     uuid.UUID
+	RelationType string
+	ValidFrom    pgtype.Timestamptz
+	ValidTo      pgtype.Timestamptz
+}
+
+// The relations of one type whose validity overlaps the half-open period
+// [period_from, period_to), with the predicates of the engine's
+// ListRelationsOverlapping in internal/engine/source/queries.sql, which is what
+// a rollup of a run sums under.
+func (q *Queries) ListRelationsOverlapping(ctx context.Context, arg ListRelationsOverlappingParams) ([]ListRelationsOverlappingRow, error) {
+	rows, err := q.db.Query(ctx, listRelationsOverlapping, arg.RelationType, arg.PeriodTo, arg.PeriodFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRelationsOverlappingRow
+	for rows.Next() {
+		var i ListRelationsOverlappingRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SourceID,
+			&i.TargetID,
+			&i.RelationType,
+			&i.ValidFrom,
+			&i.ValidTo,
 		); err != nil {
 			return nil, err
 		}
