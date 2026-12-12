@@ -19,6 +19,13 @@ const (
 	// ConsoleReaderRole is the group role engine migration 3 creates and grants
 	// SELECT on the engine tables. ConsoleRole reads through its membership.
 	ConsoleReaderRole = "tally_console_reader"
+	// ReportingRole is the login role the Reporting API reads the engine
+	// database as.
+	ReportingRole = "tally_reporting"
+	// ReportingReaderRole is the group role engine migration 4 creates and
+	// grants SELECT on the seven tables a run's rated cost is read from.
+	// ReportingRole reads through its membership.
+	ReportingReaderRole = "tally_reporting_reader"
 )
 
 // The SQLSTATEs CREATE ROLE reports for a role that is already there: the
@@ -29,14 +36,14 @@ const (
 	uniqueViolation = "23505"
 )
 
-// foreignConsoleRoleQuery reports whether the role $1 holds more than
+// foreignRoleQuery reports whether the role $1 holds more than
 // membership in $2, whether $2 holds an attribute, a login or a membership,
 // whether a role other than the connection's own is a member of $1 or $2, $1's
 // own membership in $2 without ADMIN OPTION aside, or whether $1 or $2 owns an
 // object in any database on the server. A grant with ADMIN OPTION is a
 // membership as well, so the membership clause covers the roles that
 // administer either.
-const foreignConsoleRoleQuery = `
+const foreignRoleQuery = `
 SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
     OR EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
                WHERE m.member = r.oid AND g.rolname <> $2)
@@ -63,26 +70,43 @@ const (
 
 // EnsureConsoleRole creates ConsoleRole as a member of ConsoleReaderRole, or
 // sets its password when it is there already, and reports whether it created
-// the role. The connection has to be a superuser, or hold CREATEROLE and ADMIN
-// OPTION on both roles: PostgreSQL 16 lets a role alter, and grant membership
-// in, only the roles it administers. A role with CREATEROLE administers the
-// roles it creates itself, so it needs the option granted only on a role
-// someone else created.
+// the role. It is ensureLoginRole over the console's two roles, whose
+// documentation holds what is checked, what is refused and what is set.
+func (s *Store) EnsureConsoleRole(ctx context.Context, password string) (created bool, err error) {
+	return s.ensureLoginRole(ctx, ConsoleRole, ConsoleReaderRole, password)
+}
+
+// EnsureReportingRole creates ReportingRole as a member of
+// ReportingReaderRole, or sets its password when it is there already, and
+// reports whether it created the role. It is ensureLoginRole over the Reporting
+// API's two roles, whose documentation holds what is checked, what is refused
+// and what is set.
+func (s *Store) EnsureReportingRole(ctx context.Context, password string) (created bool, err error) {
+	return s.ensureLoginRole(ctx, ReportingRole, ReportingReaderRole, password)
+}
+
+// ensureLoginRole creates the login role login as a member of the group role
+// group, or sets its password when it is there already, and reports whether it
+// created the role. The connection has to be a superuser, or hold CREATEROLE
+// and ADMIN OPTION on both roles: PostgreSQL 16 lets a role alter, and grant
+// membership in, only the roles it administers. A role with CREATEROLE
+// administers the roles it creates itself, so it needs the option granted only
+// on a role someone else created.
 //
 // A role that is there already gets a login only when it is what this function
 // creates: no attribute such as SUPERUSER or CREATEDB, no membership but the
-// one in ConsoleReaderRole, and no member but the connection's own role.
-// ConsoleReaderRole has to be what migration 3 creates: no attribute, no login
-// and no membership, since ConsoleRole inherits its memberships and takes on
+// one in the group role, and no member but the connection's own role. The
+// group role has to be what its migration creates: no attribute, no login and
+// no membership, since the login role inherits its memberships and takes on
 // its attributes through SET ROLE, and no member but the connection's own role
-// and ConsoleRole, the latter without ADMIN OPTION. A login as the reader role
-// or another member of either reads what the console reads, and one holding
-// ADMIN OPTION can make any role such a member. Neither role may own an object
-// in any database on the server: ConsoleRole holds the owner's rights on what
-// either owns, writing and dropping included. Anything else is refused before
-// the password is set. The call itself sets LOGIN, VALID UNTIL 'infinity' and
-// a membership that inherits, so a role made NOLOGIN, NOINHERIT or with an
-// expiry works afterwards.
+// and the login role, the latter without ADMIN OPTION. A login as the group
+// role or another member of either reads what the login role reads, and one
+// holding ADMIN OPTION can make any role such a member. Neither role may own an
+// object in any database on the server: the login role holds the owner's
+// rights on what either owns, writing and dropping included. Anything else is
+// refused before the password is set. The call itself sets LOGIN, VALID UNTIL
+// 'infinity' and a membership that inherits, so a role made NOLOGIN, NOINHERIT
+// or with an expiry works afterwards.
 //
 // Every call sets the password, so the deployment's secret is what decides it,
 // and a password someone set by hand is overwritten by the next call. The
@@ -100,9 +124,9 @@ const (
 //
 // No error carries the password or the verifier: a *pgconn.PgError holds no
 // statement text, and this function adds none.
-func (s *Store) EnsureConsoleRole(ctx context.Context, password string) (created bool, err error) {
+func (s *Store) ensureLoginRole(ctx context.Context, login, group, password string) (created bool, err error) {
 	if password == "" {
-		return false, errors.New("the password of the role " + ConsoleRole + " is empty")
+		return false, fmt.Errorf("the password of the role %s is empty", login)
 	}
 
 	salt := make([]byte, scramSaltLen)
@@ -115,33 +139,33 @@ func (s *Store) EnsureConsoleRole(ctx context.Context, password string) (created
 	}
 
 	created = true
-	if _, err := s.pool.Exec(ctx, "CREATE ROLE "+ConsoleRole); err != nil {
+	if _, err := s.pool.Exec(ctx, "CREATE ROLE "+login); err != nil {
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || (pgErr.Code != duplicateObject && pgErr.Code != uniqueViolation) {
-			return false, fmt.Errorf("creating the role %s: %w", ConsoleRole, err)
+			return false, fmt.Errorf("creating the role %s: %w", login, err)
 		}
 		created = false
 	}
 	var foreign bool
-	if err := s.pool.QueryRow(ctx, foreignConsoleRoleQuery, ConsoleRole, ConsoleReaderRole).Scan(&foreign); err != nil {
-		return false, fmt.Errorf("checking the role %s: %w", ConsoleRole, err)
+	if err := s.pool.QueryRow(ctx, foreignRoleQuery, login, group).Scan(&foreign); err != nil {
+		return false, fmt.Errorf("checking the role %s: %w", login, err)
 	}
 	if foreign {
 		return false, fmt.Errorf("the role %s holds an attribute or a membership beyond %[2]s, "+
 			"%[2]s holds an attribute, a login or a membership, "+
 			"another role is a member of either, or either owns an object: "+
-			"revoke or reassign that and run again", ConsoleRole, ConsoleReaderRole)
+			"revoke or reassign that and run again", login, group)
 	}
 	// Role DDL takes no bind parameter, so the verifier is written in as a
 	// literal. Its alphabet is base64's, which holds no quote and no backslash.
-	if _, err := s.pool.Exec(ctx, "ALTER ROLE "+ConsoleRole+
+	if _, err := s.pool.Exec(ctx, "ALTER ROLE "+login+
 		" WITH LOGIN VALID UNTIL 'infinity' PASSWORD '"+verifier+"'"); err != nil {
-		return false, fmt.Errorf("setting the password of the role %s: %w", ConsoleRole, err)
+		return false, fmt.Errorf("setting the password of the role %s: %w", login, err)
 	}
 	// On PostgreSQL 16 a membership inherits by its own option, which an
 	// existing grant keeps, rather than by the member's INHERIT attribute.
-	if _, err := s.pool.Exec(ctx, "GRANT "+ConsoleReaderRole+" TO "+ConsoleRole+" WITH INHERIT TRUE"); err != nil {
-		return false, fmt.Errorf("granting %s to %s: %w", ConsoleReaderRole, ConsoleRole, err)
+	if _, err := s.pool.Exec(ctx, "GRANT "+group+" TO "+login+" WITH INHERIT TRUE"); err != nil {
+		return false, fmt.Errorf("granting %s to %s: %w", group, login, err)
 	}
 	return created, nil
 }

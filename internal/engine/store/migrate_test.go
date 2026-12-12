@@ -48,9 +48,6 @@ const belowConsoleReaderRole = 2
 // creates the Reporting API's reader role.
 const belowReportingReaderRole = 3
 
-// reportingReaderRole is the group role migration 0004 creates.
-const reportingReaderRole = "tally_reporting_reader"
-
 // reportingReaderTables is what migration 0004 grants the Reporting API's
 // reader role SELECT on, sorted: every table of the schema but pricing_models,
 // which no operation of the API serves.
@@ -155,13 +152,13 @@ func TestMigrate(t *testing.T) {
 		// pricing_models is not served, and the chain's bookkeeping is nobody's
 		// business but the migrator's, so neither is granted anything.
 		for _, table := range []string{"pricing_models", "goose_db_version_engine"} {
-			if roleMay(t, db.Store, reportingReaderRole, table,
+			if roleMay(t, db.Store, store.ReportingReaderRole, table,
 				"SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER") {
 				t.Errorf("tally_reporting_reader holds a privilege on %s, want none", table)
 			}
 		}
 		for _, table := range wantTables {
-			if roleMay(t, db.Store, reportingReaderRole, table, "INSERT, UPDATE, DELETE, TRUNCATE") {
+			if roleMay(t, db.Store, store.ReportingReaderRole, table, "INSERT, UPDATE, DELETE, TRUNCATE") {
 				t.Errorf("tally_reporting_reader may change %s, want SELECT and nothing else", table)
 			}
 		}
@@ -185,7 +182,7 @@ func TestMigrate(t *testing.T) {
 			t.Error("the rollback dropped tally_reporting_reader, want it revoked and kept")
 		}
 		for _, table := range wantTables {
-			if roleMay(t, db.Store, reportingReaderRole, table, "SELECT") {
+			if roleMay(t, db.Store, store.ReportingReaderRole, table, "SELECT") {
 				t.Errorf("tally_reporting_reader still reads %s after the rollback, want the grant revoked", table)
 			}
 		}
@@ -828,7 +825,7 @@ func assertReportingReaderGrants(t *testing.T, s *store.Store) {
 	t.Helper()
 
 	for _, table := range reportingReaderTables {
-		if !roleMay(t, s, reportingReaderRole, table, "SELECT") {
+		if !roleMay(t, s, store.ReportingReaderRole, table, "SELECT") {
 			t.Errorf("tally_reporting_reader holds no SELECT on %s, want it granted", table)
 		}
 	}
