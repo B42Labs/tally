@@ -29,6 +29,10 @@ const projectRoute = "/api/v1/projects/{id}"
 // the pattern the generated wiring registers, letter for letter.
 const projectSummaryRoute = projectRoute + "/summary"
 
+// projectImagesRoute is the chi pattern the per-project image report is
+// mounted under, built from projectRoute for the reason projectSummaryRoute is.
+const projectImagesRoute = projectRoute + "/images"
+
 // The chi patterns the relation operations of one project are mounted under.
 // They are built from projectRoute because they hang off it, and each of them
 // has to be the pattern the generated wiring registers, letter for letter.
@@ -91,9 +95,12 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		// reaches its own projects here, and the handler answers a foreign one the
 		// 404 an unknown id gets. Its answer names the project rather than
 		// carrying the registry row, which is what keeps the rule above intact.
+		// The image report is guarded the same way for the same reason, and its
+		// handler answers a meta-project that 404 under every filtered scope.
 		http.MethodGet + " /api/v1/stats/resources": auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodGet + " /api/v1/stats/events":    auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodGet + " " + projectSummaryRoute:  auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
+		http.MethodGet + " " + projectImagesRoute:   auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 
 		// The dead-letter list takes read_all, so a project token is refused: a
 		// refused item carries whatever a collector sent, which no project scope

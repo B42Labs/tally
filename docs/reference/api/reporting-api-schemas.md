@@ -105,6 +105,21 @@ The event counts of one window.
 | --- | --- | --- | --- |
 | `items` | array of [EventStatsItem](#eventstatsitem) | yes | The groups, ordered by bucket, cloud, event type, and source. It is the empty array when the window holds no event. |
 
+### `ImageUsage`
+
+What the instances of one image did inside one window.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the instances ran in. |
+| `core_hours` | number | yes | The vCPU-hours the instances ran the image while active, rendered with four decimal places. |
+| `image_id` | string or null | yes | The image the instances ran, as glance names it. It is null for the instances whose image was never recorded. |
+| `instances` | integer | yes | How many instances ran the image for any part of the window, in any state. |
+| `memory_hours` | number | yes | The gibibyte-hours of memory the instances ran the image while active, rendered with four decimal places. |
+| `name` | string or null | yes | The image's name as the projection holds it now, or null where it holds none. |
+| `os_distro` | string or null | yes | The image's `os_distro` property as the projection holds it now, or null where it holds none. |
+| `os_version` | string or null | yes | The image's `os_version` property as the projection holds it now, or null where it holds none. |
+
 ### `IngestResult`
 
 What one ingest call did with the batch it was given.
@@ -177,6 +192,16 @@ What one resource type of a project did inside the window of a summary.
 | `deleted` | integer | yes | How many resources of the type ended their life inside the window. |
 | `resource_type` | string | yes | The kind of resource this row is about. |
 | `total_minutes` | integer, `int64` | yes | How long the resources of the type ran inside the window, in whole minutes, truncated. An interval still open is counted up to the instant of the request, so a window reaching into the future carries no time that has not been served yet. |
+
+### `ProjectImageUsage`
+
+One project or meta-project and the usage per image of its instances inside one window.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `images` | array of [ImageUsage](#imageusage) | yes | One row per cloud and image the instances ran inside the window, ordered by cloud and then by image id, with the row of the instances without a recorded image last in its cloud. It is the empty array when no instance ran inside the window. |
+| `members` | array of [ProjectRef](#projectref) | yes | The projects a meta-project's report covers, ordered by cloud and then by external id: every project that was a `member_of` source of it at any instant of the window. It is the empty array for any other project, and for a meta-project with no membership in the window. |
+| `project` | [ProjectRef](#projectref) | yes | Which project an answer is about, as much of it as a project-scoped read carries. The registry row itself — the name, the operator-set metadata, the platform, and when it was registered — is what `getProject` serves, and reading that takes `read_all`. |
 
 ### `ProjectList`
 
