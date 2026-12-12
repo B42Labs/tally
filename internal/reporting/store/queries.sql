@@ -228,6 +228,16 @@ SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3;
 
+-- The descriptions of the images an image report names, out of the image rows
+-- the projection holds for one cloud as they stand now. A deleted image keeps
+-- its row and the size it last had, so an image an instance ran before it was
+-- deleted is still described.
+-- name: ListImageDescriptions :many
+SELECT resource_id, size
+FROM current_resources
+WHERE cloud = $1 AND resource_type = sqlc.arg('resource_type')
+  AND resource_id = ANY(sqlc.arg('image_ids')::text[]);
+
 -- name: InsertProject :one
 INSERT INTO projects (platform, cloud, external_id, name, metadata)
 VALUES ($1, $2, $3, $4, $5)
@@ -318,6 +328,21 @@ WHERE ((sqlc.arg('outgoing')::boolean AND source_id = sqlc.arg('project_id'))
   AND (sqlc.narg('relation_type')::text IS NULL
        OR relation_type = sqlc.narg('relation_type'))
 ORDER BY created_at, id;
+
+-- The projects that were the source of one relation type to a project at any
+-- instant of the half-open window [from_ts, to_ts): the members of a
+-- meta-project over a window. A membership that ended at from_ts or began at
+-- to_ts did not overlap it. A project that was a member twice inside the window
+-- is one member.
+-- name: ListMemberProjectsInWindow :many
+SELECT DISTINCT p.id, p.cloud, p.external_id
+FROM project_relations r
+JOIN projects p ON p.id = r.source_id
+WHERE r.target_id = sqlc.arg('target_id')
+  AND r.relation_type = sqlc.arg('relation_type')
+  AND r.valid_from < sqlc.arg('to_ts')
+  AND (r.valid_to IS NULL OR r.valid_to > sqlc.arg('from_ts'))
+ORDER BY p.cloud, p.external_id;
 
 -- name: UpdateProjectRelation :one
 UPDATE project_relations
@@ -562,6 +587,70 @@ JOIN (
 ) touched ON touched.resource_type = e.resource_type
          AND touched.resource_id = e.resource_id
 WHERE e.cloud = $1 AND e.timestamp < sqlc.arg('to_ts')::timestamptz
+ORDER BY e.timestamp, e.received_at, e.event_id
+LIMIT sqlc.arg('page_size');
+
+-- How many instance events one image report folds, counted no further than
+-- probe_limit. It is CountProjectFoldEvents over every owner of the report at
+-- once and narrowed to the instances, and it counts the read below for the
+-- reason that one counts its own. The owners are the (cloud, project_id) pairs
+-- the two arrays hold at one index each, and an instance that more than one of
+-- them holds events of, one moved between two members of a meta-project, is
+-- counted once.
+-- name: CountOwnersInstanceFoldEvents :one
+SELECT count(*)
+FROM (
+    SELECT 1
+    FROM events e
+    JOIN (
+        SELECT DISTINCT own.cloud, own.resource_id
+        FROM events own
+        WHERE (own.cloud, own.project_id) IN (SELECT unnest(sqlc.arg('clouds')::text[]),
+                                                     unnest(sqlc.arg('project_ids')::text[]))
+          AND own.resource_type = 'instance'
+          AND own.timestamp < sqlc.arg('to_ts')::timestamptz
+    ) touched ON touched.cloud = e.cloud
+             AND touched.resource_id = e.resource_id
+    WHERE e.resource_type = 'instance'
+      AND e.timestamp < sqlc.arg('to_ts')::timestamptz
+    LIMIT sqlc.arg('probe_limit')
+) probe;
+
+-- The instance events one image report folds: ListProjectFoldEvents over every
+-- owner of the report at once, the way the count above reads them, with the
+-- state and three members of the size of each payload. The report reads the
+-- image and the dimensions off the size, and whether a run accrued hours off
+-- the state, so it cannot do without them the way the summary does. The rest of
+-- the size is left in the database: the fold splits an interval on any member
+-- that changes, and an interval split on a member the report does not read adds
+-- up to the same hours. A size that is not an object is passed on whole, so
+-- decoding it fails as it would have, and an absent one stays absent:
+-- jsonb_build_object carries a null for a member the event lacks and is never
+-- SQL NULL itself.
+-- name: ListOwnersInstanceFoldEvents :many
+SELECT e.event_id, e.timestamp, e.received_at, e.event_type, e.platform, e.cloud,
+       e.resource_type, e.resource_id, e.project_id, e.source,
+       jsonb_build_object(
+           'state', e.payload->'state',
+           'size', CASE WHEN jsonb_typeof(e.payload->'size') = 'object'
+                        THEN jsonb_strip_nulls(jsonb_build_object(
+                                 'image_id', e.payload->'size'->'image_id',
+                                 'vcpus', e.payload->'size'->'vcpus',
+                                 'ram_gb', e.payload->'size'->'ram_gb'))
+                        ELSE e.payload->'size' END
+       ) AS fold_payload
+FROM events e
+JOIN (
+    SELECT DISTINCT own.cloud, own.resource_id
+    FROM events own
+    WHERE (own.cloud, own.project_id) IN (SELECT unnest(sqlc.arg('clouds')::text[]),
+                                                 unnest(sqlc.arg('project_ids')::text[]))
+      AND own.resource_type = 'instance'
+      AND own.timestamp < sqlc.arg('to_ts')::timestamptz
+) touched ON touched.cloud = e.cloud
+         AND touched.resource_id = e.resource_id
+WHERE e.resource_type = 'instance'
+  AND e.timestamp < sqlc.arg('to_ts')::timestamptz
 ORDER BY e.timestamp, e.received_at, e.event_id
 LIMIT sqlc.arg('page_size');
 
