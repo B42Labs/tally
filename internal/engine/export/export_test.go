@@ -1657,6 +1657,50 @@ func reordered(t *testing.T, document []byte) []byte {
 	return body
 }
 
+// TestQuantity pins the number a rated record is shown at, which rated.csv and
+// the Reporting API both read through this function: the dimension read out of
+// the stored usage object and rounded to four places, zero for a dimension the
+// object does not hold, and an error for a usage that is not a JSON object.
+func TestQuantity(t *testing.T) {
+	cases := []struct {
+		name      string
+		usage     string
+		dimension string
+		want      string
+		wantErr   bool
+	}{
+		{name: "a number the object holds", usage: `{"vcpus": 4}`, dimension: "vcpus", want: "4.0000"},
+		{name: "a number past four places", usage: `{"egress_gb": 1.23456}`, dimension: "egress_gb", want: "1.2346"},
+		{name: "a dimension the object does not hold", usage: `{"vcpus": 4}`, dimension: "ram_gb", want: "0.0000"},
+		{
+			name:  "an integer past what a float64 holds exactly",
+			usage: `{"bytes": 9007199254740993}`, dimension: "bytes", want: "9007199254740993.0000",
+		},
+		{name: "the empty object", usage: `{}`, dimension: "vcpus", want: "0.0000"},
+		{name: "a usage that is not JSON", usage: `vcpus=4`, dimension: "vcpus", wantErr: true},
+		{name: "a usage that is not an object", usage: `[1,2]`, dimension: "vcpus", wantErr: true},
+		{name: "no usage at all", usage: ``, dimension: "vcpus", wantErr: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := export.Quantity([]byte(c.usage), c.dimension)
+			if c.wantErr {
+				if err == nil {
+					t.Fatalf("Quantity(%q) = %s, want an error", c.usage, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Quantity(%q) error = %v, want nil", c.usage, err)
+			}
+			if rendered := got.StringFixed(4); rendered != c.want {
+				t.Errorf("Quantity(%q, %q) = %s, want %s", c.usage, c.dimension, rendered, c.want)
+			}
+		})
+	}
+}
+
 // TestExportable pins which run statuses an export is produced from: the two
 // that bill, and none of the three a period keeps for audit.
 func TestExportable(t *testing.T) {
