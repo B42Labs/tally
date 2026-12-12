@@ -44,6 +44,26 @@ var wantTables = []string{
 // it runs that migration's Down and a run up from it creates the role.
 const belowConsoleReaderRole = 2
 
+// belowReportingReaderRole is the version below migration 0004, the one that
+// creates the Reporting API's reader role.
+const belowReportingReaderRole = 3
+
+// reportingReaderRole is the group role migration 0004 creates.
+const reportingReaderRole = "tally_reporting_reader"
+
+// reportingReaderTables is what migration 0004 grants the Reporting API's
+// reader role SELECT on, sorted: every table of the schema but pricing_models,
+// which no operation of the API serves.
+var reportingReaderTables = []string{
+	"adjustment_records",
+	"billing_periods",
+	"correction_deltas",
+	"project_statements",
+	"rated_records",
+	"runs",
+	"usage_records",
+}
+
 // The period every seeded run meters. The month is the concept's worked
 // example, which nothing here depends on beyond being a valid half-open month.
 var (
@@ -77,6 +97,7 @@ func TestMigrate(t *testing.T) {
 		// The role is there from the database the container was migrated with,
 		// so this chain met it already created and has to grant all the same.
 		assertConsoleReaderGrants(t, s)
+		assertReportingReaderGrants(t, s)
 	})
 
 	t.Run("a second run applies nothing", func(t *testing.T) {
@@ -113,6 +134,72 @@ func TestMigrate(t *testing.T) {
 				t.Errorf("tally_console_reader may change %s, want SELECT and nothing else", table)
 			}
 		}
+	})
+
+	t.Run("the chain gives the Reporting API's reader role SELECT on seven tables and nothing else", func(t *testing.T) {
+		// The role the Reporting API reads through, without a login of its own:
+		// tally-engine ensure-reporting-role makes tally_reporting a member of it.
+		var canLogin bool
+		err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT rolcanlogin FROM pg_roles WHERE rolname = 'tally_reporting_reader'`).Scan(&canLogin)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			t.Fatal("the chain left no role tally_reporting_reader, so the Reporting API has nothing to read the engine database through")
+		case err != nil:
+			t.Fatalf("querying pg_roles: %v", err)
+		case canLogin:
+			t.Error("tally_reporting_reader may log in, want a group role whose password nobody has to keep")
+		}
+
+		assertReportingReaderGrants(t, db.Store)
+		// pricing_models is not served, and the chain's bookkeeping is nobody's
+		// business but the migrator's, so neither is granted anything.
+		for _, table := range []string{"pricing_models", "goose_db_version_engine"} {
+			if roleMay(t, db.Store, reportingReaderRole, table,
+				"SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER") {
+				t.Errorf("tally_reporting_reader holds a privilege on %s, want none", table)
+			}
+		}
+		for _, table := range wantTables {
+			if roleMay(t, db.Store, reportingReaderRole, table, "INSERT, UPDATE, DELETE, TRUNCATE") {
+				t.Errorf("tally_reporting_reader may change %s, want SELECT and nothing else", table)
+			}
+		}
+	})
+
+	t.Run("a rollback below the Reporting API's reader role revokes its grants and keeps the role", func(t *testing.T) {
+		rolledBack, err := store.MigrateDownTo(t.Context(), db.URL, belowReportingReaderRole)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowReportingReaderRole, err)
+		}
+		if want := []int64{4}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowReportingReaderRole, rolledBack, want)
+		}
+
+		var kept bool
+		if err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tally_reporting_reader')`).Scan(&kept); err != nil {
+			t.Fatalf("querying pg_roles: %v", err)
+		}
+		if !kept {
+			t.Error("the rollback dropped tally_reporting_reader, want it revoked and kept")
+		}
+		for _, table := range wantTables {
+			if roleMay(t, db.Store, reportingReaderRole, table, "SELECT") {
+				t.Errorf("tally_reporting_reader still reads %s after the rollback, want the grant revoked", table)
+			}
+		}
+		// The console's reader belongs to migration 3, which stays applied.
+		assertConsoleReaderGrants(t, db.Store)
+
+		applied, err := store.Migrate(t.Context(), db.URL)
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		if want := []int64{4}; !slices.Equal(applied, want) {
+			t.Errorf("Migrate() = %v, want %v", applied, want)
+		}
+		assertReportingReaderGrants(t, db.Store)
 	})
 
 	t.Run("a rollback below the console's reader role revokes its grants and keeps the role", func(t *testing.T) {
@@ -325,6 +412,123 @@ func TestMigrateUpWithoutCreateRole(t *testing.T) {
 	}
 	defer s.Close()
 	assertConsoleReaderGrants(t, s)
+}
+
+// TestMigrateDownWithoutTheReportingReaderRole is
+// TestMigrateDownWithoutTheConsoleReaderRole for the role migration 0004
+// creates: a rollback on a server where someone dropped it by hand succeeds.
+func TestMigrateDownWithoutTheReportingReaderRole(t *testing.T) {
+	db := storetest.NewDB(t)
+
+	for _, stmt := range []string{
+		"DROP OWNED BY tally_reporting_reader",
+		"DROP ROLE tally_reporting_reader",
+	} {
+		if _, err := db.Store.Pool().Exec(t.Context(), stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	if _, err := store.MigrateDownTo(t.Context(), db.URL, belowReportingReaderRole); err != nil {
+		t.Fatalf("MigrateDownTo(%d) error = %v, want the rollback to tolerate the role that is gone",
+			belowReportingReaderRole, err)
+	}
+}
+
+// TestMigrateUpAgainstAConcurrentReportingRoleCreation is
+// TestMigrateUpAgainstAConcurrentConsoleRoleCreation for the role migration
+// 0004 creates: the chain that loses the race reads the role the other one
+// created as its own.
+func TestMigrateUpAgainstAConcurrentReportingRoleCreation(t *testing.T) {
+	db := storetest.NewDB(t)
+
+	if _, err := store.MigrateDownTo(t.Context(), db.URL, belowReportingReaderRole); err != nil {
+		t.Fatalf("MigrateDownTo(%d): %v", belowReportingReaderRole, err)
+	}
+	if _, err := db.Store.Pool().Exec(t.Context(), "DROP ROLE tally_reporting_reader"); err != nil {
+		t.Fatalf("dropping the role the run below creates: %v", err)
+	}
+
+	other, err := pgx.Connect(t.Context(), db.NewSiblingDB(t, "concurrent_reporting_role"))
+	if err != nil {
+		t.Fatalf("connecting to the sibling database: %v", err)
+	}
+	defer func() { _ = other.Close(t.Context()) }()
+
+	tx, err := other.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("opening the other session's transaction: %v", err)
+	}
+	if _, err := tx.Exec(t.Context(), "CREATE ROLE tally_reporting_reader NOLOGIN"); err != nil {
+		t.Fatalf("creating the role in the other session: %v", err)
+	}
+
+	migrated := make(chan error, 1)
+	go func() {
+		_, err := store.Migrate(t.Context(), db.URL)
+		migrated <- err
+	}()
+
+	waitForTheBlockedRoleCreation(t, db.Store.Pool(), migrated)
+
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("committing the other session: %v", err)
+	}
+	if err := <-migrated; err != nil {
+		t.Fatalf("Migrate() error = %v, want the chain to read the role the other session created as its own", err)
+	}
+	assertReportingReaderGrants(t, db.Store)
+}
+
+// TestMigrateUpWithoutCreateRoleForTheReportingReader is
+// TestMigrateUpWithoutCreateRole for the role migration 0004 creates: a
+// migrating role without CREATEROLE stops there, naming the statement to run
+// beforehand, and applies migration 0004 over the role once it is there.
+func TestMigrateUpWithoutCreateRoleForTheReportingReader(t *testing.T) {
+	const (
+		owner         = "engine_owner"
+		ownerPassword = "engine-owner-password"
+	)
+
+	db := storetest.NewDB(t)
+	for _, stmt := range []string{
+		"DROP OWNED BY tally_reporting_reader",
+		"DROP ROLE tally_reporting_reader",
+		"CREATE ROLE " + owner + " LOGIN NOCREATEROLE PASSWORD '" + ownerPassword + "'",
+	} {
+		if _, err := db.Store.Pool().Exec(t.Context(), stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	hardened := db.NewSiblingDB(t, "hardened_reporting_reader")
+	if _, err := db.Store.Pool().Exec(t.Context(), "ALTER DATABASE hardened_reporting_reader OWNER TO "+owner); err != nil {
+		t.Fatalf("handing the database to %s: %v", owner, err)
+	}
+	ownerURL := storetest.URLAs(t, hardened, owner, ownerPassword)
+
+	_, err := store.Migrate(t.Context(), ownerURL)
+	if want := "creating the role tally_reporting_reader: permission denied to create role"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Migrate() error = %v, want it to name %q", err, want)
+	}
+
+	if _, err := db.Store.Pool().Exec(t.Context(), "CREATE ROLE tally_reporting_reader NOLOGIN"); err != nil {
+		t.Fatalf("creating the role beforehand: %v", err)
+	}
+
+	applied, err := store.Migrate(t.Context(), ownerURL)
+	if err != nil {
+		t.Fatalf("Migrate() error = %v, want the chain to apply over the role made beforehand", err)
+	}
+	if want := chainVersions[belowReportingReaderRole:]; !slices.Equal(applied, want) {
+		t.Errorf("Migrate() = %v, want %v", applied, want)
+	}
+
+	s, err := store.New(t.Context(), ownerURL)
+	if err != nil {
+		t.Fatalf("New() error = %v, want nil", err)
+	}
+	defer s.Close()
+	assertReportingReaderGrants(t, s)
 }
 
 // waitForTheBlockedRoleCreation blocks until a backend is waiting for another
@@ -615,11 +819,31 @@ func assertConsoleReaderGrants(t *testing.T, s *store.Store) {
 func consoleReaderMay(t *testing.T, s *store.Store, table, privileges string) bool {
 	t.Helper()
 
+	return roleMay(t, s, store.ConsoleReaderRole, table, privileges)
+}
+
+// assertReportingReaderGrants checks that tally_reporting_reader may read every
+// table migration 0004 grants it.
+func assertReportingReaderGrants(t *testing.T, s *store.Store) {
+	t.Helper()
+
+	for _, table := range reportingReaderTables {
+		if !roleMay(t, s, reportingReaderRole, table, "SELECT") {
+			t.Errorf("tally_reporting_reader holds no SELECT on %s, want it granted", table)
+		}
+	}
+}
+
+// roleMay reports whether role holds any of the comma-separated privileges on
+// table.
+func roleMay(t *testing.T, s *store.Store, role, table, privileges string) bool {
+	t.Helper()
+
 	var held bool
 	if err := s.Pool().QueryRow(t.Context(),
-		`SELECT has_table_privilege('tally_console_reader', $1::text, $2::text)`,
-		table, privileges).Scan(&held); err != nil {
-		t.Fatalf("reading the privileges of tally_console_reader on %s: %v", table, err)
+		`SELECT has_table_privilege($1::text, $2::text, $3::text)`,
+		role, table, privileges).Scan(&held); err != nil {
+		t.Fatalf("reading the privileges of %s on %s: %v", role, table, err)
 	}
 	return held
 }
