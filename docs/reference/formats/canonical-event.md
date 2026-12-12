@@ -143,16 +143,25 @@ knows them without an operator registering anything: four in
 and the load balancer in
 [`migrations/reporting/0006_seed_loadbalancer_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0006_seed_loadbalancer_type.sql).
 
-| Resource type | Required members |
-| --- | --- |
-| `instance` | `vcpus`, `ram_gb`, `disk_gb`, `flavor` |
-| `volume` | `size_gb`, `type` |
-| `floating_ip` | `ip_version` |
-| `image` | `size_gb` |
-| `loadbalancer` | `listeners`, `pools` |
+| Resource type | Required members | Optional members |
+| --- | --- | --- |
+| `instance` | `vcpus`, `ram_gb`, `disk_gb`, `flavor` | `image_id` |
+| `volume` | `size_gb`, `type` | none |
+| `floating_ip` | `ip_version` | none |
+| `image` | `size_gb` | `name`, `os_distro`, `os_version` |
+| `loadbalancer` | `listeners`, `pools` | none |
 
 All five are registered under the platform `openstack`, and all five admit
 further members, so a size that carries more than the schema names is accepted.
+The optional members are the ones the schemas do not name and the OpenStack
+side books when it can read them, each a non-empty string. `image_id` is the
+image an instance runs, which the collector reads out of `image_ref_url` and a
+sync reads off the server or off its root volume. `name` is the name of an
+image, and `os_distro` and `os_version` are the glance properties that name its
+release. The [notification mapping](/reference/formats/notification-mapping#size-builders)
+states where the collector reads each of them, and
+[how reconciliation observes a cloud](/explanation/how-reconciliation-observes-a-cloud)
+where a sync does.
 
 The registry is listed, read and written through the resource type operations of
 the [Reporting API](/reference/api/reporting-api). A size for a pair no row

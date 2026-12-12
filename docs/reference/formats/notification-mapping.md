@@ -128,10 +128,26 @@ than defaulted, and the Reporting API then refuses the event against the
 registered size schema rather than booking a value nobody reported.
 
 `instanceSize` reads `vcpus` into `vcpus`, `memory_mb` divided by 1024 into
-`ram_gb`, `root_gb` plus `ephemeral_gb` into `disk_gb`, and `instance_type` into
-`flavor`. Either disk member may be absent and counts as zero then, an instance
-without ephemeral storage reports no `ephemeral_gb`, and a payload naming
-neither leaves `disk_gb` out altogether.
+`ram_gb`, `root_gb` plus `ephemeral_gb` into `disk_gb`, `instance_type` into
+`flavor`, and the image the instance runs into `image_id`. Either disk member
+may be absent and counts as zero then, an instance without ephemeral storage
+reports no `ephemeral_gb`, and a payload naming neither leaves `disk_gb` out
+altogether.
+
+Nova's payload carries no bare image id. It renders the image reference of the
+instance into `image_ref_url` as a glance URL ending in `/images/<id>`, or as
+the bare id when it finds no glance endpoint, and `instanceSize` books the text
+after the last `/`. A server booted from a volume has an empty image reference,
+so its URL ends in `/`. That value, an empty one, an absent one, and one that is
+not a string all leave `image_id` out. The image of a server booted from a
+volume reaches Tally through reconciliation alone, which reads it off the root
+volume, as
+[how reconciliation observes a cloud](/explanation/how-reconciliation-observes-a-cloud)
+explains. Until the first sync after its creation such an instance is reported
+under no image. Every later event that books its size, a resize for example,
+books it without `image_id` again, so the image the sync booked is dropped until
+the next sync books it again. `GET /api/v1/projects/{id}/images` credits that
+time to the image the instance ran before.
 
 `volumeSize` reads `size` into `size_gb` and `volume_type` into `type`. Cinder
 reports the volume type's id in `volume_type`, on a retype the id of the type
@@ -141,7 +157,53 @@ ingest once a reconciliation run stored the cloud's types, as
 [Size names](/reference/formats/canonical-event#size-names) states.
 
 `imageSize` reads `size`, which glance reports in bytes, divided by 1073741824
-into `size_gb`.
+into `size_gb`. It copies `name` into `name`, and `os_distro` and `os_version`
+out of the `properties` object into members of the same name. Glance names the
+image at the top level of its payload and lists the extra properties of the
+image under `properties`. Each of the three is copied only when it is a
+non-empty string, which is the rule the reconciliation adapter follows too: a
+member only one side books would be drift on every sync. A `properties` that is
+absent or not an object leaves both OS members out.
+
+Glance's `image.update` has no entry. A rename reaches Tally through the next
+sync, which counts it under `action="refreshed"`. Mapping the update would book
+a rename sooner, but glance sends it on every save of an image, the saves around
+an upload included, and an update ordered before the `image.upload` that books
+the image would start its history without a create.
+
+A collector up to v0.9.0 books neither `image_id` on an instance nor `name`,
+`os_distro` and `os_version` on an image. No stored event is rewritten, so the
+events it booked keep the sizes they have. The first sync after the upgrade
+books the members on every resource that has them, as a `sync.update` dated at
+the sync's own instant, and counts each such correction under
+`action="refreshed"`: no notification carries the image members, and the
+adapter reports `image_id` as a member an older collector did not book, which
+the stored size of an instance does not hold. The time before that sync is
+reported under no image. The correction changes the size of every instance and
+every image, so the fold opens an interval at its instant, and the billing
+period that holds it rates each of these resources as two records, each rounded
+on its own. A later rename of an image splits its record the same way, and so
+does the sync that books the image of an instance booted from a volume again
+after a resize.
+
+Before the upgrade, read `GET /api/v1/resource-types/openstack/instance` and
+`GET /api/v1/resource-types/openstack/image`. The shipped schemas admit members
+they do not list, but the seed keeps a schema an operator registered before it.
+A registered schema with `additionalProperties: false` has to list `image_id`,
+or `name`, `os_distro` and `os_version`, first. Otherwise the Reporting API
+refuses every event and every sync correction of that type against it.
+
+Upgrade the Reporting API, whose reconciliation adapter reads the members,
+before the collectors: a newer collector beside an older adapter books the image
+on every event, and every sync drops it again and counts that under
+`action="updated"`. To go back, roll the collectors back first and then the
+Reporting API. The older adapter observes no image and no image name, so its
+first sync writes a `sync.update` that drops them from every instance and every
+image, and counts each under `action="updated"`. That fires
+`TallyReconciliationDriftHigh` on a cloud with more than 50 of them, so silence
+the alert for that run. The corrections stay in the event log: after a later
+upgrade, the time from that sync to the first sync after the upgrade is reported
+under no image.
 
 `floatingIPSize` reads `floatingip.floating_ip_address` and records which
 protocol it is an address of under `ip_version`. An address that is absent or
@@ -243,6 +305,23 @@ to. Each is booked under its own name with the state nova set, `active` or
 `stopped`, which `vmState` records as `active` or `shutoff`. Nova confirms a
 resize on its own only when `resize_confirm_window` is set; its default of 0
 leaves the instance in `resized` until the user confirms or reverts.
+
+## The rebuild of an instance
+
+The table books `compute.instance.rebuild.end` under its own name, with the
+state `vmState` reads and the size `instanceSize` reads. Nova sends
+`compute.instance.exists` and then `compute.instance.rebuild.start` while the
+instance still names the image it is leaving, and sends the `.end` once the
+instance names the image it now runs, so the `.end` is the notification whose
+`image_ref_url` names the new image. The table has no entry for the other two,
+and the collector counts them under `tally_collector_skipped_total`.
+
+The type names no `create` or `delete` segment, so the projection folds it as an
+update. A rebuild onto another image changes the size and opens an interval of
+its own. An evacuation sends the same pair of notifications with the image
+unchanged. For a server booted from an image its `.end` opens no interval. For a
+server booted from a volume it books a size without the `image_id` a sync
+booked, as a resize does.
 
 ## The attach and the detach of a volume
 
