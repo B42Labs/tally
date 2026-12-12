@@ -46,6 +46,9 @@ const (
 	// TypeRelationCycle marks a relation creation that would close a cycle over
 	// the relation types that attribute cost.
 	TypeRelationCycle = "urn:tally:error:relation_cycle"
+	// TypeRollupRefused marks a rollup the registry relates the projects of a
+	// run for in a way no sum covers, such as one group over two currencies.
+	TypeRollupRefused = "urn:tally:error:rollup_refused"
 	// TypeInternal marks a failure the caller cannot do anything about.
 	TypeInternal = "urn:tally:error:internal"
 	// TypeUnavailable marks a dependency the service needs and cannot reach.

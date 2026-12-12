@@ -31,6 +31,7 @@ import (
 
 	"github.com/b42labs/tally/internal/core/health"
 	"github.com/b42labs/tally/internal/reporting/auth"
+	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi/problem"
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
@@ -95,6 +96,10 @@ type Options struct {
 	// from the deployment's configuration, so an operator can take the scrape
 	// route offline without rebuilding.
 	MetricsEnabled bool
+	// Costs reads rated cost out of the engine database for the run and
+	// billing-period operations. A nil value is a deployment that sets no
+	// TALLY_REPORTING_ENGINE_DB_URL, and those operations answer 404.
+	Costs *costs.Store
 }
 
 // NewRouter assembles the API: the middleware stack, the request validator, and
@@ -160,6 +165,7 @@ func NewRouter(opts Options) (http.Handler, error) {
 		syncBudget:       syncBudget,
 		metrics:          opts.Metrics,
 		metricsEnabled:   opts.MetricsEnabled,
+		costs:            opts.Costs,
 		now:              now,
 	}
 	// The dispatch middleware is handed to the generated wrapper rather than to

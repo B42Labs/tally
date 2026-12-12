@@ -42,6 +42,19 @@ const (
 	projectRelatedRoute   = projectRoute + "/related"
 )
 
+// The chi patterns the rated cost operations of one run are mounted under. Each
+// is built from runRoute because it hangs off it, and each has to be the pattern
+// the generated wiring registers, letter for letter.
+const (
+	runRoute             = "/api/v1/runs/{run_id}"
+	runCostsRoute        = runRoute + "/costs"
+	runDocumentRoute     = runRoute + "/documents/{cloud}/{project_id}"
+	runRollupRoute       = runRoute + "/rollup"
+	runKickbacksRoute    = runRoute + "/kickbacks"
+	runRatedRecordsRoute = runRoute + "/rated-records"
+	runDeltasRoute       = runRoute + "/deltas"
+)
+
 // newAuthDispatch builds the middleware that puts each route behind the guard
 // its class needs.
 //
@@ -106,6 +119,19 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		// refused item carries whatever a collector sent, which no project scope
 		// narrows, so a token that reads the list reads all of it.
 		http.MethodGet + " /api/v1/rejected-events": auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+
+		// Rated cost takes read_all, and no project-scoped view of it exists: a
+		// statement shows adjustment rates, the kickback total and the line items
+		// of the projects attributed to it, which a project token does not reach.
+		http.MethodGet + " /api/v1/billing-periods": auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " /api/v1/runs":            auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + runRoute:             auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + runCostsRoute:        auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + runDocumentRoute:     auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + runRollupRoute:       auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + runKickbacksRoute:    auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + runRatedRecordsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + runDeltasRoute:       auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 
 		http.MethodGet + " /api/v1/resource-types": auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodGet + " " + resourceTypeRoute:   auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),

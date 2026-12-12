@@ -2420,6 +2420,9 @@ func TestBuildRollupRefusals(t *testing.T) {
 		relations    []source.Relation
 		wantErr      string
 		exact        bool
+		// refused is whether the error is ErrRollupRefused: the registry's
+		// doing rather than the caller's.
+		refused bool
 	}{
 		{
 			name:         "a relation type that reaches no virtual project",
@@ -2483,6 +2486,7 @@ func TestBuildRollupRefusals(t *testing.T) {
 				relationOf(alphaMemberID, teamAlphaID, realTargetID, "member_of"),
 			},
 			wantErr: `reaches os-prod/proj-real, whose platform "openstack" is not meta or partner`,
+			refused: true,
 		},
 		{
 			name: "two members of one meta-project billed in two currencies",
@@ -2508,6 +2512,7 @@ func TestBuildRollupRefusals(t *testing.T) {
 			},
 			wantErr: "the rollup of meta/customer-alpha holds statements in EUR and in USD",
 			exact:   true,
+			refused: true,
 		},
 	}
 
@@ -2519,6 +2524,9 @@ func TestBuildRollupRefusals(t *testing.T) {
 			_, err := export.BuildRollup(run, c.relationType, c.projects, c.relations)
 			if err == nil {
 				t.Fatalf("BuildRollup() error = nil, want %q", c.wantErr)
+			}
+			if got := errors.Is(err, export.ErrRollupRefused); got != c.refused {
+				t.Errorf("errors.Is(%v, ErrRollupRefused) = %t, want %t", err, got, c.refused)
 			}
 			if c.exact {
 				if got := err.Error(); got != c.wantErr {

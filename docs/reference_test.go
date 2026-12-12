@@ -124,6 +124,7 @@ var problemTypes = []string{
 	"TypeResultTooLarge",
 	"TypeNotImplemented",
 	"TypeRelationCycle",
+	"TypeRollupRefused",
 	"TypeInternal",
 	"TypeUnavailable",
 }

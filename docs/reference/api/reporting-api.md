@@ -26,13 +26,17 @@ Every timestamp the document declares is a `string` with `format: date-time`,
 in a query parameter as in a body. Section 7 asks for ISO 8601 in UTC, in and
 out.
 
-Four lists page: `GET /api/v1/events`, `GET /api/v1/resources`,
-`GET /api/v1/projects` and `GET /api/v1/rejected-events`. Each takes `limit`,
-whose bounds and default stand on the row of the operation below, and `cursor`,
-an opaque string a caller passes back as it received it. A page is answered as
+Seven lists page: `GET /api/v1/events`, `GET /api/v1/resources`,
+`GET /api/v1/projects`, `GET /api/v1/rejected-events`,
+`GET /api/v1/runs/{run_id}/costs`, `GET /api/v1/runs/{run_id}/rated-records`
+and `GET /api/v1/runs/{run_id}/deltas`. Each takes `limit`, whose bounds and
+default stand on the row of the operation below, and `cursor`, an opaque
+string a caller passes back as it received it. A page is answered as
 `{"items": [...], "next_cursor": ...}`, where `next_cursor` is a string or
-null and null is the last page. `GET /api/v1/resource-types` answers those two
-members and takes neither parameter: its `next_cursor` is always null.
+null and null is the last page. Three lists answer those two members and take
+neither parameter, and their `next_cursor` is always null:
+`GET /api/v1/resource-types`, `GET /api/v1/billing-periods` and
+`GET /api/v1/runs`.
 
 Every response of every operation declares the header `X-Request-ID`. The
 server adopts the id a caller sends and generates one otherwise. The Headers
@@ -84,6 +88,7 @@ A client branches on `type`. The values are the constants of
 | `TypeResultTooLarge` | `urn:tally:error:result_too_large` | TypeResultTooLarge marks a query whose answer would be larger than this API serves unpaginated, such as an event grouping over too wide a window. |
 | `TypeNotImplemented` | `urn:tally:error:not_implemented` | TypeNotImplemented marks a parameter or a capability a later phase delivers, such as counting resources at a historic instant. |
 | `TypeRelationCycle` | `urn:tally:error:relation_cycle` | TypeRelationCycle marks a relation creation that would close a cycle over the relation types that attribute cost. |
+| `TypeRollupRefused` | `urn:tally:error:rollup_refused` | TypeRollupRefused marks a rollup the registry relates the projects of a run for in a way no sum covers, such as one group over two currencies. |
 | `TypeInternal` | `urn:tally:error:internal` | TypeInternal marks a failure the caller cannot do anything about. |
 | `TypeUnavailable` | `urn:tally:error:unavailable` | TypeUnavailable marks a dependency the service needs and cannot reach. |
 <!-- refdoc:end problem-types -->
@@ -213,6 +218,29 @@ Security: `apiToken`
 | `401` | The request failed. The body says how. | `application/problem+json` | none |
 | `403` | The request failed. The body says how. | `application/problem+json` | none |
 | `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs`
+
+List the completed and finalized runs
+
+Serves the billing runs whose status is `completed` or `finalized`, ordered by period, newest first, and inside a period by start, newest first. A superseded, a failed and a running run are not listed: they hold nothing a caller can bill from. `status` is what tells a finalized run from one a later run may still supersede.
+
+A period holds one regular run and its corrections, so the list is not paged: it answers `items` and a `next_cursor` that is always null.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `period_from` | `query` | no | string, `date-time` | Serve only the runs of the billing period that starts at this instant. A period without runs is answered the empty list. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The runs. | [RunList](/reference/api/reporting-api-schemas#runlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
 ### `GET /api/v1/resources`
@@ -413,6 +441,24 @@ The request body is `application/json`, an [EventInput](/reference/api/reporting
 | `413` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
+### `GET /api/v1/billing-periods`
+
+List the billing periods
+
+Serves every billing period the engine database holds, newest first. A deployment holds twelve periods a year, so the list is not paged: it answers `items` and a `next_cursor` that is always null.
+
+This operation and the eight under `/api/v1/runs` read the engine database, through a role that may only select. A deployment that does not set `TALLY_REPORTING_ENGINE_DB_URL` serves no rated cost and answers each of them 404. Each takes `read_all`: a `project` token is answered 403, because a statement shows adjustment rates, kickbacks and the line items of attributed projects.
+
+Security: `apiToken`
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | Every billing period. | [BillingPeriodList](/reference/api/reporting-api-schemas#billingperiodlist) | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
 ### `POST /internal/sync/{cloud}`
 
 Reconcile one cloud
@@ -438,6 +484,151 @@ The request body is `application/json`, a [SyncRequest](/reference/api/reporting
 | `401` | The request failed. The body says how. | `application/problem+json` | none |
 | `404` | The request failed. The body says how. | `application/problem+json` | none |
 | `409` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs/{run_id}/rollup`
+
+Sum a run under its meta-projects or partners
+
+Groups the projects the run billed under the virtual projects they point at through one relation type, and sums each group: the meta-projects they are members of, or the partners that manage them. A project counts towards a group when a relation of that type between the two was valid at any instant of the run's period. A virtual project none of whose members the run billed is no group.
+
+The relations are read from the registry when the request runs, the rule `tally-engine export` follows. This is the one answer of a finalized run that can change between two requests: a relation created or closed retroactively changes it.
+
+A registry that relates the projects of a group in a way no sum covers, members billed in two currencies for example, is answered 422.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `run_id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The run, a completed or a finalized one. Any other id is answered 404. |
+| `relation_type` | `query` | yes | `member_of`, `managed_by` | The relation the groups follow: `member_of` for meta-projects, `managed_by` for partners. |
+| `target_id` | `query` | no | [Uuid](/reference/api/reporting-api-schemas#uuid) | Serve only the group of this virtual project, as this API names it. An id the registry does not hold is answered 404, and one none of whose members the run billed is answered an empty `groups`. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The groups of the run. | [Rollup](/reference/api/reporting-api-schemas#rollup) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs/{run_id}/rated-records`
+
+List the rated records of a run
+
+Serves one item per dimension of every rated usage period of the run, in the order and with the values of the rows of the `rated.csv` that `tally-engine export --format csv` writes: by cloud, platform, resource type, resource id, start and dimension. It is the owner view of the run's cost, before any project is billed for what another one owns.
+
+Each page sorts the rows of the run again, so a walk of a large run costs the engine database one sort per page.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `run_id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The run, a completed or a finalized one. Any other id is answered 404. |
+| `limit` | `query` | no | integer, 1 to 1000, default `100` | How many items one page carries at most. |
+| `cursor` | `query` | no | string | The `next_cursor` of the page before this one. It is opaque: a client passes it back as it received it and reads nothing out of it. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | One page of rated records. | [RatedRecordList](/reference/api/reporting-api-schemas#ratedrecordlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs/{run_id}/kickbacks`
+
+Read the partner settlement of a run
+
+Serves what the run owes each partner in kickbacks, per partner and currency, with the rows each total was summed from. The body holds the bytes of the `kickbacks.json` that `tally-engine export` writes for the same run. A run that owes nobody answers an empty `beneficiaries`.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `run_id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The run, a completed or a finalized one. Any other id is answered 404. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The settlement. | [Settlement](/reference/api/reporting-api-schemas#settlement) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs/{run_id}/deltas`
+
+List the deltas of a correction run
+
+Serves one item per key on which a correction run disagrees with the run it corrects, in the order and with the values of the rows of the `deltas.csv` that `tally-engine export --format csv` writes. A regular run holds no deltas and answers an empty `items`.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `run_id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The run, a completed or a finalized one. Any other id is answered 404. |
+| `limit` | `query` | no | integer, 1 to 1000, default `100` | How many items one page carries at most. |
+| `cursor` | `query` | no | string | The `next_cursor` of the page before this one. It is opaque: a client passes it back as it received it and reads nothing out of it. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | One page of deltas. | [CostDeltaList](/reference/api/reporting-api-schemas#costdeltalist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs/{run_id}/costs`
+
+List the cost of every project a run billed
+
+Serves one item per statement or credit note the run stored, ordered by the statement key, which is the cloud and the project id joined by a slash. An item carries what the project was billed and the amounts per platform and resource type that add up to it.
+
+The amounts per resource type are summed from the line items of the stored document, the related costs included, so they add up to `base`, what the document shows before adjustments. `total` is what the document bills after them. For a correction run every amount is a difference to the run it corrects, negative for a credit.
+
+A page holds at most 200 items, because every item decodes one stored document.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `run_id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The run, a completed or a finalized one. Any other id is answered 404. |
+| `limit` | `query` | no | integer, 1 to 200, default `100` | How many items one page carries at most. |
+| `cursor` | `query` | no | string | The `next_cursor` of the page before this one. It is opaque: a client passes it back as it received it and reads nothing out of it. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | One page of project costs. | [ProjectCostList](/reference/api/reporting-api-schemas#projectcostlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs/{run_id}`
+
+Read one run
+
+Serves one completed or finalized run. Any other id, a superseded, a failed or a running run included, is answered 404 with the same body as an id no run carries.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `run_id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The run, a completed or a finalized one. Any other id is answered 404. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The run. | [Run](/reference/api/reporting-api-schemas#run) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
 ### `GET /api/v1/projects/{id}/summary`
@@ -733,6 +924,31 @@ Security: `apiToken`
 | Status | Description | Body | Headers |
 | --- | --- | --- | --- |
 | `204` | The relation is closed. | none | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/runs/{run_id}/documents/{cloud}/{project_id}`
+
+Read the statement or credit note of one project
+
+Serves the document the run stored for one project: a statement for a regular run, a credit note for a correction. The body holds the bytes `tally-engine export` writes for the same run and project, so the two are identical.
+
+A pair the run billed nothing under is answered 404.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `run_id` | `path` | yes | [Uuid](/reference/api/reporting-api-schemas#uuid) | The run, a completed or a finalized one. Any other id is answered 404. |
+| `cloud` | `path` | yes | string | The installation the project lives in, os-prod for example. |
+| `project_id` | `path` | yes | string | The project as its cloud names it. A project id that holds a slash is sent with the slash percent-encoded. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The statement or the credit note. | [Statement](/reference/api/reporting-api-schemas#statement) or [CreditNote](/reference/api/reporting-api-schemas#creditnote) | none |
 | `400` | The request failed. The body says how. | `application/problem+json` | none |
 | `401` | The request failed. The body says how. | `application/problem+json` | none |
 | `403` | The request failed. The body says how. | `application/problem+json` | none |
