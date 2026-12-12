@@ -3,6 +3,7 @@ package openstack
 import (
 	"encoding/json"
 	"log/slog"
+	"strings"
 
 	"github.com/shopspring/decimal"
 
@@ -107,6 +108,23 @@ var mappings = map[string]mappingEntry{
 	// carries that flavor.
 	"compute.instance.resize.revert.end": {
 		eventType:      "compute.instance.resize.revert.end",
+		resourceType:   "instance",
+		state:          vmState,
+		size:           instanceSize,
+		resourceIDPath: []string{"instance_id"},
+		projectIDPath:  []string{"tenant_id"},
+	},
+	// Nova rebuilds a server onto an image, the one it named or another, and
+	// sends rebuild.end once the instance record names the image it now runs, so
+	// its image_ref_url is the new image. The rebuild.start, and the
+	// compute.instance.exists nova sends before it, still carry the old image,
+	// so neither is mapped. An evacuation sends the same pair with the image
+	// unchanged. For a server booted from an image that books a size equal to the
+	// one the fold already holds, which opens no interval. A server booted from a
+	// volume names no image here, so its size drops the image a sync booked, as
+	// a resize does, until the next sync books it again.
+	"compute.instance.rebuild.end": {
+		eventType:      "compute.instance.rebuild.end",
 		resourceType:   "instance",
 		state:          vmState,
 		size:           instanceSize,
@@ -224,6 +242,12 @@ var mappings = map[string]mappingEntry{
 		resourceType:   "floating_ip",
 		resourceIDPath: []string{"floatingip_id"},
 	},
+	// Glance's image.update is not mapped, although a rename or a change of a
+	// property sends it: glance sends it on every save of an image, the saves
+	// around an upload included, and one ordered before the image.upload that
+	// creates the image would start its history without a create. A change to
+	// the name or the OS release of an image reaches Tally through the next
+	// sync instead.
 	"image.upload": {
 		eventType:      "image.create",
 		resourceType:   "image",
@@ -411,16 +435,32 @@ func unsizedImage(payload map[string]any) bool {
 	return !ok || !size.IsPositive()
 }
 
-// instanceSize describes an instance the way the rating engine meters it.
+// instanceSize describes an instance the way the rating engine meters it, and
+// names the image it runs.
 func instanceSize(payload map[string]any) map[string]any {
-	size := make(map[string]any, 4)
+	size := make(map[string]any, 5)
 	setNumber(size, "vcpus", payload, "vcpus")
 	setQuotient(size, "ram_gb", payload, "memory_mb", osmap.MebibytesPerGibibyte)
 	if disk, ok := diskGB(payload); ok {
 		size["disk_gb"] = json.Number(disk.String())
 	}
 	setString(size, "flavor", payload, "instance_type")
+	if image := imageID(payload); image != "" {
+		size["image_id"] = image
+	}
 	return size
+}
+
+// imageID reads the image an instance runs out of image_ref_url. Nova's legacy
+// payload carries no bare image id: it renders the instance's image reference
+// as a glance URL ending in /images/<id>, or as the bare id when it finds no
+// glance endpoint, so the id is the text after the last slash. A server booted
+// from a volume has an empty image reference, which leaves nothing after the
+// slash; an absent, empty, or non-string value yields nothing either, and the
+// size then names no image.
+func imageID(payload map[string]any) string {
+	ref := stringAt(payload, "image_ref_url")
+	return ref[strings.LastIndex(ref, "/")+1:]
 }
 
 // diskGB sums the two disks nova reports separately. Either of them may be
@@ -459,10 +499,15 @@ func volumeSize(payload map[string]any) map[string]any {
 	return size
 }
 
-// imageSize describes an image. Glance reports the size in bytes.
+// imageSize describes an image. Glance reports the size in bytes, the name at
+// the top level of its payload, and the properties an operator set, os_distro
+// and os_version among them, under properties.
 func imageSize(payload map[string]any) map[string]any {
-	size := make(map[string]any, 1)
+	size := make(map[string]any, 4)
 	setQuotient(size, "size_gb", payload, "size", osmap.BytesPerGibibyte)
+	setNonEmptyString(size, "name", payload, "name")
+	setNonEmptyString(size, "os_distro", payload, "properties", "os_distro")
+	setNonEmptyString(size, "os_version", payload, "properties", "os_version")
 	return size
 }
 
@@ -589,6 +634,16 @@ func setNumber(size map[string]any, member string, payload map[string]any, key s
 // setNumber.
 func setString(size map[string]any, member string, payload map[string]any, key string) {
 	if value, ok := lookup(payload, key).(string); ok {
+		size[member] = value
+	}
+}
+
+// setNonEmptyString copies the string at a payload path into the size object
+// when it is not empty. The reconciliation adapter books the same members only
+// when they are non-empty, and a member only one side books would be drift on
+// every sync.
+func setNonEmptyString(size map[string]any, member string, payload map[string]any, path ...string) {
+	if value := stringAt(payload, path...); value != "" {
 		size[member] = value
 	}
 }

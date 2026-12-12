@@ -1692,8 +1692,8 @@ func TestAuditsRepeatAServerWaitingForItsResize(t *testing.T) {
 	}
 	g.schedule = Schedule{
 		transition(inst.createdAt, "compute.instance.create.end", create),
-		transition(finishedAt, "compute.instance.finish_resize.end", instanceResizePayload(p, inst, "resized")),
-		transition(settledAt, "compute.instance.resize.confirm.end", instanceResizePayload(p, inst, "active")),
+		transition(finishedAt, "compute.instance.finish_resize.end", instanceResizePayload(p, inst, "resized", testCloud)),
+		transition(settledAt, "compute.instance.resize.confirm.end", instanceResizePayload(p, inst, "active", testCloud)),
 	}
 	g.audits()
 

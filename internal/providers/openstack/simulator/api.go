@@ -120,11 +120,12 @@ const (
 	cloudUserID    = "8f1e4b2c9a744d1e9c0b5a6d3e7f8091"
 	cloudProjectID = "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34"
 	cloudHostID    = "5c1f9a3b7d2e4680a9c3b5d7e1f2a4c6"
-	cloudImageID   = "0b1c2d3e4f50461783940516273849ab"
 	cloudNetworkID = "b7d3c1a9-5e28-4f60-9c14-8a3b5d7e2f91"
 	cloudSubnetID  = "c8e4d2b0-6f39-4a71-8d25-9b4c6e8a1f30"
 	cloudPortID    = "4f2a8c60-1d75-4b39-a8e2-3c6b9d1f5a07"
 	cloudAddress   = floatingPrefix + "1"
+	// rootDeviceName is the device nova names the root disk of every server.
+	rootDeviceName = "/dev/vda"
 )
 
 // novaVMStates maps the state the collector books an instance under back to the
@@ -508,9 +509,19 @@ func deletedAt(resource OracleResource, at, periodTo time.Time) (time.Time, bool
 // The created instant comes from the first interval rather than from the one
 // the server is in now: a resize opens an interval of its own, and a server
 // that reported the resize as its creation would be booked as created twice.
+//
+// The image is the one the size states. A size that states none is a server
+// booted from a volume, which nova reports with an empty image, and every
+// server names its root device, so the reader looks its root volume up in
+// cinder. The volumes this fake serves are attached to nothing, so that lookup
+// finds no image either, and the two sides agree.
 func (a *cloudAPI) serverDocument(resource OracleResource, interval OracleInterval) map[string]any {
 	held, _ := flavorByName(sizeString(interval.Size, "flavor"))
 	created := resource.Intervals[0].From.UTC()
+	var image any = ""
+	if id := sizeString(interval.Size, "image_id"); id != "" {
+		image = map[string]any{"id": id}
+	}
 	return map[string]any{
 		"id":        resource.ResourceID,
 		"name":      resource.ResourceID,
@@ -524,12 +535,13 @@ func (a *cloudAPI) serverDocument(resource OracleResource, interval OracleInterv
 		// what a reader books, which is why a stopped server is served ACTIVE and
 		// stopped at once: nova reports the two independently, and only the second
 		// of them is metered.
-		"OS-EXT-STS:task_state":       nil,
-		"OS-EXT-STS:vm_state":         novaVMStates[interval.State],
-		"OS-EXT-STS:power_state":      1,
-		"OS-EXT-AZ:availability_zone": availabilityZone,
-		"OS-SRV-USG:launched_at":      created.Format(fractionalLayout),
-		"OS-SRV-USG:terminated_at":    nil,
+		"OS-EXT-STS:task_state":            nil,
+		"OS-EXT-STS:vm_state":              novaVMStates[interval.State],
+		"OS-EXT-STS:power_state":           1,
+		"OS-EXT-AZ:availability_zone":      availabilityZone,
+		"OS-SRV-USG:launched_at":           created.Format(fractionalLayout),
+		"OS-SRV-USG:terminated_at":         nil,
+		"OS-EXT-SRV-ATTR:root_device_name": rootDeviceName,
 		"flavor": map[string]any{
 			"id":            held.flavorID,
 			"original_name": held.name,
@@ -542,7 +554,7 @@ func (a *cloudAPI) serverDocument(resource OracleResource, interval OracleInterv
 			"is_public":     true,
 			"extra_specs":   map[string]any{},
 		},
-		"image":           map[string]any{"id": cloudImageID},
+		"image":           image,
 		"addresses":       map[string]any{},
 		"security_groups": []map[string]any{{"name": "default"}},
 		"metadata":        map[string]any{},
@@ -645,12 +657,14 @@ func floatingIPDocument(resource OracleResource, interval OracleInterval) map[st
 // imageDocument is one image as glance reports it. Glance reports bytes where
 // the size states gibibytes, and the multiplication is exact: every image of a
 // month is a whole number of quarter gibibytes, and the decimal it goes through
-// carries the digits a float would have lost.
+// carries the digits a float would have lost. The name is the one the size
+// states, and glance lists the properties of an image as members of its own,
+// the release among them, so the two the size states are served that way.
 func imageDocument(resource OracleResource, interval OracleInterval) map[string]any {
 	bytes := sizeDecimal(interval.Size, "size_gb").Mul(bytesPerGibibyte).IntPart()
-	return map[string]any{
+	document := map[string]any{
 		"id":               resource.ResourceID,
-		"name":             resource.ResourceID,
+		"name":             sizeString(interval.Size, "name"),
 		"status":           "active",
 		"visibility":       imageVisibility,
 		"owner":            interval.ProjectID,
@@ -669,6 +683,12 @@ func imageDocument(resource OracleResource, interval OracleInterval) map[string]
 		"schema":           "/v2/schemas/image",
 		"tags":             []string{},
 	}
+	for _, member := range []string{"os_distro", "os_version"} {
+		if value := sizeString(interval.Size, member); value != "" {
+			document[member] = value
+		}
+	}
+	return document
 }
 
 // loadBalancerDocument is one load balancer as octavia reports it.

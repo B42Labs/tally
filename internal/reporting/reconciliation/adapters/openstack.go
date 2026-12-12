@@ -149,15 +149,19 @@ type service struct {
 // types it attempts.
 //
 // since bounds the deleted listing of the one type that has one, and nothing
-// else; at is the instant that listing's floor is measured from. ResourceTypes
-// names the types alone and passes no bound, so at is never read there.
-func (a *openStack) services(cfg openStackConfig, since *time.Time, at time.Time) []service {
+// else; at is the instant that listing's floor is measured from. volumeClient
+// builds the block storage client the instance listing reads the boot volumes
+// through. ResourceTypes names the types alone and passes no bound and no
+// client builder, so neither at nor volumeClient is read there.
+func (a *openStack) services(cfg openStackConfig, since *time.Time, at time.Time,
+	volumeClient func() (*gophercloud.ServiceClient, error),
+) []service {
 	// Instances are the one type this cloud will name its deletions for, so the
 	// bound a run carries reaches this listing and no other.
 	instances := func(ctx context.Context, client *gophercloud.ServiceClient,
 		out *observer,
 	) bool {
-		return a.listInstances(ctx, client, out, since, at)
+		return a.listInstances(ctx, client, out, since, at, volumeClient)
 	}
 
 	list := []service{
@@ -183,7 +187,7 @@ func (a *openStack) ResourceTypes(cfg map[string]any) ([]string, error) {
 		return nil, err
 	}
 
-	services := a.services(parsed, nil, time.Time{})
+	services := a.services(parsed, nil, time.Time{}, nil)
 	types := make([]string, 0, len(services))
 	for _, svc := range services {
 		types = append(types, svc.resourceType)
@@ -239,7 +243,10 @@ func (a *openStack) ListResources(ctx context.Context, cfg map[string]any, since
 			return
 		}
 
-		for _, svc := range a.services(parsed, since, at) {
+		volumeClient := func() (*gophercloud.ServiceClient, error) {
+			return openstack.NewBlockStorageV3(provider, endpointOptions)
+		}
+		for _, svc := range a.services(parsed, since, at, volumeClient) {
 			out := observer{resourceType: svc.resourceType, yield: yield}
 
 			// Building the client is what looks the service up in the catalog, so
@@ -575,11 +582,13 @@ func enumerate[T any](ctx context.Context, out *observer, pager pagination.Pager
 const embeddedFlavorMicroversion = "2.47"
 
 // listInstances observes every project's instances, and the ones nova destroyed
-// within the window this run is responsible for. The flavor cache is built here
-// rather than held by the adapter, which is what bounds it to one run: a flavor
-// the operator edited between two syncs is read again by the next one.
+// within the window this run is responsible for. The flavor cache and the boot
+// image cache are built here rather than held by the adapter, which is what
+// bounds them to one run: a flavor the operator edited between two syncs is
+// read again by the next one.
 func (a *openStack) listInstances(ctx context.Context, client *gophercloud.ServiceClient,
 	out *observer, since *time.Time, at time.Time,
+	volumeClient func() (*gophercloud.ServiceClient, error),
 ) bool {
 	// Negotiated rather than demanded: a nova too old for the microversion and an
 	// endpoint that publishes no range at all both answer the listing the way they
@@ -603,6 +612,7 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 	}
 
 	cache := flavorCache{client: client}
+	boot := bootImageCache{newClient: volumeClient}
 	live := enumerate(ctx, out, servers.List(client, servers.ListOpts{AllTenants: true}),
 		servers.ExtractServers, func(server servers.Server) bool {
 			// A cloud that would not say what its flavors are still says which
@@ -611,6 +621,14 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 			size, err := instanceSize(ctx, &cache, server)
 			if err != nil && !out.fail(ctx, err) {
 				return false
+			}
+			var unannounced []string
+			if size != nil {
+				var reading bool
+				size, unannounced, reading = bootImage(ctx, &boot, out, server, size)
+				if !reading {
+					return false
+				}
 			}
 			return out.observe(reconciliation.ObservedResource{
 				ResourceID: server.ID,
@@ -623,8 +641,27 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 				// instance that was never active.
 				Transitional: server.TaskState != "" || server.VmState == "building",
 				ChangedAt:    changedAt(server.Updated, server.Created),
+				Unannounced:  unannounced,
+				Introduced:   instanceIntroduced,
 			})
 		})
+	// Nova names the root device only from microversion 2.3 on, and only to a
+	// credential its policy grants os_compute_api:os-extended-server-attributes.
+	// Without it every server booted from a volume loses its size for the run,
+	// and nothing but this line says so.
+	if boot.rootless > 0 {
+		a.logger.Warn("observing servers booted from a volume without a size, because nova "+
+			"names no root device for them", "servers", boot.rootless)
+	}
+	// Cinder ignores all_tenants for a caller it does not treat as an admin and
+	// lists that caller's own project alone, so every server booted from a volume
+	// in another project goes unlisted on every run, and nothing but this line
+	// says so. The count includes the shelved servers and the roots still being
+	// attached, which are never listed.
+	if boot.unlisted > 0 {
+		a.logger.Warn("observing servers booted from a volume without a size, because the volume "+
+			"listing holds no root attachment for them", "servers", boot.unlisted)
+	}
 	if !live {
 		return false
 	}
@@ -925,13 +962,11 @@ func listImages(ctx context.Context, client *gophercloud.ServiceClient, out *obs
 			// "active" for every image it records and has no notification that
 			// would write another, so reporting a deactivation here would be
 			// drift no collector event could ever settle.
-			State: "active",
-			Size: map[string]any{
-				"size_gb": json.Number(
-					money.Div(decimal.NewFromInt(image.SizeBytes), osmap.BytesPerGibibyte).String()),
-			},
-			CreatedAt: timestamp(image.CreatedAt),
-			ChangedAt: changedAt(image.UpdatedAt, image.CreatedAt),
+			State:       "active",
+			Size:        imageSize(image),
+			CreatedAt:   timestamp(image.CreatedAt),
+			ChangedAt:   changedAt(image.UpdatedAt, image.CreatedAt),
+			Unannounced: imageUnannounced,
 		})
 	}
 	return enumerate(ctx, out,
@@ -941,6 +976,36 @@ func listImages(ctx context.Context, client *gophercloud.ServiceClient, out *obs
 			images.List(client, images.ListOpts{Visibility: imageVisibilityAll, Hidden: true}),
 			images.ExtractImages, observe)
 }
+
+// imageSize describes an image the way the collector books it
+// (mapping.go, imageSize): its size in gibibytes, and its name and the two
+// glance properties that identify an OS release, each only when glance reports
+// it as a non-empty string. A member only one side books would be drift on
+// every sync.
+func imageSize(image images.Image) map[string]any {
+	size := map[string]any{
+		"size_gb": json.Number(
+			money.Div(decimal.NewFromInt(image.SizeBytes), osmap.BytesPerGibibyte).String()),
+	}
+	if image.Name != "" {
+		size["name"] = image.Name
+	}
+	for _, member := range []string{"os_distro", "os_version"} {
+		if value, _ := image.Properties[member].(string); value != "" {
+			size[member] = value
+		}
+	}
+	return size
+}
+
+// imageUnannounced are the size members of an image no mapped notification
+// announces a change to. The collector books all three on the upload, but
+// glance's image.update, which a rename or a property change sends, is not
+// mapped (the comment above the image entries of the collector's mapping
+// table, internal/providers/openstack/mapping.go), so a sync is the only
+// source of a later change and a correction of them alone is a refresh rather
+// than drift.
+var imageUnannounced = []string{"name", "os_distro", "os_version"}
 
 // loadBalancerUnannounced are the size members of a load balancer no OpenStack
 // notification carries. Octavia notifies on the load balancer alone, and the
@@ -1020,6 +1085,136 @@ func (c *flavorCache) fetch(ctx context.Context) error {
 			}
 			for _, flavor := range found {
 				c.byID[flavor.ID] = flavor
+			}
+			return true, nil
+		})
+}
+
+// instanceUnannounced are the size members of an instance booted from a volume
+// that no notification carries. Nova reports such a server with an empty image
+// reference, so the collector books it without an image (the image_ref_url
+// rule in the collector's mapping, internal/providers/openstack/mapping.go),
+// and the root volume a sync reads is the only source of the image it was
+// created from. A correction of it alone is a refresh rather than drift.
+var instanceUnannounced = []string{"image_id"}
+
+// instanceIntroduced are the size members of an instance a collector up to
+// v0.9.0 did not book. A projection row built from its events lacks them, and
+// the first sync after the upgrade books them on every instance as a refresh
+// rather than drift.
+var instanceIntroduced = []string{"image_id"}
+
+// bootImage completes the flavor size of a server with the image it runs. A
+// server booted from an image names it, and the collector books the same id
+// from the notification. One booted from a volume names none, so its image is
+// read off the root volume: the attachment cinder records for the server under
+// the device nova reports as its root.
+//
+// A server booted from a volume whose root cannot be read is observed without
+// a size, which the diff reads as no evidence, so the image a sync booked
+// before is never dropped by a correction. That holds for a nova that does not
+// report the root device, for a root attachment the volume listing does not
+// hold, and for a cinder that could not be listed. The listing's failure is
+// reported once, for the instance type, and the third return is false once the
+// consumer stopped reading. A server without a root device, and one whose root
+// attachment a listing that succeeded does not hold, is counted in boot, for
+// the run to log.
+func bootImage(ctx context.Context, boot *bootImageCache, out *observer, server servers.Server,
+	size map[string]any,
+) (map[string]any, []string, bool) {
+	if id, _ := server.Image["id"].(string); id != "" {
+		size["image_id"] = id
+		return size, nil, true
+	}
+	if server.RootDeviceName == nil {
+		boot.rootless++
+		return nil, instanceUnannounced, true
+	}
+	id, known, err := boot.lookup(ctx, server.ID, *server.RootDeviceName)
+	if err != nil {
+		return nil, instanceUnannounced, out.fail(ctx, fmt.Errorf("reading the boot volumes: %w", err))
+	}
+	if !known {
+		if !boot.failed {
+			boot.unlisted++
+		}
+		return nil, instanceUnannounced, true
+	}
+	if id != "" {
+		size["image_id"] = id
+	}
+	return size, instanceUnannounced, true
+}
+
+// bootAttachment is one attachment of a volume, as cinder records it: the
+// server the volume is attached to and the device it appears as there.
+type bootAttachment struct {
+	serverID, device string
+}
+
+// bootImageCache resolves the image the root volume of a server was created
+// from. A run reads every volume once, on the first server booted from a volume,
+// rather than one request per server, and a run whose servers were all booted
+// from an image reads none.
+type bootImageCache struct {
+	newClient func() (*gophercloud.ServiceClient, error)
+	// images is the image id of the volume behind each attachment, or the empty
+	// string for a volume cinder records no source image for.
+	images map[bootAttachment]string
+	loaded bool
+	failed bool
+	// rootless counts the servers booted from a volume that nova named no root
+	// device for.
+	rootless int
+	// unlisted counts the servers booted from a volume whose root attachment the
+	// volume listing does not hold.
+	unlisted int
+}
+
+// lookup resolves the image of the volume attached to a server as one device.
+// The second return says whether the image is known. It is not when the
+// volumes could not be read, and not for an attachment the listing does not
+// hold: cinder lists an attachment once it is attached, so the root of a
+// shelved server, whose attachment nova only reserves, and a root still being
+// attached are absent, which says nothing about the image. A volume cinder
+// records no source image for resolves to the empty string, and is known.
+//
+// The error is the one the single listing failed with, and only the call that
+// made the listing sees it: a cinder that cannot be read says so once per run
+// rather than once per server.
+func (c *bootImageCache) lookup(ctx context.Context, serverID, device string) (string, bool, error) {
+	if c.failed {
+		return "", false, nil
+	}
+	if !c.loaded {
+		if err := c.fetch(ctx); err != nil {
+			c.failed = true
+			return "", false, err
+		}
+		c.loaded = true
+	}
+	image, found := c.images[bootAttachment{serverID: serverID, device: device}]
+	return image, found, nil
+}
+
+// fetch reads every project's volumes and indexes their attachments.
+func (c *bootImageCache) fetch(ctx context.Context) error {
+	client, err := c.newClient()
+	if err != nil {
+		return fmt.Errorf("building the block storage client: %w", err)
+	}
+	c.images = make(map[bootAttachment]string)
+	return volumes.List(client, volumes.ListOpts{AllTenants: true}).EachPage(ctx,
+		func(_ context.Context, page pagination.Page) (bool, error) {
+			found, err := volumes.ExtractVolumes(page)
+			if err != nil {
+				return false, err
+			}
+			for _, volume := range found {
+				for _, attachment := range volume.Attachments {
+					key := bootAttachment{serverID: attachment.ServerID, device: attachment.Device}
+					c.images[key] = volume.VolumeImageMetadata["image_id"]
+				}
 			}
 			return true, nil
 		})

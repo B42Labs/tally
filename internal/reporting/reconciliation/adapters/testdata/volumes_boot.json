@@ -1,0 +1,89 @@
+{
+  "volumes": [
+    {
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+      "name": "from-volume-root",
+      "description": null,
+      "status": "in-use",
+      "size": 10,
+      "volume_type": "ssd",
+      "bootable": "true",
+      "encrypted": false,
+      "multiattach": false,
+      "availability_zone": "nova",
+      "created_at": "2026-07-02T07:59:00.000000",
+      "updated_at": "2026-07-02T07:59:00.000000",
+      "os-vol-tenant-attr:tenant_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "os-vol-host-attr:host": "cinder@ceph#ceph",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "attachments": [
+        {
+          "server_id": "1f2a3b4c-5d6e-4f70-9b8c-0d1e2f3a4b5c",
+          "volume_id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "device": "/dev/vda"
+        }
+      ],
+      "metadata": {},
+      "volume_image_metadata": {
+        "image_id": "6c5b4a39-2817-4e6d-b0a5-9f8e7d6c5b4a",
+        "image_name": "debian-13-golden",
+        "min_disk": "0",
+        "min_ram": "0"
+      }
+    },
+    {
+      "id": "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+      "name": "from-volume-data",
+      "description": null,
+      "status": "in-use",
+      "size": 10,
+      "volume_type": "ssd",
+      "bootable": "true",
+      "encrypted": false,
+      "multiattach": false,
+      "availability_zone": "nova",
+      "created_at": "2026-07-02T08:10:00.000000",
+      "updated_at": "2026-07-02T08:10:00.000000",
+      "os-vol-tenant-attr:tenant_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "os-vol-host-attr:host": "cinder@ceph#ceph",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "attachments": [
+        {
+          "server_id": "1f2a3b4c-5d6e-4f70-9b8c-0d1e2f3a4b5c",
+          "volume_id": "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+          "device": "/dev/vdb"
+        }
+      ],
+      "metadata": {},
+      "volume_image_metadata": {
+        "image_id": "7d6c5b4a-3928-4e7f-a1b6-0a9f8e7d6c5b",
+        "image_name": "dataset-2026"
+      }
+    },
+    {
+      "id": "c3d4e5f6-a7b8-4c9d-8e1f-2a3b4c5d6e7f",
+      "name": "from-blank-volume-root",
+      "description": null,
+      "status": "in-use",
+      "size": 10,
+      "volume_type": "ssd",
+      "bootable": "true",
+      "encrypted": false,
+      "multiattach": false,
+      "availability_zone": "nova",
+      "created_at": "2026-07-03T07:59:00.000000",
+      "updated_at": "2026-07-03T07:59:00.000000",
+      "os-vol-tenant-attr:tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "os-vol-host-attr:host": "cinder@ceph#ceph",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "attachments": [
+        {
+          "server_id": "2a3b4c5d-6e7f-4081-ac9d-1e2f3a4b5c6d",
+          "volume_id": "c3d4e5f6-a7b8-4c9d-8e1f-2a3b4c5d6e7f",
+          "device": "/dev/vda"
+        }
+      ],
+      "metadata": {}
+    }
+  ]
+}

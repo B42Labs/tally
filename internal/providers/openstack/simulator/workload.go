@@ -760,11 +760,11 @@ func (g *generator) lifetime(p *project, inst *instance, index int, end time.Tim
 		g.noise(cursor.Add(-stepLead), "compute.instance.power_off.start", computePublisher(inst),
 			inst.id, p, instancePowerPayload(p, inst, "active"))
 		g.emit(cursor, "compute.instance.power_off.end", computePublisher(inst), inst.id, p,
-			instancePowerPayload(p, inst, "stopped"), alive(stateShutoff, instanceSizeOf(inst.flavor)))
+			instancePowerPayload(p, inst, "stopped"), alive(stateShutoff, sizeOfInstance(inst)))
 		g.noise(poweredOnAt.Add(-stepLead), "compute.instance.power_on.start", computePublisher(inst),
 			inst.id, p, instancePowerPayload(p, inst, "stopped"))
 		g.emit(poweredOnAt, "compute.instance.power_on.end", computePublisher(inst), inst.id, p,
-			instancePowerPayload(p, inst, "active"), alive(stateActive, instanceSizeOf(inst.flavor)))
+			instancePowerPayload(p, inst, "active"), alive(stateActive, sizeOfInstance(inst)))
 		cursor = poweredOnAt.Add(span(g.shape, time.Hour, 3*day))
 	}
 
@@ -778,28 +778,28 @@ func (g *generator) lifetime(p *project, inst *instance, index int, end time.Tim
 		// halves of resize_instance, so both are rendered before the new flavor
 		// is drawn. The collector books neither.
 		g.noise(cursor.Add(-stepLead), "compute.instance.resize.start", computePublisher(inst),
-			inst.id, p, instanceResizePayload(p, inst, "active"))
+			inst.id, p, instanceResizePayload(p, inst, "active", g.cloud))
 		g.noise(cursor, "compute.instance.resize.end", computePublisher(inst),
-			inst.id, p, instanceResizePayload(p, inst, "active"))
+			inst.id, p, instanceResizePayload(p, inst, "active", g.cloud))
 		previous := inst.flavor
 		inst.flavor = otherFlavor(g.shape, inst.flavor)
 		g.noise(finishedAt.Add(-stepLead), "compute.instance.finish_resize.start", computePublisher(inst),
-			inst.id, p, instanceResizePayload(p, inst, "active"))
+			inst.id, p, instanceResizePayload(p, inst, "active", g.cloud))
 		g.emit(finishedAt, "compute.instance.finish_resize.end", computePublisher(inst), inst.id, p,
-			instanceResizePayload(p, inst, "resized"), alive(stateActive, instanceSizeOf(inst.flavor)))
+			instanceResizePayload(p, inst, "resized", g.cloud), alive(stateActive, sizeOfInstance(inst)))
 		// The first instance of the first project reverts and every other resize
 		// is confirmed, which puts both endings into every month without a draw.
 		if index == 0 && p == g.projects[0] {
 			g.noise(settledAt.Add(-stepLead), "compute.instance.resize.revert.start", computePublisher(inst),
-				inst.id, p, instanceResizePayload(p, inst, "resized"))
+				inst.id, p, instanceResizePayload(p, inst, "resized", g.cloud))
 			inst.flavor = previous
 			g.emit(settledAt, "compute.instance.resize.revert.end", computePublisher(inst), inst.id, p,
-				instanceResizePayload(p, inst, "active"), alive(stateActive, instanceSizeOf(inst.flavor)))
+				instanceResizePayload(p, inst, "active", g.cloud), alive(stateActive, sizeOfInstance(inst)))
 		} else {
 			g.noise(settledAt.Add(-stepLead), "compute.instance.resize.confirm.start", computePublisher(inst),
-				inst.id, p, instanceResizePayload(p, inst, "resized"))
+				inst.id, p, instanceResizePayload(p, inst, "resized", g.cloud))
 			g.emit(settledAt, "compute.instance.resize.confirm.end", computePublisher(inst), inst.id, p,
-				instanceResizePayload(p, inst, "active"), alive(stateActive, instanceSizeOf(inst.flavor)))
+				instanceResizePayload(p, inst, "active", g.cloud), alive(stateActive, sizeOfInstance(inst)))
 		}
 		// The gap runs from the finish, so the decision moves no later step. Its
 		// lower bound has to stay above verifyDuration plus stepLead, or the next
@@ -816,11 +816,11 @@ func (g *generator) lifetime(p *project, inst *instance, index int, end time.Tim
 			inst.id, p, instanceShelvePayload(p, inst, "active"))
 		g.emit(cursor, "compute.instance.shelve_offload.end", computePublisher(inst), inst.id, p,
 			instanceShelvePayload(p, inst, "shelved_offloaded"),
-			alive(stateShelved, instanceSizeOf(inst.flavor)))
+			alive(stateShelved, sizeOfInstance(inst)))
 		g.noise(unshelvedAt.Add(-stepLead), "compute.instance.unshelve.start", computePublisher(inst),
 			inst.id, p, instanceShelvePayload(p, inst, "shelved_offloaded"))
 		g.emit(unshelvedAt, "compute.instance.unshelve.end", computePublisher(inst), inst.id, p,
-			instanceShelvePayload(p, inst, "active"), alive(stateActive, instanceSizeOf(inst.flavor)))
+			instanceShelvePayload(p, inst, "active"), alive(stateActive, sizeOfInstance(inst)))
 	}
 }
 

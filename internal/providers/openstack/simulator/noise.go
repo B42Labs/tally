@@ -212,7 +212,7 @@ func (g *generator) createInstance(p *project, inst *instance, net *network, t t
 		portPayload(p, inst.port, true))
 
 	g.emit(t, "compute.instance.create.end", computePublisher(inst), inst.id, p,
-		instanceCreatePayload(p, inst, g.cloud), alive(stateActive, instanceSizeOf(inst.flavor)))
+		instanceCreatePayload(p, inst, g.cloud), alive(stateActive, sizeOfInstance(inst)))
 }
 
 // destroyInstance renders one delete: the sequence nova sends before it, the

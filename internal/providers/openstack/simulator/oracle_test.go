@@ -681,7 +681,7 @@ func TestBuildOracleClipsToTheMonth(t *testing.T) {
 		{
 			at: from.Add(-48 * time.Hour), eventType: "compute.instance.create.end", resourceID: "srv-1",
 			projectID: owner, workload: workloadClassic,
-			effect: alive(stateActive, instanceSizeOf(flavors[0])),
+			effect: alive(stateActive, instanceSizeOf(flavors[0], "")),
 		},
 		{
 			at: from.Add(-24 * time.Hour), eventType: "compute.instance.delete.end", resourceID: "srv-1",
@@ -853,7 +853,7 @@ func TestBuildOracleRefusesTwoFactsAtOneInstant(t *testing.T) {
 		facts := []fact{{
 			at: from.Add(time.Hour), eventType: "compute.instance.reboot.end", resourceID: "srv-1",
 			projectID: "p1", workload: workloadClassic,
-			effect: alive(stateActive, instanceSizeOf(flavors[0])),
+			effect: alive(stateActive, instanceSizeOf(flavors[0], "")),
 		}}
 
 		_, err := buildOracle(facts, 1, testCloud, from, to, Faults{}, nil)
@@ -883,7 +883,7 @@ func TestBuildOracleRefusesTwoFactsAtOneInstant(t *testing.T) {
 func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 	// surface is the format the lists below are stated for. A change to any of
 	// them raises this number and oracleFormat with it.
-	const surface = 5
+	const surface = 6
 
 	if oracleFormat != surface {
 		t.Fatalf("oracleFormat = %d and the surface below is stated for format %d, want the two "+
@@ -936,11 +936,14 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 			want         []string
 		}{
 			{
-				resourceType: "instance", size: instanceSizeOf(flavors[0]),
-				want: []string{"disk_gb", "flavor", "ram_gb", "vcpus"},
+				resourceType: "instance", size: instanceSizeOf(flavors[0], "image-01"),
+				want: []string{"disk_gb", "flavor", "image_id", "ram_gb", "vcpus"},
 			},
 			{resourceType: "volume", size: volumeSizeOf(&volume{}), want: []string{"size_gb", "type"}},
-			{resourceType: "image", size: imageSizeOf(&image{}), want: []string{"size_gb"}},
+			{
+				resourceType: "image", size: imageSizeOf(&image{name: "ubuntu-24.04"}),
+				want: []string{"name", "os_distro", "os_version", "size_gb"},
+			},
 			{resourceType: "floating_ip", size: floatingIPSizeOf(), want: []string{"ip_version"}},
 			{
 				resourceType: "loadbalancer", size: loadBalancerSizeOf(1, 1),
@@ -1022,7 +1025,7 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 // emptyOracleDocument is an oracle of a month that states no resource, written
 // out by hand because buildOracle only folds one from a ledger the generator
 // never produces.
-const emptyOracleDocument = `{"format":5,"cloud":"os-test","seed":1,` +
+const emptyOracleDocument = `{"format":6,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z",` +
 	`"period_to":"2026-08-01T00:00:00Z","resources":[],"counts":[],"faults":[],"traffic":[]}`
 
@@ -1033,7 +1036,7 @@ const emptyOracleDocument = `{"format":5,"cloud":"os-test","seed":1,` +
 const oracleIntervalDocument = `{"from":"2026-07-01T00:00:00Z","to":"2026-07-02T00:00:00Z",` +
 	`"state":"available","project_id":"p1","size":{"size_gb":50}}`
 
-const completeOracleDocument = `{"format":5,"cloud":"os-test","seed":1,` +
+const completeOracleDocument = `{"format":6,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z",` +
 	`"resources":[{"resource_type":"volume","resource_id":"v","workload":"classic",` +
 	`"intervals":[` + oracleIntervalDocument + `],"faults":[]}],"counts":[],"faults":[],` +
@@ -1242,11 +1245,11 @@ func TestReadOracleRefusesWhatIsNotAnOracle(t *testing.T) {
 	})
 
 	t.Run("an oracle written to another format", func(t *testing.T) {
-		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":5`, `"format":4`, 1))
+		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":6`, `"format":5`, 1))
 
 		_, err := ReadOracle(path)
 
-		want := fmt.Sprintf("%s states format 4 and this build writes format %d", path, oracleFormat)
+		want := fmt.Sprintf("%s states format 5 and this build writes format %d", path, oracleFormat)
 		if err == nil || err.Error() != want {
 			t.Fatalf("ReadOracle() error = %v, want %q", err, want)
 		}

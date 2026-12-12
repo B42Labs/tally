@@ -139,13 +139,6 @@ func schedulerPayload(p *project, inst *instance) map[string]any {
 // image the server was booted from, none of which the later notifications
 // repeat in full.
 func instanceCreatePayload(p *project, inst *instance, cloud string) map[string]any {
-	// A server booted from a volume names no image, because the image was
-	// written to the volume before the server existed.
-	imageURL := ""
-	if inst.bootVolume == nil {
-		imageURL = fmt.Sprintf("http://glance.%s.example:9292/images/%s", cloud, inst.imageID)
-	}
-
 	return map[string]any{
 		"instance_id":        inst.id,
 		"tenant_id":          p.id,
@@ -163,10 +156,21 @@ func instanceCreatePayload(p *project, inst *instance, cloud string) map[string]
 		"instance_flavor_id": inst.flavor.flavorID,
 		"host":               inst.host,
 		"availability_zone":  availabilityZone,
-		"image_ref_url":      imageURL,
+		"image_ref_url":      imageRefURL(inst, cloud),
 		"created_at":         stamp(inst.createdAt.Add(-instanceBoot)),
 		"launched_at":        stamp(inst.createdAt),
 	}
+}
+
+// imageRefURL is the glance URL nova renders the image of a server as. A server
+// booted from a volume names no image, because the image was written to the
+// volume before the server existed.
+func imageRefURL(inst *instance, cloud string) string {
+	imageID := bootImageOf(inst)
+	if imageID == "" {
+		return ""
+	}
+	return fmt.Sprintf("http://glance.%s.example:9292/images/%s", cloud, imageID)
 }
 
 // instanceCreateStartPayload describes the server nova is about to boot. It
@@ -204,8 +208,9 @@ func instanceDeletePayload(p *project, inst *instance, at time.Time) map[string]
 // instanceResizePayload describes a server in a resize. Every notification of
 // a resize carries the same members, with the flavor the instance holds when it
 // is rendered: the old one for resize.start and resize.end, the new one from
-// finish_resize.start on, and the old one again on a revert's .end.
-func instanceResizePayload(p *project, inst *instance, state string) map[string]any {
+// finish_resize.start on, and the old one again on a revert's .end. A resize
+// keeps the image, which every notification names.
+func instanceResizePayload(p *project, inst *instance, state, cloud string) map[string]any {
 	return map[string]any{
 		"instance_id":       inst.id,
 		"tenant_id":         p.id,
@@ -221,6 +226,7 @@ func instanceResizePayload(p *project, inst *instance, state string) map[string]
 		"instance_type_id":  inst.flavor.typeID,
 		"host":              inst.host,
 		"availability_zone": availabilityZone,
+		"image_ref_url":     imageRefURL(inst, cloud),
 		"created_at":        stamp(inst.createdAt.Add(-instanceBoot)),
 		"launched_at":       stamp(inst.createdAt),
 	}
@@ -636,8 +642,10 @@ func imageCreatePayload(p *project, img *image) map[string]any {
 
 // imageUploadPayload describes an image that now has content. It is the
 // notification the image is billed from, because it is the first one to report
-// a size.
+// a size. Glance puts the properties an operator set under properties, and the
+// release of the image is two of them.
 func imageUploadPayload(p *project, img *image, at time.Time) map[string]any {
+	of := imageReleases[img.name]
 	return map[string]any{
 		"id":               img.id,
 		"owner":            p.id,
@@ -654,6 +662,7 @@ func imageUploadPayload(p *project, img *image, at time.Time) map[string]any {
 		"protected":        false,
 		"created_at":       stamp(img.createdAt),
 		"updated_at":       stamp(at),
+		"properties":       map[string]any{"os_distro": of.distro, "os_version": of.version},
 	}
 }
 

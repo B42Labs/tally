@@ -1291,17 +1291,17 @@ func TestOpenStackObservesEveryProjectsInstances(t *testing.T) {
 	assertObserved(t, observed,
 		`type=instance id=7f3a1c58-9d2b-4e17-8c6a-2b5d0e9f4a31 `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"disk_gb":30,"flavor":"m1.small","ram_gb":0.5,"vcpus":1} `+
+			`size={"disk_gb":30,"flavor":"m1.small","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":0.5,"vcpus":1} `+
 			`created=2026-07-14T09:12:33Z UTC deleted=none `+
 			`changed=2026-08-01T11:04:52Z UTC transitional=false`,
 		`type=instance id=2d8b6e10-4f3c-49a5-b7d2-6c1a8e5f0937 `+
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=shutoff `+
-			`size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `+
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1} `+
 			`created=2026-07-20T16:45:02Z UTC deleted=none `+
 			`changed=2026-08-09T05:22:10Z UTC transitional=false`,
 		`type=instance id=9c4f7a23-1e6d-4b80-95af-3d2c7b1e6048 `+
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=rescued `+
-			`size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `+
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1} `+
 			`created=2026-07-21T08:03:44Z UTC deleted=none `+
 			`changed=2026-08-12T13:57:01Z UTC transitional=false`)
 }
@@ -1324,17 +1324,17 @@ func TestOpenStackReportsAnInstanceWithAnOperationInFlight(t *testing.T) {
 	assertObserved(t, observed,
 		`type=instance id=a1c4e7f0-2b5d-4836-9e1a-4c7f0b3d6e92 `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `+
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1} `+
 			`created=2026-08-10T06:14:55Z UTC deleted=none `+
 			`changed=2026-08-19T23:41:07Z UTC transitional=true`,
 		`type=instance id=b2d5f801-3c6e-4947-8f2b-5d801c4e7fa3 `+
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=building `+
-			`size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `+
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1} `+
 			`created=2026-08-19T23:50:31Z UTC deleted=none `+
 			`changed=2026-08-19T23:50:31Z UTC transitional=true`,
 		`type=instance id=c3e60912-4d7f-4a58-903c-6e912d5f80b4 `+
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=active `+
-			`size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `+
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1} `+
 			`created=2026-06-03T10:22:18Z UTC deleted=none `+
 			`changed=2026-06-03T10:22:40Z UTC transitional=false`)
 }
@@ -1371,7 +1371,7 @@ func TestOpenStackReadsTheFlavorsOfOneRunOnlyOnce(t *testing.T) {
 	assertObserved(t, observed,
 		`type=instance id=1e5d9b74-3c2a-4f68-b019-7d4c6a2e8f53 `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"disk_gb":40,"flavor":"m1.medium","ram_gb":4,"vcpus":2} `+
+			`size={"disk_gb":40,"flavor":"m1.medium","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":4,"vcpus":2} `+
 			`created=2026-02-03T11:20:15Z UTC deleted=none `+
 			`changed=2026-08-02T04:11:09Z UTC transitional=false`,
 		`type=instance id=6b0e2f81-5a7d-4c39-8e42-1f9b3d5c7a06 `+
@@ -1415,6 +1415,217 @@ func TestOpenStackReportsAFailedFlavorListingForInstancesAlone(t *testing.T) {
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=active `+
 			`size=none created=2026-02-04T14:52:40Z UTC deleted=none `+
 			`changed=2026-08-03T19:38:27Z UTC transitional=false`)
+}
+
+// The servers servers_boot_from_volume.json holds: one booted from an image,
+// two booted from a volume whose root volumes_boot.json attaches at /dev/vda,
+// one booted from a volume that nova reports no root device for, and one
+// booted from a volume whose root attachment volumes_boot.json does not list.
+const (
+	serverFromImage        = "0e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b"
+	serverFromVolume       = "1f2a3b4c-5d6e-4f70-9b8c-0d1e2f3a4b5c"
+	serverFromBlankVolume  = "2a3b4c5d-6e7f-4081-ac9d-1e2f3a4b5c6d"
+	serverWithoutRootName  = "3b4c5d6e-7f80-4192-bdae-2f3a4b5c6d7e"
+	serverWithUnlistedRoot = "4c5d6e7f-8091-42a3-8ebf-3a4b5c6d7e8f"
+	instanceWithoutAnImage = `size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `
+)
+
+// bootedInstance is how one server of servers_boot_from_volume.json is
+// observed, with the size the test expects of it.
+func bootedInstance(id, project, size, day string) string {
+	return `type=instance id=` + id + ` project=` + project + ` state=active ` + size +
+		`created=2026-07-` + day + `T08:00:00Z UTC deleted=none ` +
+		`changed=2026-07-` + day + `T08:00:30Z UTC transitional=false`
+}
+
+// instancesOf is the observations of instances alone, in the order the stream
+// yielded them. A test that serves cinder for the boot volumes serves the
+// volume pass as well, and what that pass observes is not its subject.
+func instancesOf(observed []reconciliation.ObservedResource) []reconciliation.ObservedResource {
+	var instances []reconciliation.ObservedResource
+	for _, resource := range observed {
+		if resource.ResourceType == "instance" {
+			instances = append(instances, resource)
+		}
+	}
+	return instances
+}
+
+// enumerationErrorsOf is the EnumerationErrors among errs that name one
+// resource type.
+func enumerationErrorsOf(errs []error, resourceType string) []*reconciliation.EnumerationError {
+	var found []*reconciliation.EnumerationError
+	for _, err := range errs {
+		var enumErr *reconciliation.EnumerationError
+		if errors.As(err, &enumErr) && enumErr.ResourceType == resourceType {
+			found = append(found, enumErr)
+		}
+	}
+	return found
+}
+
+func TestOpenStackBooksTheImageOfEveryInstance(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, serversPath, "servers_boot_from_volume.json")
+	// One page for the instance pass and one for the volume pass.
+	cloud.serve(t, volumesPath, "volumes_boot.json", "volumes_boot.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	logger, written := recordLogs()
+	observed, errs := drain(t, adapters.NewOpenStack(logger).ListResources(t.Context(),
+		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	// A server booted from an image names it. One booted from a volume is booked
+	// with the image its root volume was created from, and the volume attached to
+	// the same server as /dev/vdb, created from another image, is not its root. A
+	// root volume cinder records no image for leaves the instance without one.
+	// Without the root device no attachment can be told to be the root, and an
+	// attachment cinder does not list says nothing about the image, so both of
+	// those servers are observed without a size rather than without their image,
+	// which leaves the image a sync booked before alone.
+	instances := instancesOf(observed)
+	assertObserved(t, instances,
+		bootedInstance(serverFromImage, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab",`+
+				`"ram_gb":1,"vcpus":1} `, "01"),
+		bootedInstance(serverFromVolume, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"6c5b4a39-2817-4e6d-b0a5-9f8e7d6c5b4a",`+
+				`"ram_gb":1,"vcpus":1} `, "02"),
+		bootedInstance(serverFromBlankVolume, "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+			instanceWithoutAnImage, "03"),
+		bootedInstance(serverWithoutRootName, "8a1b7c6d5e4f40398271a6b5c4d3e2f1", `size=none `, "04"),
+		bootedInstance(serverWithUnlistedRoot, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34", `size=none `, "05"))
+
+	// No notification names the image of a server booted from a volume, so the
+	// sync is its only source; the image of one booted from an image is what the
+	// collector books from every notification. Either way it is a member an
+	// older collector did not book.
+	for _, resource := range instances {
+		var want []string
+		if resource.ResourceID != serverFromImage {
+			want = []string{"image_id"}
+		}
+		if !slices.Equal(resource.Unannounced, want) || (want == nil) != (resource.Unannounced == nil) {
+			t.Errorf("instance %s is observed with unannounced members %#v, want %#v",
+				resource.ResourceID, resource.Unannounced, want)
+		}
+		if introduced := []string{"image_id"}; !slices.Equal(resource.Introduced, introduced) {
+			t.Errorf("instance %s is observed with introduced members %#v, want %#v",
+				resource.ResourceID, resource.Introduced, introduced)
+		}
+	}
+
+	// The server without a root device loses its size without an error, so the
+	// log is the one place that says so.
+	if logged := written(); !strings.Contains(logged, "names no root device") ||
+		!strings.Contains(logged, `"servers":1`) {
+		t.Errorf("the run logged %q, want one line counting the server without a root device", logged)
+	}
+	// So does the server whose root attachment the listing does not hold. A
+	// cinder that lists the caller's own project alone leaves every such root of
+	// every other project out, run after run.
+	if logged := written(); !slices.ContainsFunc(strings.Split(logged, "\n"), func(line string) bool {
+		return strings.Contains(line, "holds no root attachment") && strings.Contains(line, `"servers":1`)
+	}) {
+		t.Errorf("the run logged %q, want one line counting the server whose root attachment is not listed",
+			logged)
+	}
+}
+
+func TestOpenStackReadsTheBootVolumesOnce(t *testing.T) {
+	t.Run("a run with servers booted from a volume lists the volumes once for them", func(t *testing.T) {
+		cloud := newCloud(t)
+		cloud.serve(t, serversPath, "servers_boot_from_volume.json")
+		cloud.serve(t, volumesPath, "volumes_boot.json", "volumes_boot.json")
+		writeCloudsYAML(t, cloud.URL)
+
+		_, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+			map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+		if len(errs) != 0 {
+			t.Fatalf("ListResources() errors = %v, want none", errs)
+		}
+
+		// Three servers are booted from a volume nova names a root device for, and
+		// one listing answers them all. The second request is the volume pass's
+		// own.
+		requests := cloud.requestsTo(volumesPath)
+		if len(requests) != 2 {
+			t.Fatalf("the cloud answered %d requests for %s, want 2, one per pass",
+				len(requests), volumesPath)
+		}
+		// A boot volume belongs to the project of its server, which is any
+		// project of the cloud.
+		if got := requests[0].query.Get("all_tenants"); got != "true" {
+			t.Errorf("the boot volumes were asked for with all_tenants=%q, want %q", got, "true")
+		}
+	})
+
+	t.Run("a run with no server booted from a volume lists no volume for them", func(t *testing.T) {
+		cloud := newCloud(t)
+		cloud.serve(t, serversPath, "servers_page1.json", "servers_page2.json")
+		cloud.serve(t, volumesPath, "volumes.json")
+		writeCloudsYAML(t, cloud.URL)
+
+		_, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+			map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+		if len(errs) != 0 {
+			t.Fatalf("ListResources() errors = %v, want none", errs)
+		}
+
+		// The one request is the volume pass's.
+		if requests := cloud.requestsTo(volumesPath); len(requests) != 1 {
+			t.Errorf("the cloud answered %d requests for %s, want 1", len(requests), volumesPath)
+		}
+	})
+}
+
+func TestOpenStackObservesAVolumeBootedInstanceWithoutASizeWhenCinderFails(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, serversPath, "servers_boot_from_volume.json")
+	// No volume page is recorded, so every request for one fails.
+	cloud.serve(t, volumesPath)
+	writeCloudsYAML(t, cloud.URL)
+
+	logger, written := recordLogs()
+	observed, errs := drain(t, adapters.NewOpenStack(logger).ListResources(t.Context(),
+		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+
+	// The failure holds the instance type back once per run, however many
+	// servers needed the listing. The volume pass fails on its own listing as
+	// well.
+	failed := enumerationErrorsOf(errs, "instance")
+	if len(failed) != 1 {
+		t.Fatalf("ListResources() yielded %d errors for instance, want 1: %v", len(failed), errs)
+	}
+	const reason = "reading the boot volumes"
+	if !strings.Contains(failed[0].Error(), reason) {
+		t.Errorf("EnumerationError = %q, want one containing %q", failed[0], reason)
+	}
+	if requests := cloud.requestsTo(volumesPath); len(requests) != 2 {
+		t.Errorf("the cloud answered %d requests for %s, want 2, one per pass",
+			len(requests), volumesPath)
+	}
+
+	// The instances keep streaming. One booted from an image is observed in
+	// full, and one booted from a volume without a size: the diff reads that as
+	// no evidence, so the image a sync booked before is not dropped.
+	assertObserved(t, instancesOf(observed),
+		bootedInstance(serverFromImage, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab",`+
+				`"ram_gb":1,"vcpus":1} `, "01"),
+		bootedInstance(serverFromVolume, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34", `size=none `, "02"),
+		bootedInstance(serverFromBlankVolume, "8a1b7c6d5e4f40398271a6b5c4d3e2f1", `size=none `, "03"),
+		bootedInstance(serverWithoutRootName, "8a1b7c6d5e4f40398271a6b5c4d3e2f1", `size=none `, "04"),
+		bootedInstance(serverWithUnlistedRoot, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34", `size=none `, "05"))
+
+	// The error already says why these servers have no size. A listing that was
+	// never read holds no attachment, so no root counts as one it left out.
+	if logged := written(); strings.Contains(logged, "holds no root attachment") {
+		t.Errorf("the run logged %q, want no line counting roots the failed listing did not hold", logged)
+	}
 }
 
 func TestOpenStackObservesEveryProjectsVolumes(t *testing.T) {
@@ -1567,16 +1778,29 @@ func TestOpenStackObservesEveryProjectsImages(t *testing.T) {
 	// skipping it would book a delete for a resource that is there. It is
 	// observed as the active image the collector booked, because "active" is the
 	// only state a collector ever writes for an image. 2684354560 bytes are two
-	// and a half gibibytes exactly.
+	// and a half gibibytes exactly. The name and the OS release are booked where
+	// glance reports them as a non-empty string: the deactivated image carries an
+	// empty os_distro and a numeric os_version, and neither is booked.
 	assertObserved(t, observed,
 		`type=image id=0b1c2d3e-4f50-4617-8394-0516273849ab `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"size_gb":2.5} created=2026-03-01T12:00:00Z UTC deleted=none `+
+			`size={"name":"ubuntu-24.04-server-cloudimg-amd64","os_distro":"ubuntu","os_version":"24.04","size_gb":2.5} `+
+			`created=2026-03-01T12:00:00Z UTC deleted=none `+
 			`changed=2026-03-01T12:07:42Z UTC transitional=false`,
 		`type=image id=3e4f5061-7283-494a-b627-38495061728d `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"size_gb":5} created=2026-03-06T09:45:31Z UTC deleted=none `+
+			`size={"name":"rocky-9-generic-amd64","size_gb":5} `+
+			`created=2026-03-06T09:45:31Z UTC deleted=none `+
 			`changed=2026-08-10T17:02:14Z UTC transitional=false`)
+
+	// No mapped notification announces a rename or a change of the release, so
+	// the sync is the only source of either.
+	for _, resource := range observed {
+		if want := []string{"name", "os_distro", "os_version"}; !slices.Equal(resource.Unannounced, want) {
+			t.Errorf("image %s is observed with unannounced members %#v, want %#v",
+				resource.ResourceID, resource.Unannounced, want)
+		}
+	}
 }
 
 func TestOpenStackHoldsBackImagesGlanceNamesNoOwnerFor(t *testing.T) {
@@ -1676,7 +1900,8 @@ func TestOpenStackWalksTheImageListingPastTheOneItCannotPlace(t *testing.T) {
 	assertObserved(t, observed,
 		`type=image id=0b1c2d3e-4f50-4617-8394-0516273849ab `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"size_gb":2.5} created=2026-03-01T12:00:00Z UTC deleted=none `+
+			`size={"name":"ubuntu-24.04-server-cloudimg-amd64","size_gb":2.5} `+
+			`created=2026-03-01T12:00:00Z UTC deleted=none `+
 			`changed=2026-03-01T12:07:42Z UTC transitional=false`)
 }
 
@@ -1684,18 +1909,21 @@ func TestOpenStackWalksTheImageListingPastTheOneItCannotPlace(t *testing.T) {
 // observed.
 const hiddenImage = `type=image id=4f506172-8394-4a5b-9c6d-7e8f90a1b2c3 ` +
 	`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=active ` +
-	`size={"size_gb":1} created=2026-05-04T10:00:00Z UTC deleted=none ` +
+	`size={"name":"centos-stream-9-retired","size_gb":1} ` +
+	`created=2026-05-04T10:00:00Z UTC deleted=none ` +
 	`changed=2026-08-12T14:19:11Z UTC transitional=false`
 
 // visibleImages are the active images images.json holds, as they are observed.
 var visibleImages = []string{
 	`type=image id=0b1c2d3e-4f50-4617-8394-0516273849ab ` +
 		`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active ` +
-		`size={"size_gb":2.5} created=2026-03-01T12:00:00Z UTC deleted=none ` +
+		`size={"name":"ubuntu-24.04-server-cloudimg-amd64","os_distro":"ubuntu","os_version":"24.04","size_gb":2.5} ` +
+		`created=2026-03-01T12:00:00Z UTC deleted=none ` +
 		`changed=2026-03-01T12:07:42Z UTC transitional=false`,
 	`type=image id=3e4f5061-7283-494a-b627-38495061728d ` +
 		`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active ` +
-		`size={"size_gb":5} created=2026-03-06T09:45:31Z UTC deleted=none ` +
+		`size={"name":"rocky-9-generic-amd64","size_gb":5} ` +
+		`created=2026-03-06T09:45:31Z UTC deleted=none ` +
 		`changed=2026-08-10T17:02:14Z UTC transitional=false`,
 }
 
@@ -1972,11 +2200,13 @@ func TestOpenStackObservesLoadBalancersOnlyOnRequest(t *testing.T) {
 	})
 }
 
-// TestOpenStackMarksTheCountsOfALoadBalancerUnannounced pins which observations
-// name size members no notification carries. Octavia's notifications name
-// neither the listeners nor the pools of a load balancer, so a sync is their
-// only source; every other type's size is what the collector's events report.
-func TestOpenStackMarksTheCountsOfALoadBalancerUnannounced(t *testing.T) {
+// TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced pins which
+// observations name size members no notification carries. Octavia's
+// notifications name neither the listeners nor the pools of a load balancer, so
+// a sync is their only source, and no mapped notification announces a change to
+// the name or the OS release of an image. Every other member is what the
+// collector's events report.
+func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) {
 	cloud := newCloud(t)
 	cloud.serve(t, serversPath, "servers_page1.json", "servers_page2.json")
 	cloud.serve(t, volumesPath, "volumes.json")
@@ -1994,9 +2224,14 @@ func TestOpenStackMarksTheCountsOfALoadBalancerUnannounced(t *testing.T) {
 	seenTypes := map[string]int{}
 	for _, resource := range observed {
 		seenTypes[resource.ResourceType]++
+		// Every recorded server was booted from an image, whose id nova reports
+		// in every notification, so no instance names a member unannounced.
 		var want []string
-		if resource.ResourceType == "loadbalancer" {
+		switch resource.ResourceType {
+		case "loadbalancer":
 			want = []string{"listeners", "pools"}
+		case "image":
+			want = []string{"name", "os_distro", "os_version"}
 		}
 		if !slices.Equal(resource.Unannounced, want) || (want == nil) != (resource.Unannounced == nil) {
 			t.Errorf("%s %s is observed with unannounced members %#v, want %#v",
@@ -2079,7 +2314,7 @@ func TestOpenStackHoldsBackOnlyTheTypeWhoseListingBreaks(t *testing.T) {
 	assertObserved(t, observed,
 		`type=instance id=7f3a1c58-9d2b-4e17-8c6a-2b5d0e9f4a31 `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"disk_gb":30,"flavor":"m1.small","ram_gb":0.5,"vcpus":1} `+
+			`size={"disk_gb":30,"flavor":"m1.small","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":0.5,"vcpus":1} `+
 			`created=2026-07-14T09:12:33Z UTC deleted=none `+
 			`changed=2026-08-01T11:04:52Z UTC transitional=false`,
 		`type=volume id=5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64 `+
@@ -2130,11 +2365,13 @@ func TestOpenStackReportsWhatTheCloudAnsweredOnTheTypeThatFailed(t *testing.T) {
 	assertObserved(t, observed,
 		`type=image id=0b1c2d3e-4f50-4617-8394-0516273849ab `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"size_gb":2.5} created=2026-03-01T12:00:00Z UTC deleted=none `+
+			`size={"name":"ubuntu-24.04-server-cloudimg-amd64","os_distro":"ubuntu","os_version":"24.04","size_gb":2.5} `+
+			`created=2026-03-01T12:00:00Z UTC deleted=none `+
 			`changed=2026-03-01T12:07:42Z UTC transitional=false`,
 		`type=image id=3e4f5061-7283-494a-b627-38495061728d `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"size_gb":5} created=2026-03-06T09:45:31Z UTC deleted=none `+
+			`size={"name":"rocky-9-generic-amd64","size_gb":5} `+
+			`created=2026-03-06T09:45:31Z UTC deleted=none `+
 			`changed=2026-08-10T17:02:14Z UTC transitional=false`)
 }
 
@@ -2434,17 +2671,17 @@ func TestOpenStackHoldsBackInstancesWhenTheDeletedListingFails(t *testing.T) {
 	assertObserved(t, observed,
 		`type=instance id=7f3a1c58-9d2b-4e17-8c6a-2b5d0e9f4a31 `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-			`size={"disk_gb":30,"flavor":"m1.small","ram_gb":0.5,"vcpus":1} `+
+			`size={"disk_gb":30,"flavor":"m1.small","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":0.5,"vcpus":1} `+
 			`created=2026-07-14T09:12:33Z UTC deleted=none `+
 			`changed=2026-08-01T11:04:52Z UTC transitional=false`,
 		`type=instance id=2d8b6e10-4f3c-49a5-b7d2-6c1a8e5f0937 `+
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=shutoff `+
-			`size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `+
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1} `+
 			`created=2026-07-20T16:45:02Z UTC deleted=none `+
 			`changed=2026-08-09T05:22:10Z UTC transitional=false`,
 		`type=instance id=9c4f7a23-1e6d-4b80-95af-3d2c7b1e6048 `+
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=rescued `+
-			`size={"disk_gb":5,"flavor":"m1.tiny","ram_gb":1,"vcpus":1} `+
+			`size={"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1} `+
 			`created=2026-07-21T08:03:44Z UTC deleted=none `+
 			`changed=2026-08-12T13:57:01Z UTC transitional=false`,
 		`type=volume id=5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64 `+
@@ -2502,7 +2739,7 @@ func TestOpenStackEndsTheStreamWhenTheRunIsCancelled(t *testing.T) {
 		assertObserved(t, observed,
 			`type=instance id=7f3a1c58-9d2b-4e17-8c6a-2b5d0e9f4a31 `+
 				`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
-				`size={"disk_gb":30,"flavor":"m1.small","ram_gb":0.5,"vcpus":1} `+
+				`size={"disk_gb":30,"flavor":"m1.small","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":0.5,"vcpus":1} `+
 				`created=2026-07-14T09:12:33Z UTC deleted=none `+
 				`changed=2026-08-01T11:04:52Z UTC transitional=false`)
 		if requests := cloud.requestsTo(volumesPath); len(requests) != 0 {

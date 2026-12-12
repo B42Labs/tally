@@ -177,6 +177,34 @@ func TestRenderedPayloadsCarryTheRecordedMembers(t *testing.T) {
 	}
 }
 
+func TestResizePayloadNamesTheImageOfTheServer(t *testing.T) {
+	p := &project{id: "project-01", userID: "user-01"}
+	fromImage := &instance{id: "server-01", flavor: largeFlavor, imageID: "image-01"}
+	fromVolume := &instance{id: "server-02", flavor: largeFlavor, imageID: "image-01", bootVolume: &volume{}}
+
+	// A resize keeps the image, and every notification of it names the image the
+	// way the create does. A server booted from a volume names none.
+	for _, tc := range []struct {
+		inst *instance
+		want string
+	}{
+		{inst: fromImage, want: "http://glance." + testCloud + ".example:9292/images/image-01"},
+		{inst: fromVolume, want: ""},
+	} {
+		for _, state := range []string{"active", "resized"} {
+			payload := instanceResizePayload(p, tc.inst, state, testCloud)
+			if got := payload["image_ref_url"]; got != tc.want {
+				t.Errorf("the %s payload of %s names image_ref_url = %#v, want %q",
+					state, tc.inst.id, got, tc.want)
+			}
+			if create := instanceCreatePayload(p, tc.inst, testCloud); create["image_ref_url"] != payload["image_ref_url"] {
+				t.Errorf("the %s payload of %s names image_ref_url = %#v, and its create %#v",
+					state, tc.inst.id, payload["image_ref_url"], create["image_ref_url"])
+			}
+		}
+	}
+}
+
 // The members the payload builders of the billable month render. The catalogue
 // repeats them: nova sends the same server description before a create that it
 // sends with one, and cinder the same volume on an attach that it sends on a
@@ -195,9 +223,9 @@ var (
 	}
 	shelveMembers = append(slices.Clone(powerMembers), "ephemeral_gb", "root_gb")
 	resizeMembers = []string{
-		"availability_zone", "created_at", "display_name", "ephemeral_gb", "host", "instance_id",
-		"instance_type", "instance_type_id", "launched_at", "memory_mb", "root_gb", "state",
-		"state_description", "tenant_id", "user_id", "vcpus",
+		"availability_zone", "created_at", "display_name", "ephemeral_gb", "host", "image_ref_url",
+		"instance_id", "instance_type", "instance_type_id", "launched_at", "memory_mb", "root_gb",
+		"state", "state_description", "tenant_id", "user_id", "vcpus",
 	}
 	volumeCreateMembers = []string{
 		"availability_zone", "created_at", "display_name", "host", "launched_at",
@@ -209,7 +237,8 @@ var (
 	}
 	imageMembers = []string{
 		"checksum", "container_format", "created_at", "disk_format", "id", "min_disk", "min_ram",
-		"name", "owner", "protected", "size", "status", "updated_at", "virtual_size", "visibility",
+		"name", "owner", "properties.os_distro", "properties.os_version", "protected", "size",
+		"status", "updated_at", "virtual_size", "visibility",
 	}
 )
 

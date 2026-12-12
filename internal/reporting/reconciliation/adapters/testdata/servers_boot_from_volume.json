@@ -1,0 +1,230 @@
+{
+  "servers": [
+    {
+      "id": "0e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b",
+      "name": "from-image",
+      "status": "ACTIVE",
+      "tenant_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "created": "2026-07-01T08:00:00Z",
+      "updated": "2026-07-01T08:00:30Z",
+      "hostId": "5c1f9a3b7d2e4680a9c3b5d7e1f2a4c6",
+      "OS-EXT-STS:task_state": null,
+      "OS-EXT-STS:vm_state": "active",
+      "OS-EXT-STS:power_state": 1,
+      "OS-EXT-AZ:availability_zone": "nova",
+      "OS-SRV-USG:launched_at": "2026-07-01T08:00:00.000000",
+      "OS-SRV-USG:terminated_at": null,
+      "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+      "flavor": {
+        "id": "3e7c1a95-2d48-4b6f-8017-5a9c3e1d7b02",
+        "original_name": "m1.tiny",
+        "vcpus": 1,
+        "ram": 1024,
+        "disk": 5,
+        "ephemeral": 0,
+        "swap": 0,
+        "disabled": false,
+        "is_public": true,
+        "extra_specs": {}
+      },
+      "image": {
+        "id": "0b1c2d3e4f50461783940516273849ab"
+      },
+      "addresses": {
+        "private": [
+          {
+            "addr": "192.0.2.31",
+            "version": 4,
+            "OS-EXT-IPS:type": "fixed"
+          }
+        ]
+      },
+      "security_groups": [
+        {
+          "name": "default"
+        }
+      ],
+      "metadata": {}
+    },
+    {
+      "id": "1f2a3b4c-5d6e-4f70-9b8c-0d1e2f3a4b5c",
+      "name": "from-volume",
+      "status": "ACTIVE",
+      "tenant_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "created": "2026-07-02T08:00:00Z",
+      "updated": "2026-07-02T08:00:30Z",
+      "hostId": "5c1f9a3b7d2e4680a9c3b5d7e1f2a4c6",
+      "OS-EXT-STS:task_state": null,
+      "OS-EXT-STS:vm_state": "active",
+      "OS-EXT-STS:power_state": 1,
+      "OS-EXT-AZ:availability_zone": "nova",
+      "OS-SRV-USG:launched_at": "2026-07-02T08:00:00.000000",
+      "OS-SRV-USG:terminated_at": null,
+      "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+      "flavor": {
+        "id": "3e7c1a95-2d48-4b6f-8017-5a9c3e1d7b02",
+        "original_name": "m1.tiny",
+        "vcpus": 1,
+        "ram": 1024,
+        "disk": 5,
+        "ephemeral": 0,
+        "swap": 0,
+        "disabled": false,
+        "is_public": true,
+        "extra_specs": {}
+      },
+      "image": "",
+      "addresses": {
+        "private": [
+          {
+            "addr": "192.0.2.32",
+            "version": 4,
+            "OS-EXT-IPS:type": "fixed"
+          }
+        ]
+      },
+      "security_groups": [
+        {
+          "name": "default"
+        }
+      ],
+      "metadata": {}
+    },
+    {
+      "id": "2a3b4c5d-6e7f-4081-ac9d-1e2f3a4b5c6d",
+      "name": "from-blank-volume",
+      "status": "ACTIVE",
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "created": "2026-07-03T08:00:00Z",
+      "updated": "2026-07-03T08:00:30Z",
+      "hostId": "5c1f9a3b7d2e4680a9c3b5d7e1f2a4c6",
+      "OS-EXT-STS:task_state": null,
+      "OS-EXT-STS:vm_state": "active",
+      "OS-EXT-STS:power_state": 1,
+      "OS-EXT-AZ:availability_zone": "nova",
+      "OS-SRV-USG:launched_at": "2026-07-03T08:00:00.000000",
+      "OS-SRV-USG:terminated_at": null,
+      "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+      "flavor": {
+        "id": "3e7c1a95-2d48-4b6f-8017-5a9c3e1d7b02",
+        "original_name": "m1.tiny",
+        "vcpus": 1,
+        "ram": 1024,
+        "disk": 5,
+        "ephemeral": 0,
+        "swap": 0,
+        "disabled": false,
+        "is_public": true,
+        "extra_specs": {}
+      },
+      "image": "",
+      "addresses": {
+        "private": [
+          {
+            "addr": "192.0.2.33",
+            "version": 4,
+            "OS-EXT-IPS:type": "fixed"
+          }
+        ]
+      },
+      "security_groups": [
+        {
+          "name": "default"
+        }
+      ],
+      "metadata": {}
+    },
+    {
+      "id": "3b4c5d6e-7f80-4192-bdae-2f3a4b5c6d7e",
+      "name": "from-volume-unreported-root",
+      "status": "ACTIVE",
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "created": "2026-07-04T08:00:00Z",
+      "updated": "2026-07-04T08:00:30Z",
+      "hostId": "5c1f9a3b7d2e4680a9c3b5d7e1f2a4c6",
+      "OS-EXT-STS:task_state": null,
+      "OS-EXT-STS:vm_state": "active",
+      "OS-EXT-STS:power_state": 1,
+      "OS-EXT-AZ:availability_zone": "nova",
+      "OS-SRV-USG:launched_at": "2026-07-04T08:00:00.000000",
+      "OS-SRV-USG:terminated_at": null,
+      "flavor": {
+        "id": "3e7c1a95-2d48-4b6f-8017-5a9c3e1d7b02",
+        "original_name": "m1.tiny",
+        "vcpus": 1,
+        "ram": 1024,
+        "disk": 5,
+        "ephemeral": 0,
+        "swap": 0,
+        "disabled": false,
+        "is_public": true,
+        "extra_specs": {}
+      },
+      "image": "",
+      "addresses": {
+        "private": [
+          {
+            "addr": "192.0.2.34",
+            "version": 4,
+            "OS-EXT-IPS:type": "fixed"
+          }
+        ]
+      },
+      "security_groups": [
+        {
+          "name": "default"
+        }
+      ],
+      "metadata": {}
+    },
+    {
+      "id": "4c5d6e7f-8091-42a3-8ebf-3a4b5c6d7e8f",
+      "name": "from-volume-unlisted-root",
+      "status": "ACTIVE",
+      "tenant_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "created": "2026-07-05T08:00:00Z",
+      "updated": "2026-07-05T08:00:30Z",
+      "hostId": "5c1f9a3b7d2e4680a9c3b5d7e1f2a4c6",
+      "OS-EXT-STS:task_state": null,
+      "OS-EXT-STS:vm_state": "active",
+      "OS-EXT-STS:power_state": 1,
+      "OS-EXT-AZ:availability_zone": "nova",
+      "OS-SRV-USG:launched_at": "2026-07-05T08:00:00.000000",
+      "OS-SRV-USG:terminated_at": null,
+      "OS-EXT-SRV-ATTR:root_device_name": "/dev/vda",
+      "flavor": {
+        "id": "3e7c1a95-2d48-4b6f-8017-5a9c3e1d7b02",
+        "original_name": "m1.tiny",
+        "vcpus": 1,
+        "ram": 1024,
+        "disk": 5,
+        "ephemeral": 0,
+        "swap": 0,
+        "disabled": false,
+        "is_public": true,
+        "extra_specs": {}
+      },
+      "image": "",
+      "addresses": {
+        "private": [
+          {
+            "addr": "192.0.2.35",
+            "version": 4,
+            "OS-EXT-IPS:type": "fixed"
+          }
+        ]
+      },
+      "security_groups": [
+        {
+          "name": "default"
+        }
+      ],
+      "metadata": {}
+    }
+  ]
+}

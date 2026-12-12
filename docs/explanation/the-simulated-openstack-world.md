@@ -284,7 +284,8 @@ Nine steps send a `.start` five seconds before their `.end`:
 `compute.instance.shelve_offload`, `compute.instance.unshelve`, and
 `volume.resize`. The collector books every one of those `.end`s except
 `compute.instance.resize.end`, which still carries the flavor the server is
-leaving. `volume.transfer.accept.start` comes one second before its `.end`. That
+leaving. Every notification of a resize carries the `image_ref_url` of the
+create, because a resize keeps the image. `volume.transfer.accept.start` comes one second before its `.end`. That
 the catalogue carries both halves of every such step is the author's decision of
 2026-08-30.
 
@@ -304,7 +305,10 @@ attach books the volume `in-use` and the detach books it `available`.
 An image is prepared before its upload and activated after it. `image.prepare`
 at -1 is the image while its content is still arriving, the one notification
 about it that carries neither a size nor a checksum, and `image.activate` at +1
-repeats the payload of the upload unchanged.
+repeats the payload of the upload unchanged. The upload names the release of the
+image in its `properties`: `debian` `13` for `debian-13-golden`, `ubuntu`
+`24.04` for `ubuntu-24.04` and `ubuntu-24.04-ci`, and `gardenlinux` `1592.4` for
+`gardenlinux-1592.4`.
 
 ### A shoot's infrastructure
 
@@ -613,10 +617,12 @@ are `active` from their create to their delete.
 
 The size is the simulator's own view of the resource, written as JSON numbers
 that carry every digit. An instance holds `vcpus`, `ram_gb` (the reported memory
-in MiB over 1024), `disk_gb` (the root disk plus the ephemeral one), and
-`flavor`; a volume `size_gb` and `type`; an image `size_gb`, its bytes over
+in MiB over 1024), `disk_gb` (the root disk plus the ephemeral one), `flavor`,
+and `image_id`, the image it boots from, which an instance booted from a volume
+leaves out; a volume `size_gb` and `type`; an image `size_gb`, its bytes over
 2^30, which is exact because every image size is a whole number of quarter
-gibibytes; a floating IP `ip_version` 4. A load balancer holds `listeners` and
+gibibytes, its `name`, and the `os_distro` and `os_version` its upload names; a
+floating IP `ip_version` 4. A load balancer holds `listeners` and
 `pools`: 0 and 0 from its create and, from its update on, the counts the cloud
 holds, which no notification states. It is the one resource type whose oracle
 says more than the bus does: `TestOracleAgreesWithTheEngineFold` holds it to the
@@ -691,9 +697,10 @@ not read, and one that leaves a member it does read unstated. The last of the
 three is the one nothing else would catch, because JSON leaves an absent member
 at its zero value: an oracle without its sizes would be compared, and every
 `time_gauge` dimension of every priced resource would come out as a difference
-the engine did not cause. This build is at format 5, which books the attach
-and the detach of a volume, so a file an earlier build wrote at format 4 is
-refused rather than compared.
+the engine did not cause. This build is at format 6, which adds `image_id` to
+the size of an instance booted from an image and `name`, `os_distro`, and
+`os_version` to the size of an image, so a file an earlier build wrote at format
+5 is refused rather than compared.
 
 ## The fault switches
 

@@ -48,7 +48,7 @@ func spanInstance(id, workload string, from time.Time, states ...string) OracleR
 	for _, state := range states {
 		to := from.Add(4 * time.Hour)
 		intervals = append(intervals, OracleInterval{
-			From: from, To: to, State: state, ProjectID: cloudTenant, Size: instanceSizeOf(largeFlavor),
+			From: from, To: to, State: state, ProjectID: cloudTenant, Size: instanceSizeOf(largeFlavor, ""),
 		})
 		from = to
 	}
@@ -458,15 +458,15 @@ func TestTrafficRowsStateEveryInterval(t *testing.T) {
 		Intervals: []OracleInterval{
 			{
 				From: day.Add(8 * time.Hour), To: day.Add(10*time.Hour + time.Minute),
-				State: stateActive, ProjectID: cloudTenant, Size: instanceSizeOf(largeFlavor),
+				State: stateActive, ProjectID: cloudTenant, Size: instanceSizeOf(largeFlavor, ""),
 			},
 			{
 				From: day.Add(10*time.Hour + time.Minute), To: day.Add(10*time.Hour + 2*time.Minute),
-				State: stateActive, ProjectID: cloudTenant, Size: instanceSizeOf(flavors[0]),
+				State: stateActive, ProjectID: cloudTenant, Size: instanceSizeOf(flavors[0], ""),
 			},
 			{
 				From: day.Add(10*time.Hour + 2*time.Minute), To: day.Add(14 * time.Hour),
-				State: stateActive, ProjectID: cloudTenant, Size: instanceSizeOf(largeFlavor),
+				State: stateActive, ProjectID: cloudTenant, Size: instanceSizeOf(largeFlavor, ""),
 			},
 		},
 	}
@@ -834,7 +834,7 @@ func TestInventoryNamesTheExportersLabels(t *testing.T) {
 		}},
 		Oracle: testOracle(
 			oneResource(typeInstance, "srv-1", cloudDay(2), cloudDay(4), stateShutoff,
-				instanceSizeOf(largeFlavor)),
+				instanceSizeOf(largeFlavor, "")),
 			oneResource(typeVolume, "vol-1", cloudDay(2), cloudDay(4), stateInUse,
 				volumeSizeOf(&volume{sizeGB: 100, volumeType: "ssd"})),
 			oneResource(typeImage, "img-1", cloudDay(2), cloudDay(4), stateActive,
