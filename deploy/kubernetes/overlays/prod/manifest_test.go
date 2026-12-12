@@ -762,10 +762,23 @@ func TestTheConsoleConnectionExampleNamesTheConsoleRole(t *testing.T) {
 	// answers 503 while the pod reports ready. The placeholder is replaced by a
 	// hex value as the operator's is, because net/url refuses < and > in a
 	// password.
-	const (
-		example  = "secrets/tally-console-db.env.example"
-		password = "0a1b"
-	)
+	assertConnectionExampleNamesTheRole(t, "secrets/tally-console-db.env.example", "tally_console")
+}
+
+func TestTheReportingEngineConnectionExampleNamesTheReportingRole(t *testing.T) {
+	// The same for the Reporting API: a URL naming another role, host or
+	// database is one it reads the engine database with, and every rated cost
+	// operation answers 500 while the pod reports ready.
+	assertConnectionExampleNamesTheRole(t, "secrets/tally-reporting-engine-db.env.example", "tally_reporting")
+}
+
+// assertConnectionExampleNamesTheRole checks that the db-url of an example,
+// its placeholder filled, connects to the engine database as role with the
+// password put in place of the placeholder.
+func assertConnectionExampleNamesTheRole(t *testing.T, example, role string) {
+	t.Helper()
+
+	const password = "0a1b"
 
 	raw, err := os.ReadFile(example)
 	if err != nil {
@@ -781,7 +794,7 @@ func TestTheConsoleConnectionExampleNamesTheConsoleRole(t *testing.T) {
 	}
 	got, _ := u.User.Password()
 	for _, c := range []struct{ what, got, want string }{
-		{"role", u.User.Username(), "tally_console"},
+		{"role", u.User.Username(), role},
 		{"password", got, password},
 		{"host", u.Hostname(), "timescaledb"},
 		{"database", strings.TrimPrefix(u.Path, "/"), "tally_engine"},

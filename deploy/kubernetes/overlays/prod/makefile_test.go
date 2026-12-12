@@ -7,7 +7,9 @@
 // clouds config that names another cloud than the collector applies as well,
 // and every sync is answered 404. A console connection string without the
 // password the migration Job sets on the console's role applies too, and every
-// page that reads the engine database answers 503. Two images at two tags
+// page that reads the engine database answers 503; the Reporting API's
+// connection to the engine database fails the same way, with a 500 on every
+// rated cost operation. Two images at two tags
 // leave one of them under the manifests of another release. The targets run in
 // a throwaway Git repository with an empty kubeconfig and a context nothing
 // names, so a guard that lets one through fails at kubectl rather than at a
@@ -138,6 +140,9 @@ func TestProdUpRefusesASecretThatIsNotFilledIn(t *testing.T) {
 		// beside the role's password.
 		{"a missing console credential", "tally-console-auth.env", "", "tally-console-auth.env is missing"},
 		{"a console connection missing", "tally-console-db.env", "password=0a1b\n", "tally-console-db.env lacks db-url"},
+		// The file a deployment from before the Reporting API served rated
+		// cost lacks.
+		{"a missing reporting engine connection", "tally-reporting-engine-db.env", "", "tally-reporting-engine-db.env is missing"},
 		{"an empty value", "tally-grafana.env", "admin-password=\n", "tally-grafana.env leaves admin-password empty or on a placeholder"},
 		{"a value of blanks", "tally-vm-admin.env", "delete-auth-key=  \n", "tally-vm-admin.env leaves delete-auth-key empty or on a placeholder"},
 		{
@@ -194,15 +199,30 @@ func TestProdUpRefusesAConsoleConnectionWithoutItsPassword(t *testing.T) {
 	// and every page that reads the engine database answers 503. A password a
 	// URL has to encode fails the same way, because db-url carries it
 	// unencoded.
-	const file = "tally-console-db.env"
+	assertProdUpRefusesAConnectionWithoutItsPassword(t, "tally-console-db.env", "tally_console")
+}
+
+func TestProdUpRefusesAReportingEngineConnectionWithoutItsPassword(t *testing.T) {
+	// The same pair for the Reporting API: Job tally-migrate sets the password
+	// of tally_reporting from password, and the Reporting API reads the engine
+	// database with db-url. A db-url with another password applies, the pod
+	// reports Ready because readiness does not read the engine database, and
+	// every rated cost operation answers 500.
+	assertProdUpRefusesAConnectionWithoutItsPassword(t, "tally-reporting-engine-db.env", "tally_reporting")
+}
+
+// assertProdUpRefusesAConnectionWithoutItsPassword runs make prod-up over a
+// secret file whose db-url does not carry its password as role, or whose
+// password a URL has to encode, and over two that are right.
+func assertProdUpRefusesAConnectionWithoutItsPassword(t *testing.T, file, role string) {
+	t.Helper()
+
 	content := func(password, inURL string) string {
 		return "password=" + password + "\n" +
-			"db-url=postgres://tally_console:" + inURL + "@timescaledb:5432/tally_engine?sslmode=disable\n"
+			"db-url=postgres://" + role + ":" + inURL + "@timescaledb:5432/tally_engine?sslmode=disable\n"
 	}
-	const (
-		notTheURL = "tally-console-db.env carries a db-url that is not postgres://tally_console:<password>@... with the value of password"
-		encoded   = "tally-console-db.env holds a password with a character db-url would have to encode"
-	)
+	notTheURL := file + " carries a db-url that is not postgres://" + role + ":<password>@... with the value of password"
+	encoded := file + " holds a password with a character db-url would have to encode"
 	cases := []struct {
 		name, content, want string
 	}{
@@ -215,7 +235,7 @@ func TestProdUpRefusesAConsoleConnectionWithoutItsPassword(t *testing.T) {
 		},
 		{
 			"a db-url in keyword/value form",
-			"password=0a1b\ndb-url=host=timescaledb user=tally_console password=0a1b dbname=tally_engine\n",
+			"password=0a1b\ndb-url=host=timescaledb user=" + role + " password=0a1b dbname=tally_engine\n",
 			notTheURL,
 		},
 		{"a slash in the password", content("0a/1b", "0a/1b"), encoded},
@@ -242,7 +262,7 @@ func TestProdUpRefusesAConsoleConnectionWithoutItsPassword(t *testing.T) {
 		{"a password of the characters a URL leaves unencoded", content("0a-1b.2c_3d~4E", "0a-1b.2c_3d~4E")},
 		{
 			"the postgresql scheme in db-url",
-			"password=0a1b\ndb-url=postgresql://tally_console:0a1b@db.example.net:5432/tally_engine?sslmode=require\n",
+			"password=0a1b\ndb-url=postgresql://" + role + ":0a1b@db.example.net:5432/tally_engine?sslmode=require\n",
 		},
 	}
 	for _, tc := range passes {

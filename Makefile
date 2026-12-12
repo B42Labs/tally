@@ -270,6 +270,10 @@ TALLY_DEV_ENGINE_DB_URL ?= postgres://tally:tally-dev-password@db.tally.127-0-0-
 # unencoded, so keep it to letters, digits and -_.~
 TALLY_DEV_CONSOLE_DB_PASSWORD ?= tally-dev-password
 
+# The password `make migrate` sets on tally_reporting, which the db-url literal
+# of tally-reporting-engine-db in the dev overlay carries, unencoded as well.
+TALLY_DEV_REPORTING_ROLE_PASSWORD ?= tally-dev-password
+
 # What `demo` prepares. The month is the one the tutorials pin, so a console
 # demo shows the numbers the documentation describes, and it stays a past month
 # whatever today is, which is what the engine bills. It names the simulated
@@ -1030,12 +1034,15 @@ check-alerting:
 # that ConfigMap existed needs one `make down && make up` before the second line
 # below succeeds. The third line creates tally_console, the role the console
 # reads the engine's database as, or sets its password; it needs engine
-# migration 3, which the line before it applies.
-## migrate: apply the reporting and the engine migration chains and set the console's database role
+# migration 3, which the line before it applies. The fourth does the same for
+# tally_reporting, the role the Reporting API reads rated cost as; it needs
+# engine migration 4.
+## migrate: apply the reporting and the engine migration chains and set the database roles of the console and the Reporting API
 migrate:
 	TALLY_REPORTING_DB_URL='$(TALLY_DEV_DB_URL)' go run ./cmd/tally-reporting-admin migrate
 	TALLY_ENGINE_DB_URL='$(TALLY_DEV_ENGINE_DB_URL)' go run ./cmd/tally-engine migrate
 	TALLY_ENGINE_DB_URL='$(TALLY_DEV_ENGINE_DB_URL)' TALLY_ENGINE_CONSOLE_PASSWORD='$(TALLY_DEV_CONSOLE_DB_PASSWORD)' go run ./cmd/tally-engine ensure-console-role
+	TALLY_ENGINE_DB_URL='$(TALLY_DEV_ENGINE_DB_URL)' TALLY_ENGINE_REPORTING_ROLE_PASSWORD='$(TALLY_DEV_REPORTING_ROLE_PASSWORD)' go run ./cmd/tally-engine ensure-reporting-role
 
 # prod-addons installs the two add-ons from their Helm charts, at the versions
 # `up` applies the release manifests of. Envoy Gateway goes first: its chart
@@ -1077,6 +1084,9 @@ prod-addons:
 # URL has to encode fails the same way, because db-url carries it unencoded.
 # Both are refused. The check reads db-url as a postgres:// or postgresql://
 # URL as tally_console, so a db-url in keyword/value form is refused too.
+# tally-reporting-engine-db.env is checked the same way with the role
+# tally_reporting: a db-url there with another password leaves the Reporting
+# API ready and answers every rated cost operation 500.
 #
 # The cloud of the collector is checked the same way, because an empty one
 # applies quietly too: the pod exits with "checking the configuration:
@@ -1115,14 +1125,17 @@ prod-up:
 		keys="$$({ grep -E '^[^#=]+=([[:space:]]*$$|.*<[a-z-]+>)' "$$file" || [ $$? -eq 1 ]; } | cut -d= -f1 | tr '\n' ' ')"; \
 		[ -z "$$keys" ] || { echo "ERROR: $$file leaves $${keys% } empty or on a placeholder; fill every value" >&2; exit 1; }; \
 	done
-	@file='$(PROD_OVERLAY)/secrets/tally-console-db.env'; \
-	password="$$(sed -n 's/^password=//p' "$$file")"; \
-	url="$$(sed -n 's/^db-url=//p' "$$file")"; \
-	case "$$password" in *[!A-Za-z0-9._~-]*) echo "ERROR: $$file holds a password with a character db-url would have to encode; generate it with openssl rand -hex 32" >&2; exit 1 ;; esac; \
-	case "$$url" in \
-		postgres://tally_console:"$$password"@*|postgresql://tally_console:"$$password"@*) ;; \
-		*) echo "ERROR: $$file carries a db-url that is not postgres://tally_console:<password>@... with the value of password; Job tally-migrate sets that value on tally_console and the console connects with db-url, so put it in both" >&2; exit 1 ;; \
-	esac
+	@for entry in 'tally-console-db:tally_console:the console' 'tally-reporting-engine-db:tally_reporting:the Reporting API'; do \
+		file='$(PROD_OVERLAY)/secrets/'"$${entry%%:*}"'.env'; \
+		rest="$${entry#*:}"; role="$${rest%%:*}"; reader="$${rest#*:}"; \
+		password="$$(sed -n 's/^password=//p' "$$file")"; \
+		url="$$(sed -n 's/^db-url=//p' "$$file")"; \
+		case "$$password" in *[!A-Za-z0-9._~-]*) echo "ERROR: $$file holds a password with a character db-url would have to encode; generate it with openssl rand -hex 32" >&2; exit 1 ;; esac; \
+		case "$$url" in \
+			postgres://"$$role":"$$password"@*|postgresql://"$$role":"$$password"@*) ;; \
+			*) echo "ERROR: $$file carries a db-url that is not postgres://$$role:<password>@... with the value of password; Job tally-migrate sets that value on $$role and $$reader connects with db-url, so put it in both" >&2; exit 1 ;; \
+		esac; \
+	done
 	@settings='$(PROD_OVERLAY)/collector.env'; \
 	[ -f "$$settings" ] || { echo "ERROR: $$settings is missing; it names the cloud the collector reports under" >&2; exit 1; }; \
 	grep -Eq '^TALLY_OSC_CLOUD=[^[:space:]]+$$' "$$settings" || { echo "ERROR: $$settings leaves TALLY_OSC_CLOUD empty or with whitespace around it; set it to the cloud the ingest credential is issued for" >&2; exit 1; }

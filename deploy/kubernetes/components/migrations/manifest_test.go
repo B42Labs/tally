@@ -1,6 +1,7 @@
 // This file pins the migration Job's contract with the two binaries, with the
-// Secret it reads both connection strings from, with the Secret of the
-// console's password and with the Service of the base it waits for. It fails
+// Secret it reads both connection strings from, with the Secrets of the
+// passwords of the console and of the Reporting API, and with the Service of
+// the base it waits for. It fails
 // quietly: the engine chain applied first runs before the reporting chain it
 // reads through, the role step run before the engine chain grants a group role
 // that is not there yet, a *_FILE path that stopped matching its mount fails
@@ -38,6 +39,11 @@ const (
 	// rotation does not roll the database.
 	consoleRole   = "console-role"
 	consoleSecret = "tally-console-db"
+
+	// The container that sets the Reporting API's login role, and the Secret
+	// of its password, apart from tally-db for the same reason.
+	reportingRole   = "reporting-role"
+	reportingSecret = "tally-reporting-engine-db"
 
 	// The file of the base that declares the Service the Job waits for.
 	timescaleDBFile = "../../base/timescaledb/timescaledb.yaml"
@@ -194,16 +200,16 @@ func TestTheReportingChainIsAppliedBeforeTheEngineChain(t *testing.T) {
 	// them, so their order is the order of the chains. The reporting chain goes
 	// first, as make migrate applies it, and both go after the wait: a chain
 	// that starts before the database answers fails the pod, and the Job
-	// spends a retry on it. The role step runs last, because it grants the
-	// group role engine migration 3 creates.
+	// spends a retry on it. The role steps run last, because they grant the
+	// group roles engine migrations 3 and 4 create.
 	pod := podOf(t)
 
 	var names []string
 	for _, c := range pod.InitContainers {
 		names = append(names, c.Name)
 	}
-	if want := []string{"wait-for-timescaledb", chains[0].container, chains[1].container}; !slices.Equal(names, want) {
-		t.Errorf("the init containers are %v, want %v in that order: the wait, then the reporting chain, then the engine chain", names, want)
+	if want := []string{"wait-for-timescaledb", chains[0].container, chains[1].container, reportingRole}; !slices.Equal(names, want) {
+		t.Errorf("the init containers are %v, want %v in that order: the wait, then the reporting chain, then the engine chain, then the Reporting API's role step", names, want)
 	}
 	if len(pod.Containers) != 1 || pod.Containers[0].Name != consoleRole {
 		t.Errorf("the Job runs %d containers, the first named %q, want the one container %s, which runs after every init container",
@@ -282,13 +288,32 @@ func TestTheConsoleRoleIsSetFromItsOwnSecret(t *testing.T) {
 	// engine chain does, and the console's password from a Secret of its own.
 	// The same three things have to agree for the password as for a connection
 	// string, and the plain variable beside its *_FILE companion is refused.
+	assertRoleStep(t, consoleRole, "ensure-console-role",
+		consoleSecret, "TALLY_ENGINE_CONSOLE_PASSWORD_FILE", "TALLY_ENGINE_CONSOLE_PASSWORD")
+}
+
+func TestTheReportingRoleIsSetFromItsOwnSecret(t *testing.T) {
+	// The Reporting API's role step is the console's for another role: the
+	// engine's connection string from tally-db, and the password of
+	// tally_reporting from a Secret of its own, whose db-url the Reporting API
+	// reads the engine database with.
+	assertRoleStep(t, reportingRole, "ensure-reporting-role",
+		reportingSecret, "TALLY_ENGINE_REPORTING_ROLE_PASSWORD_FILE", "TALLY_ENGINE_REPORTING_ROLE_PASSWORD")
+}
+
+// assertRoleStep checks one role step: its image and subcommand, and that the
+// engine's connection string and the password reach the variables that name
+// them, each from its own Secret.
+func assertRoleStep(t *testing.T, name, subcommand, passwordSecret, variable, plain string) {
+	t.Helper()
+
 	pod := podOf(t)
-	c := containerNamed(t, pod, consoleRole)
+	c := containerNamed(t, pod, name)
 
 	if c.Image != "tally-engine:dev" {
 		t.Errorf("container %s runs %q, want tally-engine:dev, the image an overlay's images entry maps to the release", c.Name, c.Image)
 	}
-	if want := []string{"ensure-console-role"}; !slices.Equal(c.Args, want) || len(c.Command) != 0 {
+	if want := []string{subcommand}; !slices.Equal(c.Args, want) || len(c.Command) != 0 {
 		t.Errorf("container %s runs the command %v with the arguments %v, want the image's entrypoint with %v",
 			c.Name, c.Command, c.Args, want)
 	}
@@ -298,7 +323,7 @@ func TestTheConsoleRoleIsSetFromItsOwnSecret(t *testing.T) {
 		keys                         []string
 	}{
 		{dbSecret, "TALLY_ENGINE_DB_URL_FILE", "TALLY_ENGINE_DB_URL", "engine-db-url", []string{"db-url", "engine-db-url"}},
-		{consoleSecret, "TALLY_ENGINE_CONSOLE_PASSWORD_FILE", "TALLY_ENGINE_CONSOLE_PASSWORD", "password", []string{"password"}},
+		{passwordSecret, variable, plain, "password", []string{"password"}},
 	} {
 		t.Run(tc.variable, func(t *testing.T) {
 			i := slices.IndexFunc(pod.Volumes, func(v volume) bool { return v.Secret.SecretName == tc.secret })
@@ -403,10 +428,10 @@ func TestAFailedMigrationIsRetriedAndNeverKilled(t *testing.T) {
 func TestTheJobIsConfinedToWhatItNeeds(t *testing.T) {
 	// The images end in distroless nonroot with USER nonroot:nonroot, which
 	// names an identity and nothing else. This pod mounts the connection
-	// strings of both database owners and the console's password, so what a
-	// bug in a binary reaches is what these fields decide. Without a request the pod is BestEffort, and an
-	// eviction in the middle of migration 9 leaves the index the how-to drops by
-	// hand.
+	// strings of both database owners and the passwords of two login roles,
+	// so what a bug in a binary reaches is what these fields decide. Without a
+	// request the pod is BestEffort, and an eviction in the middle of
+	// migration 9 leaves the index the how-to drops by hand.
 	pod := podOf(t)
 
 	if automount := pod.AutomountServiceAccountToken; automount == nil || *automount {
@@ -425,8 +450,8 @@ func TestTheJobIsConfinedToWhatItNeeds(t *testing.T) {
 	}
 
 	all := append(slices.Clone(pod.InitContainers), pod.Containers...)
-	if len(all) != 4 {
-		t.Fatalf("the pod runs %d containers, want the wait, the two chains and the role step", len(all))
+	if len(all) != 5 {
+		t.Fatalf("the pod runs %d containers, want the wait, the two chains and the two role steps", len(all))
 	}
 	for _, c := range all {
 		t.Run(c.Name, func(t *testing.T) {

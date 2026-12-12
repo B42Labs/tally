@@ -113,6 +113,10 @@ const (
 	consoleUser       = "tally"
 	consolePassword   = "tally-dev-console-password"
 
+	// The Secret the overlay generates for the Reporting API's read of the
+	// engine database.
+	reportingEngineDBSecret = "tally-reporting-engine-db"
+
 	// The address `make up` and `make demo` print: the hostname this overlay
 	// patches into HTTPRoute console, on the port 8443 kind publishes.
 	consoleURL = "https://console.tally.127-0-0-1.nip.io:8443"
@@ -121,6 +125,10 @@ const (
 // consolePasswordRe is the Makefile line that names the password `make
 // migrate` sets on tally_console.
 var consolePasswordRe = regexp.MustCompile(`(?m)^TALLY_DEV_CONSOLE_DB_PASSWORD \?= (\S+)$`)
+
+// reportingPasswordRe is the Makefile line that names the password `make
+// migrate` sets on tally_reporting.
+var reportingPasswordRe = regexp.MustCompile(`(?m)^TALLY_DEV_REPORTING_ROLE_PASSWORD \?= (\S+)$`)
 
 // scrapeConfig is the part of a scrape file these tests assert over. yaml.v3
 // ignores every field not named here, so the discovered jobs decode to their
@@ -699,30 +707,48 @@ func TestTheConsoleConnectsAsTheRoleMakeMigrateSets(t *testing.T) {
 	// TALLY_DEV_CONSOLE_DB_PASSWORD. A literal with another password, another
 	// role or another database leaves every page that reads the engine database
 	// on a 503 while the pod reports ready.
-	raw := secretLiteral(t, kustomizationOf(t), consoleDBSecret, "db-url")
+	assertConnectsAsTheRoleMakeMigrateSets(t, consoleDBSecret, "tally_console", consolePasswordRe)
+}
+
+func TestTheReportingAPIConnectsAsTheRoleMakeMigrateSets(t *testing.T) {
+	// make migrate sets the password of tally_reporting to
+	// TALLY_DEV_REPORTING_ROLE_PASSWORD. A literal with another password,
+	// another role or another database answers every rated cost operation 500
+	// while the pod reports ready, because readiness does not read the engine
+	// database.
+	assertConnectsAsTheRoleMakeMigrateSets(t, reportingEngineDBSecret, "tally_reporting", reportingPasswordRe)
+}
+
+// assertConnectsAsTheRoleMakeMigrateSets checks that the db-url literal of a
+// generated Secret connects to the engine database as role, with the password
+// the Makefile line passwordRe matches.
+func assertConnectsAsTheRoleMakeMigrateSets(t *testing.T, secret, role string, passwordRe *regexp.Regexp) {
+	t.Helper()
+
+	raw := secretLiteral(t, kustomizationOf(t), secret, "db-url")
 	u, err := url.Parse(raw)
 	if err != nil {
-		t.Fatalf("the db-url literal of %s is no URL: %v", consoleDBSecret, err)
+		t.Fatalf("the db-url literal of %s is no URL: %v", secret, err)
 	}
 
 	makefile, err := os.ReadFile(makefileFile)
 	if err != nil {
 		t.Fatalf("reading %s: %v", makefileFile, err)
 	}
-	match := consolePasswordRe.FindSubmatch(makefile)
+	match := passwordRe.FindSubmatch(makefile)
 	if match == nil {
-		t.Fatalf("%s has no line matching %s, which names the password make migrate sets", makefileFile, consolePasswordRe)
+		t.Fatalf("%s has no line matching %s, which names the password make migrate sets", makefileFile, passwordRe)
 	}
 
 	password, _ := u.User.Password()
 	for _, c := range []struct{ what, got, want string }{
-		{"role", u.User.Username(), "tally_console"},
+		{"role", u.User.Username(), role},
 		{"password", password, string(match[1])},
 		{"host", u.Hostname(), "timescaledb"},
 		{"database", strings.TrimPrefix(u.Path, "/"), "tally_engine"},
 	} {
 		if c.got != c.want {
-			t.Errorf("the db-url literal of %s names the %s %q, want %q", consoleDBSecret, c.what, c.got, c.want)
+			t.Errorf("the db-url literal of %s names the %s %q, want %q", secret, c.what, c.got, c.want)
 		}
 	}
 }

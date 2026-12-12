@@ -52,12 +52,21 @@ spec:
               value: /run/secrets/tally/db-url
             - name: TALLY_REPORTING_INTERNAL_TOKEN_FILE
               value: /run/secrets/tally-internal/token
+            # The engine database as tally_reporting, the role that only
+            # selects, which is what the rated cost operations read. The
+            # Secret is not tally-db: TimescaleDB mounts that one, and a
+            # rotation of this password must not roll the database.
+            - name: TALLY_REPORTING_ENGINE_DB_URL_FILE
+              value: /run/secrets/tally-reporting-engine/db-url
           volumeMounts:
             - name: db-credentials
               mountPath: /run/secrets/tally
               readOnly: true
             - name: internal-token
               mountPath: /run/secrets/tally-internal
+              readOnly: true
+            - name: reporting-engine-credentials
+              mountPath: /run/secrets/tally-reporting-engine
               readOnly: true
           # Both probes check the database, and the handler gives that check two
           # seconds. The kubelet's own default is one, so without a longer
@@ -90,6 +99,12 @@ spec:
             items:
               - key: token
                 path: token
+        - name: reporting-engine-credentials
+          secret:
+            secretName: tally-reporting-engine-db
+            items:
+              - key: db-url
+                path: db-url
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute

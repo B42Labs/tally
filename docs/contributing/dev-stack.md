@@ -434,7 +434,7 @@ The table below is rendered from the `## target: description` comments of the
 | `lint` | run golangci-lint |
 | `fmt` | format every Go file with gofumpt, through golangci-lint's formatter |
 | `check-alerting` | validate the alert rules and the Alertmanager config |
-| `migrate` | apply the reporting and the engine migration chains and set the console's database role |
+| `migrate` | apply the reporting and the engine migration chains and set the database roles of the console and the Reporting API |
 | `prod-addons` | install Envoy Gateway and cert-manager on the cluster PROD_CONTEXT names |
 | `prod-up` | deploy the prod overlay to the cluster PROD_CONTEXT names and wait for its migration Job |
 | `generate` | run the code generators and refresh the generated blocks of the reference pages and the handbook |
