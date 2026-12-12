@@ -1,6 +1,7 @@
 package stats_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -308,4 +309,333 @@ func TestSummarize(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The clouds the image report fixtures run in. One image id can exist in two
+// of them, which is why a row names both.
+const (
+	cloudA = "os-a"
+	cloudB = "os-b"
+)
+
+// instanceEvent builds one event of an instance's history in a cloud, owned by
+// summaryProject, with the state and the size it states. A nil size is an event
+// that leaves the size as it was.
+func instanceEvent(cloud, instance, eventType string, ts time.Time, state string,
+	size map[string]any,
+) event.Stored {
+	e := ev(cloud+"/"+instance+"/"+eventType+"/"+ts.Format(time.RFC3339), eventType, ts)
+	e.Cloud = cloud
+	e.ResourceID = instance
+	if state != "" {
+		e.Payload.State = &state
+	}
+	e.Payload.Size = size
+	return e
+}
+
+// instanceHistory is one instance's history, in the form Images takes it, in
+// the cloud its first event names.
+func instanceHistory(events ...event.Stored) stats.History {
+	h := stats.History{ResourceType: "instance", Events: events}
+	if len(events) > 0 {
+		h.Cloud = events[0].Cloud
+	}
+	return h
+}
+
+// flavorOn is the size of an instance on image, with the two members the report
+// sums. A float64 is what encoding/json decodes a stored number into.
+func flavorOn(image string, vcpus, ramGB float64) map[string]any {
+	return map[string]any{"vcpus": vcpus, "ram_gb": ramGB, "disk_gb": 20.0, "image_id": image}
+}
+
+// imageRow is one row of the report as a case states it, with the hours in the
+// four places the route renders them at.
+type imageRow struct {
+	cloud, image string
+	instances    int
+	core, memory string
+}
+
+func TestImages(t *testing.T) {
+	at := func(hours int) time.Time { return windowFrom.Add(time.Duration(hours) * time.Hour) }
+	owners := []stats.Owner{{Cloud: cloudA, ProjectID: summaryProject}}
+	bothClouds := []stats.Owner{
+		{Cloud: cloudA, ProjectID: summaryProject},
+		{Cloud: cloudB, ProjectID: summaryProject},
+	}
+	const (
+		create     = "compute.instance.create.end"
+		rebuild    = "compute.instance.rebuild.end"
+		resize     = "compute.instance.resize.end"
+		syncUpdate = "sync.update"
+		powerOff   = "compute.instance.power_off"
+		shelve     = "compute.instance.shelve"
+		remove     = "compute.instance.delete.end"
+	)
+
+	tests := []struct {
+		name      string
+		histories []stats.History
+		owners    []stats.Owner
+		from, to  time.Time
+		now       time.Time
+		want      []imageRow
+	}{
+		{name: "nil histories", histories: nil, owners: owners, from: windowFrom, to: windowTo, now: windowTo},
+		{
+			name: "an empty slice of histories", histories: []stats.History{}, owners: owners,
+			from: windowFrom, to: windowTo, now: windowTo,
+		},
+		{
+			name:      "a history without events folds into nothing",
+			histories: []stats.History{instanceHistory()}, owners: owners,
+			from: windowFrom, to: windowTo, now: windowTo,
+		},
+		{
+			name: "a window whose from equals its to",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active", flavorOn("img-a", 4, 8)))},
+			owners: owners, from: at(2), to: at(2), now: windowTo,
+		},
+		{
+			name: "a window whose from is after its to",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active", flavorOn("img-a", 4, 8)))},
+			owners: owners, from: windowTo, to: windowFrom, now: windowTo,
+		},
+		{
+			name: "two active hours on four vCPUs and eight gibibytes",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active", flavorOn("img-a", 4, 8)),
+				instanceEvent(cloudA, "i-1", remove, at(3), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{{cloudA, "img-a", 1, "8.0000", "16.0000"}},
+		},
+		{
+			name: "a shutoff or shelved interval counts the instance and adds no hours",
+			histories: []stats.History{
+				instanceHistory(
+					instanceEvent(cloudA, "i-1", create, at(1), "active", flavorOn("img-a", 2, 4)),
+					instanceEvent(cloudA, "i-1", powerOff, at(2), "shutoff", nil),
+					instanceEvent(cloudA, "i-1", shelve, at(3), "shelved", nil),
+					instanceEvent(cloudA, "i-1", remove, at(5), "", nil)),
+				// Stopped before the window and never started again inside it.
+				instanceHistory(
+					instanceEvent(cloudA, "i-2", create, at(-2), "active", flavorOn("img-b", 8, 16)),
+					instanceEvent(cloudA, "i-2", powerOff, at(-1), "shutoff", nil)),
+				// Shelved for the whole window.
+				instanceHistory(
+					instanceEvent(cloudA, "i-3", create, at(-2), "active", flavorOn("img-c", 8, 16)),
+					instanceEvent(cloudA, "i-3", shelve, at(-1), "shelved", nil)),
+			},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{
+				{cloudA, "img-a", 1, "2.0000", "4.0000"},
+				{cloudA, "img-b", 1, "0.0000", "0.0000"},
+				{cloudA, "img-c", 1, "0.0000", "0.0000"},
+			},
+		},
+		{
+			name: "a rebuild inside the window splits the instance across two images",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active", flavorOn("img-a", 1, 2)),
+				instanceEvent(cloudA, "i-1", rebuild, at(4), "active", flavorOn("img-b", 1, 2)),
+				instanceEvent(cloudA, "i-1", remove, at(6), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{
+				{cloudA, "img-a", 1, "3.0000", "6.0000"},
+				{cloudA, "img-b", 1, "2.0000", "4.0000"},
+			},
+		},
+		{
+			name: "an interval without an image sorts after every named image of its cloud",
+			histories: []stats.History{
+				instanceHistory(
+					instanceEvent(cloudB, "i-3", create, at(1), "active", flavorOn("img-a", 1, 1)),
+					instanceEvent(cloudB, "i-3", remove, at(2), "", nil)),
+				instanceHistory(
+					instanceEvent(cloudA, "i-1", create, at(1), "active",
+						map[string]any{"vcpus": 2.0, "ram_gb": 2.0}),
+					instanceEvent(cloudA, "i-1", remove, at(2), "", nil)),
+				instanceHistory(
+					instanceEvent(cloudA, "i-2", create, at(1), "active", flavorOn("img-z", 1, 1)),
+					instanceEvent(cloudA, "i-2", remove, at(2), "", nil)),
+			},
+			owners: bothClouds, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{
+				{cloudA, "img-z", 1, "1.0000", "1.0000"},
+				{cloudA, "", 1, "2.0000", "2.0000"},
+				{cloudB, "img-a", 1, "1.0000", "1.0000"},
+			},
+		},
+		{
+			// Booted from a volume: the create names no image, a sync books the one
+			// the root volume records, and the resize names none again.
+			name: "a size without an image after one that named one keeps that image",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active", map[string]any{"vcpus": 1.0, "ram_gb": 2.0}),
+				instanceEvent(cloudA, "i-1", syncUpdate, at(2), "active", flavorOn("img-a", 1, 2)),
+				instanceEvent(cloudA, "i-1", resize, at(4), "active", map[string]any{"vcpus": 2.0, "ram_gb": 4.0}),
+				instanceEvent(cloudA, "i-1", remove, at(6), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{
+				{cloudA, "img-a", 1, "6.0000", "12.0000"},
+				{cloudA, "", 1, "1.0000", "2.0000"},
+			},
+		},
+		{
+			// Booted from a volume and rebuilt onto another image: the rebuild names
+			// none, and the image it put the instance on is the one the next sync
+			// books.
+			name: "a rebuild that names no image leaves the image unknown until a sync names it",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active", map[string]any{"vcpus": 1.0, "ram_gb": 2.0}),
+				instanceEvent(cloudA, "i-1", syncUpdate, at(2), "active", flavorOn("img-a", 1, 2)),
+				instanceEvent(cloudA, "i-1", rebuild, at(4), "active", map[string]any{"vcpus": 1.0, "ram_gb": 2.0}),
+				instanceEvent(cloudA, "i-1", syncUpdate, at(5), "active", flavorOn("img-b", 1, 2)),
+				instanceEvent(cloudA, "i-1", remove, at(6), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{
+				{cloudA, "img-a", 1, "2.0000", "4.0000"},
+				{cloudA, "img-b", 1, "1.0000", "2.0000"},
+				{cloudA, "", 1, "2.0000", "4.0000"},
+			},
+		},
+		{
+			// The resize drops the image the sync booked, and the rebuild books the
+			// size the resize left, so the sizes alone do not tell the two apart.
+			name: "a rebuild that books the size the instance already had still leaves the image unknown",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active", map[string]any{"vcpus": 1.0, "ram_gb": 2.0}),
+				instanceEvent(cloudA, "i-1", syncUpdate, at(2), "active", flavorOn("img-a", 1, 2)),
+				instanceEvent(cloudA, "i-1", resize, at(3), "active", map[string]any{"vcpus": 2.0, "ram_gb": 4.0}),
+				instanceEvent(cloudA, "i-1", rebuild, at(4), "active", map[string]any{"vcpus": 2.0, "ram_gb": 4.0}),
+				instanceEvent(cloudA, "i-1", remove, at(6), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{
+				{cloudA, "img-a", 1, "3.0000", "6.0000"},
+				{cloudA, "", 1, "5.0000", "10.0000"},
+			},
+		},
+		{
+			name: "an image named before the window is kept by an interval inside it",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(-3), "active", flavorOn("img-a", 1, 1)),
+				instanceEvent(cloudA, "i-1", resize, at(-1), "active", map[string]any{"vcpus": 2.0, "ram_gb": 2.0}),
+				instanceEvent(cloudA, "i-1", remove, at(2), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{{cloudA, "img-a", 1, "4.0000", "4.0000"}},
+		},
+		{
+			name: "a size without vcpus or ram_gb, or with a string for either, adds no hours",
+			histories: []stats.History{
+				instanceHistory(
+					instanceEvent(cloudA, "i-1", create, at(1), "active", map[string]any{"image_id": "img-a"}),
+					instanceEvent(cloudA, "i-1", remove, at(3), "", nil)),
+				instanceHistory(
+					instanceEvent(cloudA, "i-2", create, at(1), "active",
+						map[string]any{"vcpus": "4", "ram_gb": "8", "image_id": "img-a"}),
+					instanceEvent(cloudA, "i-2", remove, at(3), "", nil)),
+				instanceHistory(
+					instanceEvent(cloudA, "i-3", create, at(1), "active",
+						map[string]any{"vcpus": json.Number("x"), "ram_gb": true, "image_id": "img-a"}),
+					instanceEvent(cloudA, "i-3", remove, at(3), "", nil)),
+			},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{{cloudA, "img-a", 3, "0.0000", "0.0000"}},
+		},
+		{
+			name: "an image id that is not a string is no image",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active",
+					map[string]any{"vcpus": 1.0, "ram_gb": 1.0, "image_id": 7.0}),
+				instanceEvent(cloudA, "i-1", remove, at(2), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{{cloudA, "", 1, "1.0000", "1.0000"}},
+		},
+		{
+			name: "an open interval ends at now",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(1), "active",
+					map[string]any{"vcpus": json.Number("2"), "ram_gb": json.Number("0.5"), "image_id": "img-a"}))},
+			owners: owners, from: windowFrom, to: windowTo, now: at(4),
+			want: []imageRow{{cloudA, "img-a", 1, "6.0000", "1.5000"}},
+		},
+		{
+			name: "an interval only partly inside the window accrues the overlap",
+			histories: []stats.History{instanceHistory(
+				instanceEvent(cloudA, "i-1", create, at(-2), "active", flavorOn("img-a", 3, 1)),
+				instanceEvent(cloudA, "i-1", remove, at(1), "", nil))},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{{cloudA, "img-a", 1, "3.0000", "1.0000"}},
+		},
+		{
+			name: "an interval held by a project that is no owner is credited to nobody",
+			histories: []stats.History{
+				// Moved to another project after two hours.
+				instanceHistory(
+					instanceEvent(cloudA, "i-1", create, at(1), "active", flavorOn("img-a", 1, 1)),
+					transferred(instanceEvent(cloudA, "i-1", "compute.instance.update.end", at(3),
+						"active", nil), otherProject),
+					instanceEvent(cloudA, "i-1", remove, at(5), "", nil)),
+				// Another project's instance from the start.
+				instanceHistory(
+					transferred(instanceEvent(cloudA, "i-2", create, at(1), "active",
+						flavorOn("img-b", 1, 1)), otherProject)),
+				// A project of the same id in a cloud the owners do not name.
+				instanceHistory(
+					instanceEvent(cloudB, "i-3", create, at(1), "active", flavorOn("img-c", 1, 1))),
+			},
+			owners: owners, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{{cloudA, "img-a", 1, "2.0000", "2.0000"}},
+		},
+		{
+			name: "one image id in two clouds is two rows",
+			histories: []stats.History{
+				instanceHistory(
+					instanceEvent(cloudA, "i-1", create, at(1), "active", flavorOn("img-a", 1, 1)),
+					instanceEvent(cloudA, "i-1", remove, at(2), "", nil)),
+				instanceHistory(
+					instanceEvent(cloudB, "i-1", create, at(1), "active", flavorOn("img-a", 2, 2)),
+					instanceEvent(cloudB, "i-1", remove, at(2), "", nil)),
+			},
+			owners: bothClouds, from: windowFrom, to: windowTo, now: windowTo,
+			want: []imageRow{
+				{cloudA, "img-a", 1, "1.0000", "1.0000"},
+				{cloudB, "img-a", 1, "2.0000", "2.0000"},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stats.Images(tc.histories, tc.owners, tc.from, tc.to, tc.now)
+			if got == nil {
+				t.Fatal("Images() = nil, want a non-nil slice")
+			}
+			rows := make([]imageRow, 0, len(got))
+			for _, activity := range got {
+				rows = append(rows, imageRow{
+					cloud: activity.Cloud, image: activity.ImageID, instances: activity.Instances,
+					core: activity.CoreHours.StringFixed(4), memory: activity.MemoryHours.StringFixed(4),
+				})
+			}
+			want := tc.want
+			if want == nil {
+				want = []imageRow{}
+			}
+			if !slices.Equal(rows, want) {
+				t.Errorf("Images() = %+v, want %+v", rows, want)
+			}
+		})
+	}
+}
+
+// transferred is an event booked to another project, which is how a history
+// says the instance ran under that project from then on.
+func transferred(e event.Stored, projectID string) event.Stored {
+	e.ProjectID = projectID
+	return e
 }
