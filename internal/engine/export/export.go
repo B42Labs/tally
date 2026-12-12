@@ -297,7 +297,7 @@ func loadStatements(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, run
 
 	result := make([]statements.Statement, 0, len(rows))
 	for _, row := range rows {
-		total, number := amountOf(row.Total)
+		total, number := Amount(row.Total)
 		if !number {
 			return nil, fmt.Errorf("the total of statement %s of run %s is not a number", row.ProjectID, runID)
 		}
@@ -323,7 +323,7 @@ func loadRated(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, runID uu
 
 	result := make([]RatedRecord, 0, len(rows))
 	for _, row := range rows {
-		amount, number := amountOf(row.Amount)
+		amount, number := Amount(row.Amount)
 		if !number {
 			return nil, fmt.Errorf("the rated amount of %s/%s/%s/%s under %s for %s of run %s is not a number",
 				row.Cloud, row.Platform, row.ResourceType, row.ResourceID,
@@ -366,9 +366,9 @@ func loadDeltas(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, runID u
 
 	result := make([]Delta, 0, len(rows))
 	for _, row := range rows {
-		old, oldNumber := amountOf(row.OldAmount)
-		current, currentNumber := amountOf(row.NewAmount)
-		difference, differenceNumber := amountOf(row.Delta)
+		old, oldNumber := Amount(row.OldAmount)
+		current, currentNumber := Amount(row.NewAmount)
+		difference, differenceNumber := Amount(row.Delta)
 		if !oldNumber || !currentNumber || !differenceNumber {
 			return nil, fmt.Errorf("the delta of %s/%s/%s/%s under %s for %s of run %s is not a number",
 				row.Cloud, row.Platform, row.ResourceType, row.ResourceID,
@@ -429,11 +429,12 @@ func usageOf(usage []byte) (map[string]any, error) {
 	return decoded, nil
 }
 
-// amountOf maps a stored numeric to a decimal, and reports whether it is one. A
+// Amount maps a stored numeric to a decimal, and reports whether it is one. A
 // NULL and a NaN are refused where they are read, the way baselineAmounts in
 // internal/engine/runs/correct.go refuses them: neither is an amount anything
-// can be invoiced for.
-func amountOf(n pgtype.Numeric) (decimal.Decimal, bool) {
+// can be invoiced for. It is exported so a reader of a run's amounts outside
+// this package accepts the ones the export accepts.
+func Amount(n pgtype.Numeric) (decimal.Decimal, bool) {
 	if !n.Valid || n.NaN {
 		return decimal.Decimal{}, false
 	}

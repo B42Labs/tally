@@ -144,9 +144,9 @@ func kickbacksOf(rows []sqlcgen.AdjustmentRecord, runID uuid.UUID) ([]Kickback, 
 			return nil, fmt.Errorf("the kickback of relation %s on %s of run %s names no beneficiary",
 				relationID, row.ProjectID, runID)
 		}
-		rate, rateNumber := amountOf(row.Rate)
-		base, baseNumber := amountOf(row.Base)
-		amount, amountNumber := amountOf(row.Amount)
+		rate, rateNumber := Amount(row.Rate)
+		base, baseNumber := Amount(row.Base)
+		amount, amountNumber := Amount(row.Amount)
 		if !rateNumber || !baseNumber || !amountNumber {
 			return nil, fmt.Errorf("the kickback of relation %s on %s of run %s is not a number",
 				relationID, row.ProjectID, runID)

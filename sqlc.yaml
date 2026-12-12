@@ -1,7 +1,7 @@
 # sqlc reads a goose migration chain as the schema and compiles the static
 # queries of the store beside it against that chain. One entry per service
 # store, plus the engine's read view over the reporting chain and the console's
-# read view over the engine chain.
+# and the Reporting API's read views over the engine chain.
 # `make generate` runs it; the generated packages are committed so that a plain
 # `go build` needs no code generator.
 version: "2"
@@ -57,4 +57,16 @@ sql:
       go:
         package: sqlcgen
         out: internal/console/store/sqlcgen
+        sql_package: pgx/v5
+  # The Reporting API's read view over the engine chain: tally-reporting serves
+  # the rated cost the engine wrote, so every query it compiles is a SELECT, the
+  # way the console's are. It takes sqlc's default pgtype mappings like the
+  # console entry above, and internal/reporting/costs converts them at its edge.
+  - engine: postgresql
+    schema: migrations/engine
+    queries: internal/reporting/costs/queries.sql
+    gen:
+      go:
+        package: sqlcgen
+        out: internal/reporting/costs/sqlcgen
         sql_package: pgx/v5

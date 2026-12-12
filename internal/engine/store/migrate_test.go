@@ -165,11 +165,15 @@ func TestMigrate(t *testing.T) {
 	})
 
 	t.Run("a rollback below the Reporting API's reader role revokes its grants and keeps the role", func(t *testing.T) {
+		above := chainVersions[belowReportingReaderRole:]
+
 		rolledBack, err := store.MigrateDownTo(t.Context(), db.URL, belowReportingReaderRole)
 		if err != nil {
 			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowReportingReaderRole, err)
 		}
-		if want := []int64{4}; !slices.Equal(rolledBack, want) {
+		want := slices.Clone(above)
+		slices.Reverse(want)
+		if !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowReportingReaderRole, rolledBack, want)
 		}
 
@@ -193,8 +197,8 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{4}; !slices.Equal(applied, want) {
-			t.Errorf("Migrate() = %v, want %v", applied, want)
+		if !slices.Equal(applied, above) {
+			t.Errorf("Migrate() = %v, want %v", applied, above)
 		}
 		assertReportingReaderGrants(t, db.Store)
 	})
