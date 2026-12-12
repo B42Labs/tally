@@ -182,8 +182,14 @@ const barbicanPort = 9311
 // The names are cosmetic: nothing is metered by them, and they exist so that a
 // dumped month reads like a deployment rather than like a list of ids.
 var (
-	imageNames    = []string{"debian-13-golden", "ubuntu-24.04"}
+	imageNames    = []string{debianImageName, ubuntuImageName}
 	instanceNames = []string{"web", "db", "batch", "cache"}
+)
+
+// The images the projects upload, which imageNames lists.
+const (
+	debianImageName = "debian-13-golden"
+	ubuntuImageName = "ubuntu-24.04"
 )
 
 // The images the two machine-driven workloads boot from. A shoot's workers run
@@ -193,6 +199,23 @@ const (
 	gardenerImageName = "gardenlinux-1592.4"
 	ciImageName       = "ubuntu-24.04-ci"
 )
+
+// release is the OS release an image is of, as glance's os_distro and
+// os_version properties name it.
+type release struct {
+	distro  string
+	version string
+}
+
+// imageReleases are the releases the images of the world are of, keyed by the
+// image's name. They are drawn from nothing, so a month generated from a seed
+// is the month it was before images carried one.
+var imageReleases = map[string]release{
+	debianImageName:   {distro: "debian", version: "13"},
+	ubuntuImageName:   {distro: "ubuntu", version: "24.04"},
+	gardenerImageName: {distro: "gardenlinux", version: "1592.4"},
+	ciImageName:       {distro: "ubuntu", version: "24.04"},
+}
 
 // project is one tenant of the simulated cloud together with everything it
 // owns. The workload walks it once per month, so the resources are held as

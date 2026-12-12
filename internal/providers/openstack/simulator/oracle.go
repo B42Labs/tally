@@ -98,15 +98,36 @@ var (
 
 // instanceSizeOf describes a server by the flavor it runs on: the vcpus, the
 // memory in gibibytes, the sum of the two disks nova reports separately, and
-// the flavor's name.
-func instanceSizeOf(f flavor) map[string]any {
+// the flavor's name, and by the image it was booted from where it names one.
+func instanceSizeOf(f flavor, imageID string) map[string]any {
 	ramGB := money.Div(decimal.NewFromInt(int64(f.memoryMB)), mebibytesPerGibibyte)
-	return map[string]any{
+	size := map[string]any{
 		"vcpus":   json.Number(strconv.Itoa(f.vcpus)),
 		"ram_gb":  json.Number(ramGB.String()),
 		"disk_gb": json.Number(strconv.Itoa(f.rootGB + f.ephemeralGB)),
 		"flavor":  f.name,
 	}
+	if imageID != "" {
+		size["image_id"] = imageID
+	}
+	return size
+}
+
+// bootImageOf is the image a server names: the one it was booted from, and none
+// for a server booted from a volume. Nova reports such a server with an empty
+// image, and the volumes of this world record no source image, so neither the
+// collector nor a sync books one for it.
+func bootImageOf(inst *instance) string {
+	if inst.bootVolume != nil {
+		return ""
+	}
+	return inst.imageID
+}
+
+// sizeOfInstance describes a server of the world by its flavor and the image
+// it names, which is the size every step the generator books for it carries.
+func sizeOfInstance(inst *instance) map[string]any {
+	return instanceSizeOf(inst.flavor, bootImageOf(inst))
 }
 
 // volumeSizeOf describes a volume by its size in gibibytes and its cinder type.
@@ -118,11 +139,22 @@ func volumeSizeOf(vol *volume) map[string]any {
 }
 
 // imageSizeOf describes an image. Glance reports bytes, and every image of a
-// month is a whole number of quarter gibibytes, so the quotient is exact.
+// month is a whole number of quarter gibibytes, so the quotient is exact. The
+// name and the release are stated where they are not empty, which is the rule
+// the collector books them under.
 func imageSizeOf(img *image) map[string]any {
-	return map[string]any{
+	size := map[string]any{
 		"size_gb": json.Number(money.Div(decimal.NewFromInt(img.size), bytesPerGibibyte).String()),
 	}
+	of := imageReleases[img.name]
+	for member, value := range map[string]string{
+		"name": img.name, "os_distro": of.distro, "os_version": of.version,
+	} {
+		if value != "" {
+			size[member] = value
+		}
+	}
+	return size
 }
 
 // floatingIPSizeOf describes an address, whose one billable property is which
@@ -246,8 +278,10 @@ var billableTypes = map[string]billableType{
 // rather than from compute.instance.resize.end, and drops the state resized.
 // Format 5 books the attach and the detach of a volume from volume.attach.end
 // and volume.detach.end, so a volume is in-use from its attach rather than from
-// the next billable notification about it.
-const oracleFormat = 5
+// the next billable notification about it. Format 6 adds image_id to the size
+// of an instance booted from an image, and name, os_distro and os_version to
+// the size of an image.
+const oracleFormat = 6
 
 // Oracle is the generator's statement of what a month contained: for every
 // billable resource the intervals of constant state, size and project it

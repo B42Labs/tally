@@ -14,7 +14,8 @@
       "vcpus": 4,
       "ram_gb": 8,
       "disk_gb": 80,
-      "flavor": "m1.large"
+      "flavor": "m1.large",
+      "image_id": "6c5b4a39-2817-4e6d-b0a5-9f8e7d6c5b4a"
     },
     "provider": {
       "oslo_event_type": "compute.instance.create.end"

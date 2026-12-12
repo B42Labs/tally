@@ -104,7 +104,7 @@ func oneResource(resourceType, id string, from, to time.Time, state string,
 // oneInstance is one instance that ran over a single interval, on the flavor
 // these tests read the dimensions of.
 func oneInstance(id string, from, to time.Time) OracleResource {
-	return oneResource(typeInstance, id, from, to, stateActive, instanceSizeOf(largeFlavor))
+	return oneResource(typeInstance, id, from, to, stateActive, instanceSizeOf(largeFlavor, ""))
 }
 
 // resizedInstance is one instance that was resized inside the month: two
@@ -118,11 +118,11 @@ func resizedInstance(id string, from, resized, to time.Time) OracleResource {
 		Intervals: []OracleInterval{
 			{
 				From: from, To: resized, State: stateActive, ProjectID: cloudTenant,
-				Size: instanceSizeOf(flavors[0]),
+				Size: instanceSizeOf(flavors[0], ""),
 			},
 			{
 				From: resized, To: to, State: stateShutoff, ProjectID: cloudTenant,
-				Size: instanceSizeOf(largeFlavor),
+				Size: instanceSizeOf(largeFlavor, ""),
 			},
 		},
 	}
@@ -793,13 +793,14 @@ func TestFakeAPIHoldsTheInventoryAtTheEndOfTheMonth(t *testing.T) {
 // every sync of the month.
 func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 	server, token := cloudServer(t, cloudDay(10),
-		oneInstance("server-01", cloudDay(2), cloudTo),
+		oneResource(typeInstance, "server-01", cloudDay(2), cloudTo, stateActive,
+			instanceSizeOf(largeFlavor, "image-01")),
 		oneResource(typeVolume, "volume-01", cloudDay(2), cloudTo, stateInUse,
 			volumeSizeOf(&volume{sizeGB: 100, volumeType: "ssd"})),
 		oneResource(typeFloatingIP, "address-01", cloudDay(2), cloudTo, stateActive,
 			floatingIPSizeOf()),
 		oneResource(typeImage, "image-01", cloudDay(2), cloudTo, stateActive,
-			imageSizeOf(&image{size: quarterGiB})),
+			imageSizeOf(&image{name: "ubuntu-24.04", size: quarterGiB})),
 		oneResource(typeLoadBalancer, "balancer-01", cloudDay(2), cloudTo, stateActive,
 			loadBalancerSizeOf(2, 1)))
 
@@ -820,6 +821,24 @@ func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 		holdsMember(t, embedded, "ram", float64(largeFlavor.memoryMB))
 		holdsMember(t, embedded, "disk", float64(largeFlavor.rootGB))
 		holdsMember(t, embedded, "ephemeral", float64(largeFlavor.ephemeralGB))
+
+		// The image is the one the size states, and the root device is what the
+		// reader looks the root volume of a server without one up by.
+		image, ok := document["image"].(map[string]any)
+		if !ok {
+			t.Fatalf("the server holds image = %#v, want an object", document["image"])
+		}
+		holdsMember(t, image, "id", "image-01")
+		holdsMember(t, document, "OS-EXT-SRV-ATTR:root_device_name", rootDeviceName)
+	})
+
+	t.Run("no image for a server whose size states none", func(t *testing.T) {
+		// A server booted from a volume, which nova reports with an empty image.
+		bootedFromVolume, token := cloudServer(t, cloudDay(10), oneInstance("server-02", cloudDay(2), cloudTo))
+
+		document := servedListing(t, bootedFromVolume, token, serversPath, "servers")
+		holdsMember(t, document, "image", "")
+		holdsMember(t, document, "OS-EXT-SRV-ATTR:root_device_name", rootDeviceName)
 	})
 
 	t.Run("the size and the type of a volume", func(t *testing.T) {
@@ -847,6 +866,10 @@ func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 		holdsMember(t, document, "size", float64(quarterGiB))
 		holdsMember(t, document, "status", "active")
 		holdsMember(t, document, "owner", cloudTenant)
+		// Glance lists the properties of an image as members of its own.
+		holdsMember(t, document, "name", "ubuntu-24.04")
+		holdsMember(t, document, "os_distro", "ubuntu")
+		holdsMember(t, document, "os_version", "24.04")
 	})
 
 	t.Run("the listeners and pools a load balancer holds", func(t *testing.T) {
@@ -935,7 +958,7 @@ func TestFakeAPIListsTheVolumeTypesOfTheWorld(t *testing.T) {
 }
 
 func TestNewCloudAPIRefusesAFlavorTheWorldDoesNotHold(t *testing.T) {
-	size := instanceSizeOf(largeFlavor)
+	size := instanceSizeOf(largeFlavor, "")
 	size["flavor"] = "m1.nano"
 
 	_, err := NewCloudAPI(NewClock(cloudFrom, 0, time.Now), Oracle{

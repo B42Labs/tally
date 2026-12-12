@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -326,6 +327,214 @@ func TestMapNotificationEndsTheResize(t *testing.T) {
 				}
 				if got.Payload.Size == nil || !reflect.DeepEqual(got.Payload.Size, tc.wantSize) {
 					t.Errorf("payload.size = %#v, want %#v", got.Payload.Size, tc.wantSize)
+				}
+			})
+		}
+	}
+}
+
+// TestMapNotificationBooksTheRebuild covers the end of a rebuild, which is the
+// one notification that names the image a server was rebuilt onto. It carries
+// no create or delete in its type, so it folds as an update, and the size it
+// books names the new image: the fold opens an interval there.
+func TestMapNotificationBooksTheRebuild(t *testing.T) {
+	const eventType = "compute.instance.rebuild.end"
+	got, ok := MapNotification(notify(eventType, map[string]any{
+		"instance_id":   "instance-1",
+		"tenant_id":     "project-1",
+		"state":         "active",
+		"vcpus":         json.Number("2"),
+		"memory_mb":     json.Number("4096"),
+		"root_gb":       json.Number("20"),
+		"ephemeral_gb":  json.Number("0"),
+		"instance_type": "m1.medium",
+		"image_ref_url": "http://glance.os-dev.example:9292/images/image-b",
+	}), goldenCloud)
+	if !ok {
+		t.Fatal("MapNotification() ok = false, want true")
+	}
+
+	if got.EventType != eventType {
+		t.Errorf("EventType = %q, want %q", got.EventType, eventType)
+	}
+	if category := event.Categorize(got.EventType); category != event.CategoryUpdate {
+		t.Errorf("Categorize(%q) = %v, want %v", got.EventType, category, event.CategoryUpdate)
+	}
+	if got.ResourceType != "instance" || got.ResourceID != "instance-1" || got.ProjectID != "project-1" {
+		t.Errorf("resource = (%s, %s, %s), want (instance, instance-1, project-1)",
+			got.ResourceType, got.ResourceID, got.ProjectID)
+	}
+	if got.Payload.State == nil || *got.Payload.State != "active" {
+		t.Errorf("payload.state = %v, want a pointer to %q", got.Payload.State, "active")
+	}
+	want := map[string]any{
+		"vcpus":    json.Number("2"),
+		"ram_gb":   json.Number("4"),
+		"disk_gb":  json.Number("20"),
+		"flavor":   "m1.medium",
+		"image_id": "image-b",
+	}
+	if !reflect.DeepEqual(got.Payload.Size, want) {
+		t.Errorf("payload.size = %#v, want %#v", got.Payload.Size, want)
+	}
+}
+
+// TestMapNotificationReadsTheImageIDFromTheURL covers where the image of an
+// instance comes from. Nova renders it as a glance URL, or as the bare id when
+// it finds no glance endpoint, and a server booted from a volume has none. A
+// value nothing can be read from leaves the member out, and the four flavor
+// members are booked all the same.
+func TestMapNotificationReadsTheImageIDFromTheURL(t *testing.T) {
+	flavor := map[string]any{
+		"vcpus":   json.Number("1"),
+		"ram_gb":  json.Number("0.5"),
+		"disk_gb": json.Number("1"),
+		"flavor":  "m1.tiny",
+	}
+	payload := func(set bool, ref any) map[string]any {
+		p := map[string]any{
+			"instance_id":   "instance-1",
+			"tenant_id":     "project-1",
+			"state":         "active",
+			"vcpus":         json.Number("1"),
+			"memory_mb":     json.Number("512"),
+			"root_gb":       json.Number("1"),
+			"ephemeral_gb":  json.Number("0"),
+			"instance_type": "m1.tiny",
+		}
+		if set {
+			p["image_ref_url"] = ref
+		}
+		return p
+	}
+
+	tests := []struct {
+		name    string
+		payload map[string]any
+		want    string
+	}{
+		{name: "a glance URL names the image at its end", payload: payload(true, "http://glance:9292/images/X"), want: "X"},
+		{name: "a bare id is the image", payload: payload(true, "X"), want: "X"},
+		{name: "a URL ending in a slash names no image", payload: payload(true, "http://glance:9292/images/")},
+		{name: "an empty value names no image", payload: payload(true, "")},
+		{name: "a null names no image", payload: payload(true, nil)},
+		{name: "a number names no image", payload: payload(true, json.Number("7"))},
+		{name: "an absent member names no image", payload: payload(false, nil)},
+	}
+
+	for _, eventType := range []string{
+		"compute.instance.create.end",
+		"compute.instance.finish_resize.end",
+		"compute.instance.resize.confirm.end",
+		"compute.instance.resize.revert.end",
+		"compute.instance.rebuild.end",
+	} {
+		for _, tc := range tests {
+			t.Run(eventType+": "+tc.name, func(t *testing.T) {
+				got, ok := MapNotification(notify(eventType, tc.payload), goldenCloud)
+				if !ok {
+					t.Fatal("MapNotification() ok = false, want true")
+				}
+
+				want := maps.Clone(flavor)
+				if tc.want != "" {
+					want["image_id"] = tc.want
+				}
+				if !reflect.DeepEqual(got.Payload.Size, want) {
+					t.Errorf("payload.size = %#v, want %#v", got.Payload.Size, want)
+				}
+			})
+		}
+	}
+}
+
+// TestMapNotificationDescribesTheImage covers the members glance describes an
+// image by: its name at the top level of the payload, and the two properties
+// that identify an OS release under properties. Each is booked only as a
+// non-empty string, which is the rule the reconciliation adapter books them
+// under, so neither side books a member the other leaves out.
+func TestMapNotificationDescribesTheImage(t *testing.T) {
+	payload := func(members map[string]any) map[string]any {
+		p := map[string]any{
+			"id":    "image-1",
+			"owner": "project-1",
+			"size":  json.Number("1073741824"),
+		}
+		maps.Copy(p, members)
+		return p
+	}
+	release := map[string]any{"os_distro": "ubuntu", "os_version": "24.04"}
+
+	tests := []struct {
+		name    string
+		payload map[string]any
+		want    map[string]any
+	}{
+		{
+			name:    "a name and a release are booked",
+			payload: payload(map[string]any{"name": "ubuntu-24.04", "properties": release}),
+			want: map[string]any{
+				"name": "ubuntu-24.04", "os_distro": "ubuntu", "os_version": "24.04",
+			},
+		},
+		{
+			name:    "an absent name is left out",
+			payload: payload(map[string]any{"properties": release}),
+			want:    map[string]any{"os_distro": "ubuntu", "os_version": "24.04"},
+		},
+		{
+			name:    "an empty name is left out",
+			payload: payload(map[string]any{"name": "", "properties": release}),
+			want:    map[string]any{"os_distro": "ubuntu", "os_version": "24.04"},
+		},
+		{
+			name:    "a name that is not a string is left out",
+			payload: payload(map[string]any{"name": json.Number("7"), "properties": release}),
+			want:    map[string]any{"os_distro": "ubuntu", "os_version": "24.04"},
+		},
+		{
+			name: "an absent, empty or non-string property is left out",
+			payload: payload(map[string]any{"name": "custom", "properties": map[string]any{
+				"os_version": "", "os_distro": json.Number("1"),
+			}}),
+			want: map[string]any{"name": "custom"},
+		},
+		{
+			name:    "a property only one of the two is set for books that one",
+			payload: payload(map[string]any{"name": "custom", "properties": map[string]any{"os_distro": "debian"}}),
+			want:    map[string]any{"name": "custom", "os_distro": "debian"},
+		},
+		{
+			name:    "absent properties leave both members out",
+			payload: payload(map[string]any{"name": "custom"}),
+			want:    map[string]any{"name": "custom"},
+		},
+		{
+			name:    "null properties leave both members out",
+			payload: payload(map[string]any{"name": "custom", "properties": nil}),
+			want:    map[string]any{"name": "custom"},
+		},
+		{
+			name:    "properties that are a string leave both members out",
+			payload: payload(map[string]any{"name": "custom", "properties": "os_distro=ubuntu"}),
+			want:    map[string]any{"name": "custom"},
+		},
+	}
+
+	// The upload and a create that arrives with its content are the two
+	// notifications an image is booked from.
+	for _, eventType := range []string{"image.upload", "image.create"} {
+		for _, tc := range tests {
+			t.Run(eventType+": "+tc.name, func(t *testing.T) {
+				got, ok := MapNotification(notify(eventType, tc.payload), goldenCloud)
+				if !ok {
+					t.Fatal("MapNotification() ok = false, want true")
+				}
+
+				want := maps.Clone(tc.want)
+				want["size_gb"] = json.Number("1")
+				if !reflect.DeepEqual(got.Payload.Size, want) {
+					t.Errorf("payload.size = %#v, want %#v", got.Payload.Size, want)
 				}
 			})
 		}

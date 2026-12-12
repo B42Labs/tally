@@ -11,7 +11,10 @@
   "payload": {
     "state": "active",
     "size": {
-      "size_gb": 2
+      "size_gb": 2,
+      "name": "debian-13-golden",
+      "os_distro": "debian",
+      "os_version": "13"
     },
     "provider": {
       "oslo_event_type": "image.create"

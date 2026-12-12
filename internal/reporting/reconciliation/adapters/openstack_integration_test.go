@@ -48,12 +48,22 @@ var pollTime = time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
 // The sizes the flavors of the recorded servers amount to, as the projection
 // stores them. The adapter builds them from exact decimals and the database
 // hands them back as JSON numbers, which decode as float64: 512 MiB is half a
-// gibibyte, and the disk is the root disk plus the ephemeral one.
+// gibibyte, and the disk is the root disk plus the ephemeral one. Every
+// recorded server was booted from the one image recordedImage names.
 var (
-	sizeOfSmall = map[string]any{"vcpus": 1.0, "ram_gb": 0.5, "disk_gb": 30.0, "flavor": "m1.small"}
-	sizeOfTiny  = map[string]any{"vcpus": 1.0, "ram_gb": 1.0, "disk_gb": 5.0, "flavor": "m1.tiny"}
-	sizeOfLarge = map[string]any{"vcpus": 4.0, "ram_gb": 8.0, "disk_gb": 80.0, "flavor": "m1.large"}
+	sizeOfSmall = map[string]any{
+		"vcpus": 1.0, "ram_gb": 0.5, "disk_gb": 30.0, "flavor": "m1.small", "image_id": recordedImage,
+	}
+	sizeOfTiny = map[string]any{
+		"vcpus": 1.0, "ram_gb": 1.0, "disk_gb": 5.0, "flavor": "m1.tiny", "image_id": recordedImage,
+	}
+	sizeOfLarge = map[string]any{
+		"vcpus": 4.0, "ram_gb": 8.0, "disk_gb": 80.0, "flavor": "m1.large", "image_id": recordedImage,
+	}
 )
+
+// recordedImage is the image every recorded server names.
+const recordedImage = "0b1c2d3e4f50461783940516273849ab"
 
 // reload is what one cloud holds on the next run: it replaces the recorded
 // pages the live listing at path answers from and rewinds it to the first of
@@ -406,7 +416,7 @@ func TestOpenStackSync(t *testing.T) {
 		assertCorrections(t, db, cloud, "sync.create", []correction{{
 			resourceType: "image", resourceID: "4f506172-8394-4a5b-9c6d-7e8f90a1b2c3",
 			projectID: projectB, at: "2026-05-04T10:00:00Z", state: "active",
-			size: map[string]any{"size_gb": 1.0},
+			size: map[string]any{"size_gb": 1.0, "name": "centos-stream-9-retired"},
 		}})
 
 		// Hidden, the image drops out of glance's default listing while it still
@@ -421,7 +431,7 @@ func TestOpenStackSync(t *testing.T) {
 		assertRows(t, db, cloud, []projectionRow{{
 			resourceType: "image", resourceID: "4f506172-8394-4a5b-9c6d-7e8f90a1b2c3",
 			projectID: projectB, state: "active",
-			size:      map[string]any{"size_gb": 1.0},
+			size:      map[string]any{"size_gb": 1.0, "name": "centos-stream-9-retired"},
 			createdAt: "2026-05-04T10:00:00Z",
 		}})
 	})
