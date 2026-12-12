@@ -120,11 +120,14 @@ rather than starting over. In order, it installs:
 7. A readiness wait per component and one on the Gateway's `Programmed`
    condition.
 8. `make migrate`, which applies the reporting and the engine chains through
-   the Gateway and then runs `tally-engine ensure-console-role`, which creates
-   `tally_console`, the role the console reads the engine database as, or sets
-   its password to `tally-dev-password`. The Reporting API never migrates on
-   its own and its readiness probe answers 503 for as long as its database
-   carries no schema, so the chain runs before its rollout wait.
+   the Gateway and then runs `tally-engine ensure-console-role` and
+   `tally-engine ensure-reporting-role`. They create `tally_console` and
+   `tally_reporting`, the roles the console and the Reporting API read the
+   engine database as, or set their passwords to `tally-dev-password`. The
+   Reporting API never migrates on its own and its readiness probe answers 503
+   for as long as its database carries no schema, so the chain runs before its
+   rollout wait. Its engine pool connects on the first request that reads
+   rated cost, so the role only has to exist by then.
 9. The console's token. `define console_token` issues a `read_all` token with
    `tally-reporting-admin create-api-token` into the Secret
    `tally-console-token`, under the key `api-token`, and restarts the console.
@@ -190,7 +193,7 @@ the wildcard Certificate at the dev CA. `envoyproxy.yaml` pins the Envoy
 Service to the node ports `kind.yaml` publishes; without it Envoy Gateway
 allocates node ports at random and the host port mappings point at nothing.
 
-Eight secrets are generated in the clear on purpose, because this database is
+Nine secrets are generated in the clear on purpose, because this database is
 reachable only through a Gateway bound to `127.0.0.1` on the developer's own
 machine:
 
@@ -207,6 +210,9 @@ machine:
   `tally` with the password `tally-dev-console-password`.
 - `tally-console-db`, the console's connection to the engine database as
   `tally_console`, with the password `make migrate` sets.
+- `tally-reporting-engine-db`, the Reporting API's connection to the engine
+  database as `tally_reporting`, with the password `make migrate` sets. The
+  Reporting API serves rated cost through it.
 
 Four ConfigMaps are generated beside them. `tally-reconciliation` holds what
 the Reporting API reconciles here. `victoriametrics-scrape` is marked

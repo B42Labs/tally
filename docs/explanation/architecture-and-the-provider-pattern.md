@@ -63,7 +63,15 @@ platform's side of them.
    │  1. Metering: usage in neutral units                                  │
    │  2. Rating: apply the versioned pricing model                         │
    │  rated usage records, exports, statements                             │
-   └───────────────────────────────────────────────────────────────────────┘
+   └───────────────────────────────────┬───────────────────────────────────┘
+                                       │ writes
+                                       ▼
+                         ┌───────────────────────────┐
+                         │ engine database           │ read-only,
+                         │ runs, rated records,      │ tally_reporting_reader
+                         │ statements, deltas,       │──▶ tally-reporting serves
+                         │ adjustments               │    rated cost
+                         └───────────────────────────┘
 ```
 
 Two arrows in that picture are worth reading closely. Nothing flows from the
@@ -78,6 +86,16 @@ nothing. The API stays the write path, and the event schema is the contract
 between the two. The second arrow into the engine leaves VictoriaMetrics: a
 counter metric is read back with a MetricsQL query rather than derived from the
 event history.
+
+The arrow out of the engine database runs the other way, and it is a read as
+well. `tally-reporting` serves the rated cost of a run, its statements, credit
+notes, settlement, rated records and deltas, by reading the rows the engine
+wrote over a second connection, as the login role `tally_reporting`. That role
+is a member of `tally_reporting_reader`, which engine migration 4 grants
+`SELECT` on the seven tables a run's cost is read from and nothing else, so the
+engine stays the only writer of its database and the API holds no copy of what
+it serves. A document the API serves is the one `tally-engine export` writes
+from the same rows.
 
 The metrics path has two halves. A platform that exposes a Prometheus endpoint
 is scraped by VictoriaMetrics directly. A platform that pushes instead sends

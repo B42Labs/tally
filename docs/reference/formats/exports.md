@@ -879,3 +879,12 @@ The [tally-engine](/reference/command-line/tally-engine) page states the flags
 of `export` and `kickbacks`, and the
 [pricing adjustments](/reference/formats/pricing-adjustments) page states where
 the settled amounts come from.
+
+The Reporting API serves the same documents and rows below
+`/api/v1/runs/{run_id}`: `documents/{cloud}/{project_id}` a statement or a
+credit note, `kickbacks` the settlement, `rollup` the groups of a rollup, and
+`costs`, `rated-records` and `deltas` the rows. The
+[Reporting API](/reference/api/reporting-api) page states the operations, the
+[schemas](/reference/api/reporting-api-schemas) page their bodies, and
+[Read rated cost through the API](/how-to/engine/read-rated-cost-through-the-api)
+walks through them.

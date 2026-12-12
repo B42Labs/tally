@@ -76,7 +76,8 @@
             { "text": "Correct a finalized period", "link": "/how-to/engine/correct-a-finalized-period" },
             { "text": "Export a run", "link": "/how-to/engine/export-a-run" },
             { "text": "Model a customer group with a discount", "link": "/how-to/engine/model-a-customer-group" },
-            { "text": "Export a rollup per customer group", "link": "/how-to/engine/export-a-rollup" }
+            { "text": "Export a rollup per customer group", "link": "/how-to/engine/export-a-rollup" },
+            { "text": "Read rated cost through the API", "link": "/how-to/engine/read-rated-cost-through-the-api" }
           ]
         },
         {
