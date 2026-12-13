@@ -27,7 +27,16 @@ pins the rest from disk: the alert names and the order they stand in, the
 severities, the runbook annotations and the pages they name, the recorded series
 the anomaly rule reads, the live-resource filter of that series and of
 `TallyRecordedSeriesMissing`, and the scrape jobs `TallyScrapeJobMissing` and
-`TallyExporterServiceSilent` select.
+`TallyExporterServiceSilent` select. For the four cost rules,
+`TallyBudgetShareCrossed`, `TallyBudgetExceeded`, `TallyProjectCostAnomaly`
+and `TallyCostToDateStale`, it pins that none is critical, links a runbook or
+waits on a `for`, and that every cost gauge they select is aggregated with
+`max`, so a second Reporting API replica leaves the matches one-to-one.
+
+The cost rules read the gauges [Metrics](/reference/observability/metrics#cost-gauges)
+describes, which carry series only for projects whose metadata holds
+[cost alerts](/reference/formats/cost-alerts) and only while the engine stores
+cost snapshots.
 
 The `runbook` annotation carries the published URL of the alert's guide under
 [Respond to an alert](/how-to/#respond-to-an-alert), so a receiver that renders
@@ -253,6 +262,97 @@ or (up{job="openstack-db-exporter"} == 1) unless on (cloud, instance) openstack_
 or (up{job="openstack-db-exporter"} == 1) unless on (cloud, instance) openstack_neutron_floating_ips{job="openstack-db-exporter"}
 or (up{job="openstack-db-exporter"} == 1) unless on (cloud, instance) openstack_glance_images{job="openstack-db-exporter"}
 or (up{job="openstack-db-exporter"} == 1) unless on (cloud, instance) openstack_loadbalancer_total_loadbalancers{job="openstack-db-exporter"}
+```
+
+### `TallyBudgetShareCrossed`
+
+| Property | Value |
+| --- | --- |
+| Severity | `warning` |
+| For | none |
+| Runbook | none |
+
+Summary:
+
+```text
+Project {{ $labels.project_id }} in {{ $labels.cloud }} has used {{ $labels.share }} of its budget for the running billing period
+```
+
+Expression:
+
+```promql
+max by (cloud, project_id, share) (tally_project_budget_warn_share)
+  <= on (cloud, project_id) group_left ()
+    (
+      max by (cloud, project_id) (tally_project_cost_to_date)
+        / max by (cloud, project_id) (tally_project_budget)
+    )
+```
+
+### `TallyBudgetExceeded`
+
+| Property | Value |
+| --- | --- |
+| Severity | `warning` |
+| For | none |
+| Runbook | none |
+
+Summary:
+
+```text
+Project {{ $labels.project_id }} in {{ $labels.cloud }} has cost {{ $value | printf "%.2f" }} in the running billing period, more than its budget
+```
+
+Expression:
+
+```promql
+max by (cloud, project_id) (tally_project_cost_to_date)
+  > max by (cloud, project_id) (tally_project_budget)
+```
+
+### `TallyProjectCostAnomaly`
+
+| Property | Value |
+| --- | --- |
+| Severity | `info` |
+| For | none |
+| Runbook | none |
+
+Summary:
+
+```text
+Project {{ $labels.project_id }} in {{ $labels.cloud }} cost {{ $value | printf "%.2f" }} on the last full day, above its factor times the trend of its recent days
+```
+
+Expression:
+
+```promql
+max by (cloud, project_id) (tally_project_cost_per_day)
+  > max by (cloud, project_id) (tally_project_cost_anomaly_factor)
+    * max by (cloud, project_id) (tally_project_cost_per_day_trend)
+and
+max by (cloud, project_id) (tally_project_cost_per_day)
+  >= on () group_left () max(tally_cost_anomaly_min_daily_cost)
+```
+
+### `TallyCostToDateStale`
+
+| Property | Value |
+| --- | --- |
+| Severity | `warning` |
+| For | none |
+| Runbook | none |
+
+Summary:
+
+```text
+The newest cost snapshot is {{ $value | printf "%.0f" }}s old, so the budget and cost anomaly rules read amounts that no longer move
+```
+
+Expression:
+
+```promql
+time() - max(tally_cost_to_date_as_of_timestamp_seconds) > 26 * 3600
 ```
 <!-- refdoc:end rules -->
 

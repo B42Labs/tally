@@ -152,6 +152,48 @@ rather than in `rules.yaml`. An overlay that replaces the scrape config replaces
 that file with it, and a clause for a job the overlay does not scrape would fire
 for as long as the cluster runs.
 
+The four cost rules, `TallyBudgetShareCrossed`, `TallyBudgetExceeded`,
+`TallyProjectCostAnomaly` and `TallyCostToDateStale`, ask about money rather
+than about the pipeline. They read the
+[cost gauges](/reference/observability/metrics#cost-gauges) the Reporting API
+writes from the cost snapshots the engine's tick stores every hour, and the
+budgets and factors an operator sets as
+[cost alerts](/reference/formats/cost-alerts) in project metadata.
+
+The trend `TallyProjectCostAnomaly` compares against is computed by the
+Reporting API and exported as `tally_project_cost_per_day_trend`, not derived
+in the rule. The cost of a day is the difference between the snapshots at the
+two midnights that bound it, and the gauge that carries the cost to date moves
+every hour, so an average over its history in PromQL would mix the hours of a
+day with the days. The Reporting API reads the midnight snapshots, which the
+engine keeps for 40 days, and leaves out the days that cost nothing: a project
+created in the middle of last week would otherwise get a baseline of almost
+nothing and fire on its first full week.
+
+Every selector of the four rules is wrapped in `max`, the per-project gauges in
+`max by (cloud, project_id)`. A deployment that runs
+two Reporting API replicas scrapes the same series twice under two instances,
+and a one-to-one match such as cost against budget is then many-to-many. The
+store answers that with an error, so the rule fires nothing and reports the
+error as its `lastError`. `max` folds the replicas
+into one series without changing its value, since both replicas read the same
+snapshot.
+
+None of the four is critical, so none carries a runbook and none pages anyone.
+A crossed share or an overrun is a question about spending that someone
+answers during the day; the pipeline rules above are the ones where a delay
+loses data. None carries a `for` either: the gauges move once per snapshot, so
+a condition that holds at one evaluation holds until the next snapshot, and a
+`for` would only delay the notification.
+
+`TallyCostToDateStale` watches the snapshots themselves, because the other
+three compare amounts that stop moving when the tick stops rating the running
+month. A deployment that sets `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS` to 0 has
+turned the rating off on purpose, and the engine then deletes every stored
+snapshot. With no snapshot the Reporting API exports no cost series, so the
+stale rule has nothing to report and the budget rules have nothing to compare,
+rather than reading the last snapshot as the cost of a month that goes on.
+
 ## Where an alert is delivered
 
 The single receiver, `default`, names no integration, and it does so on purpose.

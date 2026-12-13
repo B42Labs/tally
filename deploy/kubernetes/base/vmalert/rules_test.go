@@ -79,7 +79,32 @@ var alerts = []string{
 	"TallyRecordedSeriesMissing",
 	"TallyScrapeTargetDown",
 	"TallyExporterServiceSilent",
+	"TallyBudgetShareCrossed",
+	"TallyBudgetExceeded",
+	"TallyProjectCostAnomaly",
+	"TallyCostToDateStale",
 }
+
+// costAlerts are the rules over the cost gauges the Reporting API exports,
+// with the severity each one routes by. Both budget rules and the stale
+// snapshot rule warn, and the trend rule is info.
+var costAlerts = map[string]string{
+	"TallyBudgetShareCrossed": "warning",
+	"TallyBudgetExceeded":     "warning",
+	"TallyProjectCostAnomaly": "info",
+	"TallyCostToDateStale":    "warning",
+}
+
+// costSeriesRe finds every selector of a cost gauge in an expression, and
+// maxCostSeriesRe every one that a max aggregation wraps. A per-project gauge
+// counts only under max by, because a max without a by clause folds every
+// project into one series; a deployment-wide tally_cost_ gauge counts with or
+// without one.
+var (
+	costSeriesRe    = regexp.MustCompile(`tally_(?:project|cost)_[a-z_]+`)
+	maxCostSeriesRe = regexp.MustCompile(`max\s+by\s*\([^)]*\)\s*\(\s*tally_project_[a-z_]+\s*\)` +
+		`|max(?:\s+by\s*\([^)]*\))?\s*\(\s*tally_cost_[a-z_]+\s*\)`)
+)
 
 // criticalAlerts are the ones of rules.yaml a deployment's Alertmanager repeats
 // on the short interval and that carry a runbook. Severity decides what wakes a
@@ -444,6 +469,68 @@ func TestTheDriftRuleLeavesRefreshesOut(t *testing.T) {
 		t.Errorf("%s does not sum %s, so it counts the refreshes a sync delivers as drift:\n%s",
 			driftAlert, driftSelector, drift.Expr)
 	}
+}
+
+// TestTheCostRulesCarryNoRunbook pins that a budget or a cost anomaly is no
+// page: each of the four carries the severity costAlerts names, none of them
+// critical, so none links a runbook, and none waits on a for, because the
+// gauges move once per cost snapshot.
+func TestTheCostRulesCarryNoRunbook(t *testing.T) {
+	found := map[string]bool{}
+	for _, r := range alertRules(t) {
+		want, ok := costAlerts[r.Alert]
+		if !ok {
+			continue
+		}
+		found[r.Alert] = true
+		if got := r.Labels["severity"]; got != want {
+			t.Errorf("%s has severity %q, want %q", r.Alert, got, want)
+		}
+		if runbook, ok := r.Annotations["runbook"]; ok {
+			t.Errorf("%s links runbook %q, want none for a rule that is not critical", r.Alert, runbook)
+		}
+		if r.For != "" {
+			t.Errorf("%s waits %s, want no for over series that move once per snapshot", r.Alert, r.For)
+		}
+	}
+	for name := range costAlerts {
+		if !found[name] {
+			t.Errorf("%s carries no %s", rulesFile, name)
+		}
+	}
+}
+
+// TestTheCostRulesAggregateOverReplicas pins that every cost gauge a cost rule
+// selects is wrapped in max, and every tally_project_ gauge in max by. Two
+// Reporting API replicas export the same series under two instances, and a
+// one-to-one match over the raw selectors is then many-to-many, which
+// evaluates nothing and fires nothing.
+func TestTheCostRulesAggregateOverReplicas(t *testing.T) {
+	for _, r := range alertRules(t) {
+		if _, ok := costAlerts[r.Alert]; !ok {
+			continue
+		}
+		selectors := len(costSeriesRe.FindAllString(r.Expr, -1))
+		aggregated := len(maxCostSeriesRe.FindAllString(r.Expr, -1))
+		if selectors == 0 || aggregated != selectors {
+			t.Errorf("%s selects %d cost gauges and aggregates %d of them with max, and a tally_project_ one with max by, want every one:\n%s",
+				r.Alert, selectors, aggregated, r.Expr)
+		}
+	}
+
+	t.Run("the pattern refuses a raw selector", func(t *testing.T) {
+		raw := "max by (cloud, project_id) (tally_project_cost_to_date) > tally_project_budget"
+		if got := len(maxCostSeriesRe.FindAllString(raw, -1)); got != 1 {
+			t.Errorf("maxCostSeriesRe finds %d aggregated selectors in %q, want 1", got, raw)
+		}
+	})
+
+	t.Run("the pattern refuses a project gauge under max without by", func(t *testing.T) {
+		folded := "max(tally_project_cost_to_date) > max(tally_project_budget)"
+		if got := len(maxCostSeriesRe.FindAllString(folded, -1)); got != 0 {
+			t.Errorf("maxCostSeriesRe finds %d aggregated selectors in %q, want 0", got, folded)
+		}
+	})
 }
 
 // TestTheSiteConfigGuardReadsLiveSettingsOnly pins what the two patterns match,

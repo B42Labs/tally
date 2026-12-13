@@ -1,15 +1,15 @@
 # The rules vmalert evaluates against the store, in one group at a one-minute
-# interval: ten alerting rules and the one series recorded for the anomaly rule
-# among them to read. The four critical alerts carry a runbook annotation naming
-# the published page of the alert under docs/how-to/alerts/, which a reader
-# opens when the alert arrives. TallyScrapeJobMissing, the fifth critical alert,
-# is in scrape-rules.yaml beside this file, because the jobs it names are a
-# property of a deployment's scrape config and an overlay replaces that file
-# with it.
+# interval: fourteen alerting rules and the one series recorded for
+# TallyResourceCountAnomaly to read. The four critical alerts carry a runbook
+# annotation naming the published page of the alert under docs/how-to/alerts/,
+# which a reader opens when the alert arrives. TallyScrapeJobMissing, the fifth
+# critical alert, is in scrape-rules.yaml beside this file, because the jobs it
+# names are a property of a deployment's scrape config and an overlay replaces
+# that file with it.
 #
 # rules_test.go pins the shape of both files: the alert names and their order,
-# the severities, the runbooks, the recorded series the anomaly rule reads, and
-# the scrape jobs the rules read.
+# the severities, the runbooks, the recorded series TallyResourceCountAnomaly
+# reads, and the scrape jobs the rules read.
 # `make check-alerting` loads both into the vmalert binary the cluster runs,
 # which is what says the expressions parse.
 groups:
@@ -171,3 +171,72 @@ groups:
         annotations:
           summary: "Database exporter for {{ $labels.cloud }} is up but a whole service emits no series"
           runbook: https://b42labs.github.io/tally/how-to/alerts/TallyExporterServiceSilent
+
+      # The four cost rules read the gauges the Reporting API's cost refresher
+      # writes from the engine's cost snapshots and the cost_alerts member of
+      # project metadata (docs/reference/observability/metrics.md). Every
+      # selector is aggregated with max, and every per-project tally_project_
+      # gauge with max by (cloud, project_id): a second Reporting API replica
+      # exports the same series under another instance, and a one-to-one match
+      # over two replicas would be a many-to-many error that evaluates nothing.
+      # None carries a for, because the series move once per snapshot and a
+      # condition that holds on one evaluation holds until the next one. None is
+      # critical, so none has a runbook: a budget is a question for the day, not
+      # one that wakes someone.
+      #
+      # One alert per crossed share. The share is a label of the left side and
+      # group_left keeps it, so a project past 0.8 fires for 0.5 and 0.8 alike.
+      - alert: TallyBudgetShareCrossed
+        expr: |
+          max by (cloud, project_id, share) (tally_project_budget_warn_share)
+            <= on (cloud, project_id) group_left ()
+              (
+                max by (cloud, project_id) (tally_project_cost_to_date)
+                  / max by (cloud, project_id) (tally_project_budget)
+              )
+        labels:
+          severity: warning
+        annotations:
+          summary: "Project {{ $labels.project_id }} in {{ $labels.cloud }} has used {{ $labels.share }} of its budget for the running billing period"
+
+      # The budget itself, which fires once more beside the crossed shares.
+      - alert: TallyBudgetExceeded
+        expr: |
+          max by (cloud, project_id) (tally_project_cost_to_date)
+            > max by (cloud, project_id) (tally_project_budget)
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Project {{ $labels.project_id }} in {{ $labels.cloud }} has cost {{ $value | printf "%.2f" }} in the running billing period, more than its budget'
+
+      # The last full UTC day against the mean of the seven before it, the
+      # baseline comparison of decision D4. The Reporting API computes the trend
+      # from the snapshots of the recent midnights, because the cost of a day is
+      # the difference of two snapshots and an average over the gauge's history
+      # would mix the hours of a day with the days. The minimum keeps a project
+      # that costs almost nothing quiet when that small amount doubles.
+      - alert: TallyProjectCostAnomaly
+        expr: |
+          max by (cloud, project_id) (tally_project_cost_per_day)
+            > max by (cloud, project_id) (tally_project_cost_anomaly_factor)
+              * max by (cloud, project_id) (tally_project_cost_per_day_trend)
+          and
+          max by (cloud, project_id) (tally_project_cost_per_day)
+            >= on () group_left () max(tally_cost_anomaly_min_daily_cost)
+        labels:
+          severity: info
+        annotations:
+          summary: 'Project {{ $labels.project_id }} in {{ $labels.cloud }} cost {{ $value | printf "%.2f" }} on the last full day, above its factor times the trend of its recent days'
+
+      # The snapshots stopped: the engine's tick does not run, or its rating of
+      # the running month fails. The three rules above then compare amounts
+      # that no longer move. 26 hours covers the longest interval the engine
+      # accepts, 24, and the tick that runs late after it. An engine that rates
+      # nothing to date deletes every snapshot, the gauge carries no series
+      # then, and this rule stays quiet.
+      - alert: TallyCostToDateStale
+        expr: time() - max(tally_cost_to_date_as_of_timestamp_seconds) > 26 * 3600
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The newest cost snapshot is {{ $value | printf "%.0f" }}s old, so the budget and cost anomaly rules read amounts that no longer move'
