@@ -4,7 +4,7 @@ description: Open the dev cluster's Grafana as an anonymous viewer, point its fo
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-11-06 from commit 2446e5c with kind v0.32.0, kubectl v1.36.1, Docker Desktop 4.86.0, Go 1.27.3 on macOS 15.7.4. -->
+<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Watch the month in Grafana
 
@@ -144,8 +144,9 @@ Which panels carry a value in this lesson and which stay empty is what the four
 steps below say, and each of them names the time range its panels need.
 
 1. `Tally / Fleet Overview`. With `Last 3 hours`, `Resources by type and state`
-   shows 43 instances `active`, 13 volumes `available` and 17 `in-use`,
-   9 floating IPs `active`, 6 images `active`, and 4 load balancers `active`.
+   shows 36 instances `active`, 15 volumes `available` and 17 `in-use`,
+   10 floating IPs `active`, 6 images `active`, 4 load balancers `active`,
+   3 volume snapshots `available`, and 3 volume backups `available`.
    Deleted resources are left out.
    `Resource count trend` draws the same counts as lines that jump once, when
    the month went out, and `Clouds reporting` is 1.
@@ -157,7 +158,7 @@ steps below say, and each of them names the time range its panels need.
 
 2. `Tally / Ingestion Health`. With `Last 3 hours`, `Event ingest rate` shows
    one spike for cloud `os-sim` and source `collector` over the minutes the
-   month went out, 2105 events in all. How high the spike stands is your
+   month went out, 2123 events in all. How high the spike stands is your
    machine's, because it is those events over the span the collector took to
    drain its outbox: about five events per second where that took three
    minutes, and above 30 where it took half a minute.
@@ -169,7 +170,7 @@ steps below say, and each of them names the time range its panels need.
    collector of the compose stack, which the `openstack-collector` job scrapes
    by its alias on the `kind` network while the stack runs. Both carry the
    legend `os-sim tally-openstack-collector:8080`. They rose while the month
-   went out, by 524 events and about six seconds on the run, and both read 0
+   went out, by 89 events and about five seconds on the run, and both read 0
    once the outbox has drained. `Projection replays` draws nothing.
 
    `Scrape health` lists six targets. `reporting-api`, `otel-collector`,
@@ -337,6 +338,10 @@ their last sample lies five minutes before it.
    {"name":"TallyRecordedSeriesMissing","state":"inactive","lastError":""}
    {"name":"TallyScrapeTargetDown","state":"firing","lastError":""}
    {"name":"TallyExporterServiceSilent","state":"inactive","lastError":""}
+   {"name":"TallyBudgetShareCrossed","state":"inactive","lastError":""}
+   {"name":"TallyBudgetExceeded","state":"inactive","lastError":""}
+   {"name":"TallyProjectCostAnomaly","state":"inactive","lastError":""}
+   {"name":"TallyCostToDateStale","state":"inactive","lastError":""}
    {"name":"TallyScrapeJobMissing","state":"inactive","lastError":""}
    ```
 

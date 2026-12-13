@@ -4,7 +4,7 @@ description: Release the notifications the simulator held back, see the engine f
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-11-06 from commit 2446e5c with kind v0.32.0, kubectl v1.36.1, Docker Desktop 4.86.0, Go 1.27.3 on macOS 15.7.4. -->
+<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Book the late events as a credit note
 
@@ -67,10 +67,10 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```json
-   {"virtual_now":"2026-07-02T00:46:36Z","factor":0,"published":15645,"total":15741,"held":96,"holding":true,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-06T01:55:10Z","factor":0,"published":15681,"total":15777,"held":96,"holding":true,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
-   `factor` 0, `published` 15645, `total` 15741, `held` 96 and `holding` true
+   `factor` 0, `published` 15681, `total` 15777, `held` 96 and `holding` true
    have to match, the state Simulate a month of OpenStack left the simulator
    in. `virtual_now` is your own.
 
@@ -81,12 +81,12 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```json
-   {"virtual_now":"2026-07-02T00:46:36Z","factor":0,"published":15645,"total":15741,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-06T01:55:10Z","factor":0,"published":15681,"total":15777,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
    The route answers with the document as it stood the moment before the
    release, with `held` 0 and `holding` false, the two members the release
-   changed. `published` 15645, `total` 15741, `held` 0 and `holding` false have
+   changed. `published` 15681, `total` 15777, `held` 0 and `holding` false have
    to match, and `virtual_now` is your own.
 
    The 96 notifications go onto the bus at once, each under the July timestamp
@@ -117,11 +117,11 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   consumed 2201 skipped 13540 unparseable 0 depth 0
+   consumed 2219 skipped 13558 unparseable 0 depth 0
    ```
 
-   Repeat the read until `depth` reads 0. The four numbers have to match. 2201
-   is the 2105 Simulate a month of OpenStack counted plus the 96, 13540 is
+   Repeat the read until `depth` reads 0. The four numbers have to match. 2219
+   is the 2123 Simulate a month of OpenStack counted plus the 96, 13558 is
    unchanged because the held share carried only billable transitions, and a
    depth of 0 is the outbox drained into the Reporting API.
 
@@ -153,22 +153,22 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 read 2026-07 at 2026-11-06T12:41:27Z
-   os-sim/openstack/floating_ip/c29ed24a-4466-41ec-a969-21793769b2b6: 1 late events, last received 2026-11-06T12:47:24Z
-   os-sim/openstack/instance/01775514-2a32-4ba5-8b1e-4e2aeac85b8c: 1 late events, last received 2026-11-06T12:47:24Z
-   os-sim/openstack/instance/06783d7e-c628-42f0-8337-2d9e5eae8328: 1 late events, last received 2026-11-06T12:47:24Z
+   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 read 2026-07 at 2026-12-13T21:32:49Z
+   os-sim/openstack/floating_ip/6992658c-fead-42e2-9760-16f3e8333c35: 1 late events, last received 2026-12-13T21:35:04Z
+   os-sim/openstack/floating_ip/c29ed24a-4466-41ec-a969-21793769b2b6: 1 late events, last received 2026-12-13T21:35:04Z
+   os-sim/openstack/instance/07be503e-ffc8-4ad0-9727-65e8b7a23a49: 1 late events, last received 2026-12-13T21:35:04Z
    ```
 
-   89 more lines of the same shape follow, one per resource, and the report
+   86 more lines of the same shape follow, one per resource, and the report
    ends with these two lines:
 
    ```text
-   os-sim/openstack/volume/fdbc62fe-247e-467d-bba7-bca4f04f5f49: 1 late events, last received 2026-11-06T12:47:24Z
+   os-sim/openstack/volume/feb6860c-e5c7-427c-a2d2-9e091830a180: 1 late events, last received 2026-12-13T21:35:04Z
    book them with tally-engine correct --period 2026-07
    ```
 
-   The report names 93 resources, 90 of them with one late event and 3 with
-   two, which is the 96: 64 instances, 28 volumes and 1 floating IP. The
+   The report names 90 resources, 84 of them with one late event and 6 with
+   two, which is the 96: 61 instances, 27 volumes and 2 floating IPs. The
    resource ids and their counts are the seed's and have to match, while the
    run id, which is `RUN_ID`, the snapshot and every `last received` instant
    are your own.
@@ -192,13 +192,13 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 5acb4d80-f83c-4ba5-a35e-30e6a84f72ba completed as a correction of run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 for 2026-07 with pricing model 2026-03
-   metered 871 candidates into 1373 usage records and 3630 rated records
-   183 deltas and 5 adjustment deltas in 6 credit notes
+   run eb73f80e-3a3b-49dc-bd07-8810564fa603 completed as a correction of run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 for 2026-07 with pricing model 2026-03
+   metered 883 candidates into 1385 usage records and 3642 rated records
+   191 deltas and 5 adjustment deltas in 5 credit notes
    warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 0 unregistered projects
    ```
 
-   The `metered` line, `183 deltas and 5 adjustment deltas in 6 credit notes`
+   The `metered` line, `191 deltas and 5 adjustment deltas in 5 credit notes`
    and the warnings line have to match. Both run ids are your own, the second
    being `RUN_ID`.
 
@@ -208,28 +208,29 @@ A connection error from any `go run` command means the cluster is not up, and
    stores the non-zero deltas. The finalized run stays as it is.
 
    The counts moved because the 96 notifications changed the histories. There
-   are 871 candidates rather than 869: the two new ones are resources whose
-   create was held and that had no other event in July, so the finalized run
-   never saw them. The usage records are 1373 and the rated records 3630,
-   rather than 1303 and 3440. The warnings line reads `0 metering`: the 32
+   are 883 candidates rather than 879: the four new ones are resources whose
+   every July notification was held, so the finalized run never saw them, a
+   floating IP with its create and three instances with their create and their
+   delete. The usage records are 1385 and the rated records 3642, rather than
+   1313 and 3447. The warnings line reads `0 metering`: the 31
    `history_starts_without_create` warnings of Meter and rate your first month
-   are gone because every create is in the history now. The 183 deltas reach
-   every one of the six projects, and all five adjustment lines of the month
-   moved with their bases, which is the `5 adjustment deltas`.
+   are gone because every create is in the history now. The 191 deltas reach
+   five of the six projects, and all five adjustment lines of the month moved
+   with their bases, which is the `5 adjustment deltas`.
 
    Which way a delta goes depends on which notification was held. A held delete
    left the finalized run without the resource's end, so it billed the resource
    to the end of the month, and the correction credits the hours after the
    delete. A held create left it without the resource's start, so it billed
    nothing before the first event it had, and the correction debits the hours
-   the resource lived. Both are among the 96: of the CI tenant's 37 runners in
-   its note, 22 are credits and 15 are debits, and across all six notes 43 line
-   items are credits and 26 debits.
+   the resource lived. Both are among the 96: of the CI tenant's 35 runners in
+   its note, 15 are credits and 20 are debits, and across all five notes 37
+   line items are credits and 33 debits.
 
 2. Put the first id on the first line of your own output in place of this one:
 
    ```sh
-   export CORRECTION_ID=5acb4d80-f83c-4ba5-a35e-30e6a84f72ba
+   export CORRECTION_ID=eb73f80e-3a3b-49dc-bd07-8810564fa603
    ```
 
    Every command below reads `CORRECTION_ID`.
@@ -258,12 +259,12 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 5acb4d80-f83c-4ba5-a35e-30e6a84f72ba exported for 2026-07 as json into /Users/berendt/tally-tutorial/2026-07-notes
-   wrote run.json and 6 credit notes
+   run eb73f80e-3a3b-49dc-bd07-8810564fa603 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-notes
+   wrote run.json and 5 credit notes
    wrote kickbacks.json with 1 kickback deltas
    ```
 
-   `wrote run.json and 6 credit notes` and
+   `wrote run.json and 5 credit notes` and
    `wrote kickbacks.json with 1 kickback deltas` have to match. The run id and
    the home directory are your own. A correction is exported the way a run is,
    and what it writes is a credit note per project and the kickback deltas
@@ -277,7 +278,6 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```text
    credit-note-garden-sim%2Falpha.json
-   credit-note-garden-sim%2Fbeta.json
    credit-note-os-sim%2F018504a6cc10019a40e3f9eef4dae529.json
    credit-note-os-sim%2F10e287d5788957a2a331cabd1b5dccdf.json
    credit-note-os-sim%2F34e991db9fc6466f8ca69b43f70fce65.json
@@ -286,8 +286,8 @@ A connection error from any `go run` command means the cluster is not up, and
    run.json
    ```
 
-   Six `credit-note-<key>.json` files stand beside `run.json` and
-   `kickbacks.json`, one per project a delta reached. The eight names have to
+   Five `credit-note-<key>.json` files stand beside `run.json` and
+   `kickbacks.json`, one per project a delta reached. The seven names have to
    match.
 
 3. List every credit note with its total:
@@ -297,20 +297,22 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   garden-sim/alpha	-328.87
-   garden-sim/beta	7.84
-   os-sim/018504a6cc10019a40e3f9eef4dae529	-5.18
-   os-sim/10e287d5788957a2a331cabd1b5dccdf	-435.59
-   os-sim/34e991db9fc6466f8ca69b43f70fce65	-0.40
-   os-sim/d5a8024946ddf673277b9e2490643a2c	-8.70
+   garden-sim/alpha	-903.00
+   os-sim/018504a6cc10019a40e3f9eef4dae529	7.47
+   os-sim/10e287d5788957a2a331cabd1b5dccdf	-411.91
+   os-sim/34e991db9fc6466f8ca69b43f70fce65	45.85
+   os-sim/d5a8024946ddf673277b9e2490643a2c	-4.21
    ```
 
    One signed total per note, a negative one a credit and a positive one a
-   debit. All six have to match. The CI tenant's is the largest credit,
-   `alpha`'s the next, and `beta` carries the only debit. The CI tenant,
-   `alpha` and `beta` are the three tenants the 32 warnings of Meter and rate
-   your first month named, and the three Acme members got a note as well, from
-   held transitions of their own.
+   debit. All five have to match. `alpha`'s is the largest credit and the CI
+   tenant's the next, and two of the three Acme members carry a debit. The
+   Acme members got a note from held transitions of their own. `beta` got
+   none, although its tenant is one of the three the 31 warnings of Meter and
+   rate your first month named: the one held notification of that tenant was
+   a volume's create two seconds before the attach the finalized run already
+   had, so the amount the correction meters for that volume is the one the
+   finalized run billed.
 
 4. Read the head of the CI tenant's note:
 
@@ -320,46 +322,46 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```json
    {
-     "corrects_run_id": "2eb6724e-4139-4337-bc85-b7a04f07a1a2",
-     "items": 37,
-     "base_delta": -512.46,
+     "corrects_run_id": "f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68",
+     "items": 35,
+     "base_delta": -484.61,
      "adjustments": [
        {
          "type": "discount",
          "relation_type": "managed_by",
          "relation_target": "cloudhouse",
-         "relation_id": "3d74d601-5029-4e07-b82f-1c55999a54ca",
+         "relation_id": "aa47dc6f-ec57-4034-a33e-add38b202811",
          "scope": "all",
          "rate": 0.150000,
-         "old": -79.17,
+         "old": -75.00,
          "new": -2.30,
-         "delta": 76.87
+         "delta": 72.70
        },
        {
          "type": "kickback",
          "relation_type": "managed_by",
          "relation_target": "cloudhouse",
-         "relation_id": "3d74d601-5029-4e07-b82f-1c55999a54ca",
+         "relation_id": "aa47dc6f-ec57-4034-a33e-add38b202811",
          "scope": "all",
          "rate": 0.100000,
-         "old": 44.87,
+         "old": 42.50,
          "new": 1.31,
-         "delta": -43.56
+         "delta": -41.19
        }
      ],
-     "net_delta": -435.59,
-     "kickback_delta": -43.56,
-     "total": -435.59
+     "net_delta": -411.91,
+     "kickback_delta": -41.19,
+     "total": -411.91
    }
    ```
 
    `corrects_run_id` is `RUN_ID` and is your own, and the rest has to match.
-   The note carries 37 line items and a `base_delta` of -512.46, the corrected
-   base cost being 15.36 in place of 527.82. Each `adjustments` entry carries
-   `old`, `new` and `delta`: the discount moves from -79.17 to -2.30, fifteen
-   percent of the corrected base, so its delta is 76.87; the kickback moves
-   from 44.87 to 1.31, ten percent of the corrected net of 13.06, so its delta
-   is -43.56. `net_delta` -435.59 is the base delta plus the discount delta,
+   The note carries 35 line items and a `base_delta` of -484.61, the corrected
+   base cost being 15.36 in place of 499.97. Each `adjustments` entry carries
+   `old`, `new` and `delta`: the discount moves from -75.00 to -2.30, fifteen
+   percent of the corrected base, so its delta is 72.70; the kickback moves
+   from 42.50 to 1.31, ten percent of the corrected net of 13.06, so its delta
+   is -41.19. `net_delta` -411.91 is the base delta plus the discount delta,
    `kickback_delta` is the kickback's delta, and `total` is the net delta.
 
 5. Read the first line item of that note:
@@ -371,38 +373,35 @@ A connection error from any `go run` command means the cluster is not up, and
    ```json
    {
      "resource_type": "instance",
-     "resource_id": "06783d7e-c628-42f0-8337-2d9e5eae8328",
+     "resource_id": "09b24542-f402-45b9-b78c-493f487d3ec2",
      "platform": "openstack",
      "dimensions": {
        "disk_gb": {
-         "old": 0.00,
-         "new": 0.01,
-         "delta": 0.01
-       },
-       "egress_gb": {
-         "old": 0.00,
-         "new": 0.01,
-         "delta": 0.01
+         "old": 23.66,
+         "new": 0.02,
+         "delta": -23.64
        },
        "ram_gb": {
-         "old": 0.00,
+         "old": 11.83,
          "new": 0.01,
-         "delta": 0.01
+         "delta": -11.82
        },
        "vcpus": {
-         "old": 0.00,
-         "new": 0.01,
-         "delta": 0.01
+         "old": 23.66,
+         "new": 0.02,
+         "delta": -23.64
        }
      },
-     "total": 0.04
+     "total": -59.10
    }
    ```
 
-   One runner with its four `dimensions`, each as `old`, `new` and `delta`, and
-   a total of 0.04. Every `old` is 0.00 because the finalized run had this
-   runner's delete and not its create, so it billed nothing for it, and the
-   correction debits the minutes it lived. The document has to match.
+   One runner with three `dimensions`, each as `old`, `new` and `delta`, and a
+   total of -59.10. The finalized run had this runner's create and not its
+   delete, so it billed the runner to the end of the month, and the correction
+   credits the hours after the delete. `egress_gb` is absent because its amount
+   did not move, and a dimension whose delta is zero is not stored. The
+   document has to match.
 
 6. Read what the Gardener project `alpha` gets:
 
@@ -417,16 +416,16 @@ A connection error from any `go run` command means the cluster is not up, and
        {
          "relation_type": "infrastructure_tenant",
          "project_id": "005be5adeef3d87e280d03d9d57c38b4",
-         "items": 24,
-         "total": -328.87
+         "items": 26,
+         "total": -903.00
        }
      ],
-     "total": -328.87
+     "total": -903.00
    }
    ```
 
-   `alpha`'s note carries its tenant's 24 deltas under `related_costs` with the
-   total -328.87, and the note's total is that. The document has to match. The
+   `alpha`'s note carries its tenant's 26 deltas under `related_costs` with the
+   total -903.00, and the note's total is that. The document has to match. The
    correction attributes the way the run did: the tenant's deltas stand on the
    Gardener project's note and nowhere else.
 
@@ -438,26 +437,26 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```json
    {
-     "run_id": "5acb4d80-f83c-4ba5-a35e-30e6a84f72ba",
+     "run_id": "eb73f80e-3a3b-49dc-bd07-8810564fa603",
      "kind": "correction",
-     "corrects_run_id": "2eb6724e-4139-4337-bc85-b7a04f07a1a2",
+     "corrects_run_id": "f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68",
      "period_from": "2026-07-01T00:00:00Z",
      "period_to": "2026-08-01T00:00:00Z",
      "beneficiaries": [
        {
          "beneficiary": "cloudhouse",
          "currency": "EUR",
-         "kickback_total": -43.56,
+         "kickback_total": -41.19,
          "projects": 1,
          "breakdown": [
            {
              "cloud": "os-sim",
              "project_id": "10e287d5788957a2a331cabd1b5dccdf",
-             "relation_id": "3d74d601-5029-4e07-b82f-1c55999a54ca",
+             "relation_id": "aa47dc6f-ec57-4034-a33e-add38b202811",
              "scope": "all",
              "rate": 0.100000,
-             "base": -435.59,
-             "amount": -43.56
+             "base": -411.91,
+             "amount": -41.19
            }
          ]
        }
@@ -466,8 +465,8 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    `kind` `correction`, `corrects_run_id` naming the finalized run, one
-   beneficiary `cloudhouse` with `kickback_total` -43.56, `projects` 1 and one
-   `breakdown` entry with `base` -435.59 and `amount` -43.56 have to match. The
+   beneficiary `cloudhouse` with `kickback_total` -41.19, `projects` 1 and one
+   `breakdown` entry with `base` -411.91 and `amount` -41.19 have to match. The
    ids are your own. A correction named with `--run` reports the differences to
    the run it corrects, so this is what `cloudhouse` is owed less than the
    settlement of Pay a reseller a kickback said.
@@ -481,7 +480,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   correction run 5acb4d80-f83c-4ba5-a35e-30e6a84f72ba finalized for 2026-07
+   correction run eb73f80e-3a3b-49dc-bd07-8810564fa603 finalized for 2026-07
    ```
 
    The line has to match with your own correction id in it. A correction closes
@@ -494,12 +493,12 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   2026-07 finalized finalized_run=2eb6724e-4139-4337-bc85-b7a04f07a1a2 finalized_at=2026-11-06T12:44:32Z
-   2026-10 grace
+   2026-07 finalized finalized_run=f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 finalized_at=2026-12-13T21:33:14Z
+   2026-11 grace
    ```
 
    `finalized_run` still names `RUN_ID`, the regular run that closed the month,
-   and not the correction. `finalized_at` and the `2026-10` line are your own.
+   and not the correction. `finalized_at` and the `2026-11` line are your own.
 
 3. Ask the month what arrived late once more:
 
@@ -508,7 +507,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 5acb4d80-f83c-4ba5-a35e-30e6a84f72ba read 2026-07 at 2026-11-06T12:47:52Z
+   run eb73f80e-3a3b-49dc-bd07-8810564fa603 read 2026-07 at 2026-12-13T21:35:20Z
    no events arrived later
    ```
 

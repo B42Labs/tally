@@ -4,7 +4,7 @@ description: Register the two Gardener projects and the tenants their shoots run
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-11-06 from commit 2446e5c with kind v0.32.0, kubectl v1.36.1, Docker Desktop 4.86.0, Go 1.27.3 on macOS 15.7.4. -->
+<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Attribute a tenant to its Gardener project
 
@@ -78,17 +78,17 @@ the same. Both are cured by
    ```json
    {
      "cloud": "os-sim",
-     "created_at": "2026-11-06T12:40:52.906832Z",
+     "created_at": "2026-12-13T21:32:43.637159Z",
      "external_id": "005be5adeef3d87e280d03d9d57c38b4",
-     "id": "c85f3a21-78da-4845-93c3-78d80f3dcc5b",
+     "id": "a507c848-03fd-4e0b-bfcb-08dbd08d235e",
      "metadata": {},
      "name": "Infrastructure tenant of alpha",
      "platform": "openstack"
    }
    ```
 
-   This is the tenant with 319 resources and the largest statement of the
-   list-price run, 3476.13. It is `alpha`'s tenant because `alpha` runs two
+   This is the tenant with 316 resources and the largest statement of the
+   list-price run, 4050.26. It is `alpha`'s tenant because `alpha` runs two
    shoots all month while `beta` runs one shoot for about two weeks:
    [the Gardener projects](/explanation/the-simulated-openstack-world#the-gardener-projects).
 
@@ -118,9 +118,9 @@ the same. Both are cured by
    ```
 
    ```json
-   {"id":"1a3f66e8-1e2d-481c-9000-e2a2afbbe284","cloud":"os-sim","external_id":"e31f9083a7e5ee15071a3bd53cb2bac7","name":"Infrastructure tenant of beta"}
-   {"id":"84ea3bb8-0b84-4875-8976-1b7dd5c61040","cloud":"garden-sim","external_id":"alpha","name":"Gardener project alpha"}
-   {"id":"9b9e4909-504a-47d9-a802-d3f8b6d582b9","cloud":"garden-sim","external_id":"beta","name":"Gardener project beta"}
+   {"id":"f650a0ad-7a65-41e8-ac66-715be434f786","cloud":"os-sim","external_id":"e31f9083a7e5ee15071a3bd53cb2bac7","name":"Infrastructure tenant of beta"}
+   {"id":"2117d600-22b4-44c6-84ed-15d67a2a8be7","cloud":"garden-sim","external_id":"alpha","name":"Gardener project alpha"}
+   {"id":"62589f35-381a-471a-90ee-a5227bc82720","cloud":"garden-sim","external_id":"beta","name":"Gardener project beta"}
    ```
 
    `cloud`, `external_id` and `name` have to match on every line, and the ids
@@ -149,7 +149,7 @@ the same. Both are cured by
    ```
 
    ```text
-   c85f3a21-78da-4845-93c3-78d80f3dcc5b 1a3f66e8-1e2d-481c-9000-e2a2afbbe284 84ea3bb8-0b84-4875-8976-1b7dd5c61040 9b9e4909-504a-47d9-a802-d3f8b6d582b9
+   a507c848-03fd-4e0b-bfcb-08dbd08d235e f650a0ad-7a65-41e8-ac66-715be434f786 2117d600-22b4-44c6-84ed-15d67a2a8be7 62589f35-381a-471a-90ee-a5227bc82720
    ```
 
    The four ids are your own, and they are the ids the calls above printed, in
@@ -175,12 +175,12 @@ the same. Both are cured by
 
    ```json
    {
-     "created_at": "2026-11-06T12:41:11.489366Z",
-     "id": "ab09e7fa-f0a1-4286-83c0-0c813634a3f5",
+     "created_at": "2026-12-13T21:32:43.959963Z",
+     "id": "cb0ee007-c7f0-479b-ac27-ffce21ff2a19",
      "metadata": {},
      "relation_type": "infrastructure_tenant",
-     "source_id": "84ea3bb8-0b84-4875-8976-1b7dd5c61040",
-     "target_id": "c85f3a21-78da-4845-93c3-78d80f3dcc5b",
+     "source_id": "2117d600-22b4-44c6-84ed-15d67a2a8be7",
+     "target_id": "a507c848-03fd-4e0b-bfcb-08dbd08d235e",
      "valid_from": "2026-07-01T00:00:00Z",
      "valid_to": null
    }
@@ -217,7 +217,7 @@ the same. Both are cured by
    ```
 
    ```json
-   {"id":"f09f7d4e-fdb0-4748-9475-c73c8407818a","relation_type":"infrastructure_tenant"}
+   {"id":"f4d77331-5c52-4fff-9afa-7405762db620","relation_type":"infrastructure_tenant"}
    ```
 
    `relation_type` has to match, and the id is your own.
@@ -281,11 +281,11 @@ the same. Both are cured by
    ```
 
    ```text
-   run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 completed for 2026-07 with pricing model 2026-03
-   metered 869 candidates into 1303 usage records, 3440 rated records and 6 project statements
+   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 completed for 2026-07 with pricing model 2026-03
+   metered 879 candidates into 1313 usage records, 3447 rated records and 6 project statements
    applied 5 pricing adjustments
-   superseded run 87f1eea6-c4ae-408b-a1c7-662c736246b6
-   warnings recorded in runs.stats: 32 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 0 unregistered projects
+   superseded run 1b40fe1d-f0c2-4d24-913b-2e14286bd35b
+   warnings recorded in runs.stats: 31 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 0 unregistered projects
    ```
 
    The `metered` line, `applied 5 pricing adjustments` and the warnings line
@@ -301,7 +301,7 @@ the same. Both are cured by
 2. Put the id from the first line of your own output in place of this one:
 
    ```sh
-   export RUN_ID=2eb6724e-4139-4337-bc85-b7a04f07a1a2
+   export RUN_ID=f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68
    ```
 
    Every command below reads `RUN_ID`.
@@ -334,7 +334,7 @@ the same. Both are cured by
    ```
 
    ```text
-   run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 exported for 2026-07 as json into /Users/berendt/tally-tutorial/2026-07-attributed
+   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-attributed
    wrote run.json and 6 statements
    wrote kickbacks.json with 1 kickbacks
    ```
@@ -380,18 +380,18 @@ the same. Both are cured by
          "relation_type": "infrastructure_tenant",
          "project_id": "005be5adeef3d87e280d03d9d57c38b4",
          "platform": "openstack",
-         "items": 319,
-         "total": 3476.13
+         "items": 316,
+         "total": 4050.26
        }
      ],
-     "total": 3476.13
+     "total": 4050.26
    }
    ```
 
    `alpha` has 0 line items of its own and one related cost, of type
    `infrastructure_tenant`, for `005be5adeef3d87e280d03d9d57c38b4` on platform
-   `openstack`, with 319 items and the total 3476.13, and its statement total is
-   3476.13. All of it has to match. The 319 line items are the ones Meter and
+   `openstack`, with 316 items and the total 4050.26, and its statement total is
+   4050.26. All of it has to match. The 316 line items are the ones Meter and
    rate your first month read on the tenant's own statement, moved whole under
    `related_costs`.
 
@@ -404,16 +404,16 @@ the same. Both are cured by
    ```
 
    ```text
-   garden-sim/alpha	3476.13
-   garden-sim/beta	653.61
-   os-sim/018504a6cc10019a40e3f9eef4dae529	791.57
-   os-sim/10e287d5788957a2a331cabd1b5dccdf	448.65
-   os-sim/34e991db9fc6466f8ca69b43f70fce65	605.15
-   os-sim/d5a8024946ddf673277b9e2490643a2c	1049.01
+   garden-sim/alpha	4050.26
+   garden-sim/beta	661.45
+   os-sim/018504a6cc10019a40e3f9eef4dae529	785.47
+   os-sim/10e287d5788957a2a331cabd1b5dccdf	424.97
+   os-sim/34e991db9fc6466f8ca69b43f70fce65	565.55
+   os-sim/d5a8024946ddf673277b9e2490643a2c	1048.38
    ```
 
-   Six statements: the two Gardener projects at their tenants' totals, 3476.13
-   and 653.61, and the four tenants at the totals the two lessons before
+   Six statements: the two Gardener projects at their tenants' totals, 4050.26
+   and 661.45, and the four tenants at the totals the two lessons before
    produced. All six have to match.
 
 2. Sum the statements of the reseller run and of this one:
@@ -423,7 +423,7 @@ the same. Both are cured by
    ```
 
    ```text
-   7024.119999999999
+   7536.080000000001
    ```
 
    ```sh
@@ -431,7 +431,7 @@ the same. Both are cured by
    ```
 
    ```text
-   7024.119999999999
+   7536.080000000001
    ```
 
    The two sums are equal. The trailing digits of both are `jq`'s
