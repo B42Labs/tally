@@ -351,12 +351,14 @@ says the rows are gone. The dump taken first is what they come back from.
    cronjob.batch/tally-engine patched
    deployment.apps/reporting-api scaled
    pod/reporting-api-7d9f4c8b5c-2xk9v condition met
+   rolled back migration 13
    rolled back migration 12
    rolled back migration 11
    rolled back migration 10
    applied migration 10
    applied migration 11
    applied migration 12
+   applied migration 13
    deployment.apps/reporting-api scaled
    cronjob.batch/tally-engine patched
    ```
@@ -400,9 +402,15 @@ says the rows are gone. The dump taken first is what they come back from.
    ones before it. `--strict-names` makes a dump without the table an error;
    without it, `pg_restore` restores nothing and exits 0.
 
+   The down of `migrations/reporting/0013_seed_volume_copy_types.sql` deletes
+   the size schemas of `openstack/volume_snapshot` and `openstack/volume_backup`
+   where they still hold the document the migration seeded, and keeps one an
+   operator registered or edited. The `migrate` after it seeds the deleted ones
+   again, so the block needs no step of its own for them.
+
    The `migrate-status` check refuses a chain that is not at its head, because
    a rerun of a block that stopped would lose the names. Each down commits on
-   its own, so a down of 10 that aborts leaves 12 and 11 rolled back, and
+   its own, so a down of 10 that aborts leaves 13, 12 and 11 rolled back, and
    `migrate-down-to` reports a `partial migration error` without a
    `rolled back migration` line. `size-names.dump` is then the only copy of the
    names, and a rerun would write both dumps over from the rolled-back
@@ -439,8 +447,8 @@ says the rows are gone. The dump taken first is what they come back from.
    ```
 
    ```text
-   migration 11 applied
    migration 12 applied
+   migration 13 applied
    migration 1 applied
    migration 2 applied
    migration 3 applied

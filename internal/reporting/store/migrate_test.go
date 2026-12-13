@@ -67,8 +67,9 @@ var wantTables = []string{
 }
 
 // wantResourceTypes is the registry the chain seeds: the size schema of every
-// OpenStack type of Phase 1, keyed by "platform/resource_type". Migration 0002
-// carries the first four, 0006 the load balancer.
+// OpenStack type, keyed by "platform/resource_type". Migration 0002 carries the
+// first four, 0006 the load balancer, and 0013 the volume snapshot and the
+// volume backup.
 var wantResourceTypes = map[string]string{
 	"openstack/instance": `{
 		"type": "object",
@@ -107,6 +108,21 @@ var wantResourceTypes = map[string]string{
 		               "pools": {"type": "integer", "minimum": 0}},
 		"additionalProperties": true,
 		"x-tally-seed": 6
+	}`,
+	"openstack/volume_snapshot": `{
+		"type": "object",
+		"required": ["size_gb"],
+		"properties": {"size_gb": {"type": "number", "exclusiveMinimum": 0}},
+		"additionalProperties": true,
+		"x-tally-seed": 13
+	}`,
+	"openstack/volume_backup": `{
+		"type": "object",
+		"required": ["size_gb", "type"],
+		"properties": {"size_gb": {"type": "number", "exclusiveMinimum": 0},
+		               "type": {"enum": ["full", "incremental"]}},
+		"additionalProperties": true,
+		"x-tally-seed": 13
 	}`,
 }
 
@@ -436,7 +452,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want nil", err)
 		}
-		if want := []int64{12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 		if tableExists(t, s, "size_names") {
@@ -471,7 +487,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want the rollback to tolerate the table that is gone", err)
 		}
-		if want := []int64{12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 	})
@@ -890,6 +906,145 @@ func TestMigrate(t *testing.T) {
 		if !jsonEqual(t, stored, []byte(tightened)) {
 			t.Errorf("size schema of openstack/loadbalancer = %s, want the operator's %s",
 				stored, tightened)
+		}
+	})
+
+	t.Run("the copy seed leaves an operator's rows of both pairs alone", func(t *testing.T) {
+		// The operator registered the volume snapshot and the volume backup by
+		// hand before 0013 reached their database: the snapshot with a document
+		// of their own, and the backup with the seeded document without its
+		// marker, which is the byte-identical case 0006 describes.
+		copies := db.NewSiblingDB(t, "migrate_copies_occupied")
+		if _, err := store.Migrate(t.Context(), copies); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		rolledBack, err := store.MigrateDownTo(t.Context(), copies, 12)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
+		}
+		if want := []int64{13}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(12) = %v, want %v", rolledBack, want)
+		}
+		s, err := store.New(t.Context(), copies, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		for _, resourceType := range []string{"volume_snapshot", "volume_backup"} {
+			var found int
+			if err := s.Pool().QueryRow(t.Context(),
+				`SELECT count(*) FROM resource_types
+				 WHERE platform = 'openstack' AND resource_type = $1`,
+				resourceType).Scan(&found); err != nil {
+				t.Fatalf("counting the seeded %s: %v", resourceType, err)
+			}
+			if found != 0 {
+				t.Errorf("rows for (openstack, %s) after the rollback to 12 = %d, want none", resourceType, found)
+			}
+		}
+
+		byHand := map[string]string{
+			"volume_snapshot": `{"type": "object", "required": ["size_gb"]}`,
+			"volume_backup": `{
+				"type": "object",
+				"required": ["size_gb", "type"],
+				"properties": {"size_gb": {"type": "number", "exclusiveMinimum": 0},
+				               "type": {"enum": ["full", "incremental"]}},
+				"additionalProperties": true
+			}`,
+		}
+		for resourceType, registered := range byHand {
+			if _, err := s.Pool().Exec(t.Context(),
+				`INSERT INTO resource_types (platform, resource_type, size_schema)
+				 VALUES ('openstack', $1, $2)`, resourceType, registered); err != nil {
+				t.Fatalf("registering %s by hand: %v", resourceType, err)
+			}
+		}
+
+		applied, err := store.Migrate(t.Context(), copies)
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		if want := []int64{13}; !slices.Equal(applied, want) {
+			t.Errorf("Migrate() = %v, want %v", applied, want)
+		}
+
+		assertRegisteredByHand := func(t *testing.T) {
+			t.Helper()
+
+			for resourceType, registered := range byHand {
+				var stored []byte
+				if err := s.Pool().QueryRow(t.Context(),
+					`SELECT size_schema FROM resource_types
+					 WHERE platform = 'openstack' AND resource_type = $1`,
+					resourceType).Scan(&stored); err != nil {
+					t.Fatalf("reading the registered %s: %v", resourceType, err)
+				}
+				if !jsonEqual(t, stored, []byte(registered)) {
+					t.Errorf("size schema of %s = %s, want the operator's %s",
+						resourceType, stored, registered)
+				}
+			}
+		}
+		assertRegisteredByHand(t)
+
+		if _, err := store.MigrateDownTo(t.Context(), copies, 12); err != nil {
+			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
+		}
+		assertRegisteredByHand(t)
+	})
+
+	t.Run("rolling the copy seed back leaves an edited document alone", func(t *testing.T) {
+		edited := db.NewSiblingDB(t, "migrate_copies_edited")
+		if _, err := store.Migrate(t.Context(), edited); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), edited, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		// The seeded snapshot document fetched, tightened, and registered back,
+		// which keeps the marker inside a document that is now the operator's.
+		const tightened = `{
+			"type": "object",
+			"required": ["size_gb"],
+			"properties": {"size_gb": {"type": "number", "exclusiveMinimum": 0}},
+			"additionalProperties": false,
+			"x-tally-seed": 13
+		}`
+		if _, err := s.Pool().Exec(t.Context(),
+			`UPDATE resource_types SET size_schema = $1
+			 WHERE platform = 'openstack' AND resource_type = 'volume_snapshot'`,
+			tightened); err != nil {
+			t.Fatalf("registering the operator's own snapshot schema: %v", err)
+		}
+
+		if _, err := store.MigrateDownTo(t.Context(), edited, 12); err != nil {
+			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
+		}
+
+		var stored []byte
+		if err := s.Pool().QueryRow(t.Context(),
+			`SELECT size_schema FROM resource_types
+			 WHERE platform = 'openstack' AND resource_type = 'volume_snapshot'`).Scan(&stored); err != nil {
+			t.Fatalf("reading the edited snapshot schema after the rollback: %v", err)
+		}
+		if !jsonEqual(t, stored, []byte(tightened)) {
+			t.Errorf("size schema of openstack/volume_snapshot = %s, want the operator's %s",
+				stored, tightened)
+		}
+		var backups int
+		if err := s.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FROM resource_types
+			 WHERE platform = 'openstack' AND resource_type = 'volume_backup'`).Scan(&backups); err != nil {
+			t.Fatalf("counting the seeded volume backup: %v", err)
+		}
+		if backups != 0 {
+			t.Errorf("rows for (openstack, volume_backup) after the rollback to 12 = %d, want the seeded one gone",
+				backups)
 		}
 	})
 

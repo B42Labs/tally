@@ -374,6 +374,7 @@ replaces the add-on and the deploy steps.
    [pod/tally-migrate-twtkd/reporting] applied migration 10
    [pod/tally-migrate-twtkd/reporting] applied migration 11
    [pod/tally-migrate-twtkd/reporting] applied migration 12
+   [pod/tally-migrate-twtkd/reporting] applied migration 13
    [pod/tally-migrate-twtkd/engine] applied migration 1
    [pod/tally-migrate-twtkd/engine] applied migration 2
    [pod/tally-migrate-twtkd/engine] applied migration 3

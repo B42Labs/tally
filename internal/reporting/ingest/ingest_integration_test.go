@@ -939,6 +939,101 @@ func storeSizeName(t *testing.T, db storetest.DB, cloud, resourceType, member, v
 	}
 }
 
+// TestIngestHoldsCopySizesToTheSeededSchemas holds the strict pipeline to the
+// two size schemas migration 0013 seeds. A backup has to say how big it is and
+// whether it is full or incremental, and a snapshot how big it is, and a size
+// either of them accepts is stored and folded as it was sent: the size names of
+// a sync are stored for volumes alone, so nothing rewrites a backup's type.
+func TestIngestHoldsCopySizesToTheSeededSchemas(t *testing.T) {
+	db := storetest.NewDB(t)
+	strict := ingest.New(registry.New(), true, nil, nil)
+	const cloud = "os-ingest-copies"
+
+	backup := func(id string) resource {
+		return resource{cloud: cloud, resourceType: "volume_backup", id: id}
+	}
+	snapshot := func(id string) resource {
+		return resource{cloud: cloud, resourceType: "volume_snapshot", id: id}
+	}
+	create := func(res resource, eventType string, size map[string]any) event.Event {
+		return res.event(res.id+"-create", eventType, createTime, payloadOf("available", size))
+	}
+
+	refused := []struct {
+		name string
+		sent event.Event
+		// member is what the validator's reason names as the member it refused.
+		member string
+	}{
+		{
+			name:   "a backup without a type",
+			sent:   create(backup("backup-untyped"), "backup.create.end", map[string]any{"size_gb": 100.0}),
+			member: "type",
+		},
+		{
+			name: "a backup of a type the schema does not list",
+			sent: create(backup("backup-differential"), "backup.create.end",
+				map[string]any{"size_gb": 100.0, "type": "differential"}),
+			member: "type",
+		},
+		{
+			name:   "a snapshot of no size",
+			sent:   create(snapshot("snapshot-empty"), "snapshot.create.end", map[string]any{"size_gb": 0.0}),
+			member: "size_gb",
+		},
+		{
+			// The size is not empty, or the wire schema would refuse the create
+			// before the size schema is asked.
+			name: "a snapshot without a size",
+			sent: create(snapshot("snapshot-sizeless"), "snapshot.create.end",
+				map[string]any{"volume_id": "vol-1"}),
+			member: "size_gb",
+		},
+	}
+	accepted := []event.Event{
+		create(snapshot("snapshot-sized"), "snapshot.create.end", map[string]any{"size_gb": 100.0}),
+		create(backup("backup-incremental"), "backup.create.end",
+			map[string]any{"size_gb": 100.0, "type": "incremental"}),
+	}
+
+	items := make([]json.RawMessage, 0, len(refused)+len(accepted))
+	for _, tc := range refused {
+		items = append(items, item(t, tc.sent))
+	}
+	for _, sent := range accepted {
+		items = append(items, item(t, sent))
+	}
+
+	out := batch(t, db, strict, items, event.SourceCollector, nil)
+
+	if out.Accepted != len(accepted) || out.Duplicates != 0 {
+		t.Errorf("Ingest() accepted %d and %d duplicates, want %d and 0",
+			out.Accepted, out.Duplicates, len(accepted))
+	}
+	if len(out.Rejected) != len(refused) {
+		t.Fatalf("Ingest() rejected %v, want the %d sizes the seeded schemas refuse", out.Rejected, len(refused))
+	}
+	for i, tc := range refused {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			got := out.Rejected[i]
+			assertRejected(t, got, i, tc.sent.EventID, "size_schema: ")
+			if !strings.Contains(got.Reason, tc.member) {
+				t.Errorf("rejected reason = %q, want it to name %s", got.Reason, tc.member)
+			}
+			assertDeadLettered(t, db, got.Reason, items[i])
+		})
+	}
+	for _, sent := range accepted {
+		t.Run("stores the size of "+sent.ResourceID, func(t *testing.T) {
+			assertStoredAsSent(t, db, sent)
+			key := projection.Key{Cloud: cloud, ResourceType: sent.ResourceType, ResourceID: sent.ResourceID}
+			if got := projectedSize(t, db, key); !reflect.DeepEqual(got, sent.Payload.Size) {
+				t.Errorf("projection size = %v, want %v as it was sent", got, sent.Payload.Size)
+			}
+		})
+	}
+}
+
 // storedPayload is the payload of a stored event, decoded.
 func storedPayload(t *testing.T, db storetest.DB, eventID string) map[string]any {
 	t.Helper()
