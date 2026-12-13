@@ -1390,3 +1390,61 @@ func FuzzParseKeyRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+// TestCheckTotals holds the bound a statement total is stored under, which
+// Persist and the cost snapshot of a running month both apply before their
+// first insert: a total past NUMERIC(14,2) is refused with an error naming its
+// statement, whichever sign it has, and the largest total the column holds and
+// an empty slice pass.
+func TestCheckTotals(t *testing.T) {
+	oversized := statement(t, openstackCloud+"/tenant-a", "1000000000000.00")
+
+	refused := []struct {
+		name string
+		sts  []statements.Statement
+		key  string
+	}{
+		{name: "a total past the bound", sts: []statements.Statement{oversized}, key: oversized.Key},
+		{name: "a total past the bound behind one that fits", sts: []statements.Statement{
+			statement(t, openstackCloud+"/tenant-b", "48.00"), oversized,
+		}, key: oversized.Key},
+		{name: "a negative total past the bound", sts: []statements.Statement{
+			statement(t, openstackCloud+"/tenant-c", "-1000000000000.00"),
+		}, key: openstackCloud + "/tenant-c"},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			err := statements.CheckTotals(tc.sts)
+			if err == nil {
+				t.Fatal("CheckTotals() error = nil, want the total refused")
+			}
+			want := "the statement of " + tc.key + " totals "
+			if !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("CheckTotals() error = %q, want it to start with %q", err, want)
+			}
+			for _, part := range []string{"999999999999.99 the column holds", "out of range"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("CheckTotals() error = %q, want it to contain %q", err, part)
+				}
+			}
+		})
+	}
+
+	accepted := []struct {
+		name string
+		sts  []statements.Statement
+	}{
+		{name: "an empty slice"},
+		{name: "the largest total the column holds", sts: []statements.Statement{
+			statement(t, openstackCloud+"/tenant-d", "999999999999.99"),
+			statement(t, openstackCloud+"/tenant-e", "-999999999999.99"),
+		}},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := statements.CheckTotals(tc.sts); err != nil {
+				t.Errorf("CheckTotals() error = %v, want nil", err)
+			}
+		})
+	}
+}

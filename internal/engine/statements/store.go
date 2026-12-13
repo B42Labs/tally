@@ -45,25 +45,14 @@ func Persist(ctx context.Context, q *sqlcgen.Queries, runID uuid.UUID, sts []Sta
 		return nil
 	}
 
-	// Nothing upstream bounds a usage quantity, so a size reported in the wrong
-	// unit is rated into an amount the column cannot hold. Postgres reports that
-	// as a numeric field overflow naming the column, which says nothing about
-	// where the number came from, and the event it was rated from is immutable:
-	// every re-run of the period would fail the same way. The bound is checked
-	// here so the failure names the statement and what to look for.
-	//
 	// Every total is checked before the first insert rather than as its own
 	// statement is reached. The check reads nothing but sts, and a caller that
 	// does not wrap Persist in the run transaction would otherwise have the
 	// statements ahead of the oversized one committed: the retry would then fail
 	// on the unique key over (run_id, project_id) and report a duplicate key
 	// instead of the range the operator has to go and look at.
-	for _, st := range sts {
-		if st.Total.Abs().GreaterThan(maxStatementTotal) {
-			return fmt.Errorf("the statement of %s totals %s, past the %s the column holds: "+
-				"a usage value it was rated from is out of range",
-				st.Key, st.Total.StringFixed(2), maxStatementTotal)
-		}
+	if err := CheckTotals(sts); err != nil {
+		return err
 	}
 
 	for _, st := range sts {
@@ -82,6 +71,27 @@ func Persist(ctx context.Context, q *sqlcgen.Queries, runID uuid.UUID, sts []Sta
 			Currency:  st.Currency,
 		}); err != nil {
 			return fmt.Errorf("inserting the statement of %s: %w", st.Key, err)
+		}
+	}
+	return nil
+}
+
+// CheckTotals refuses the first statement whose total is past what a
+// NUMERIC(14,2) column holds, naming its key, and returns nil for an empty
+// slice. Every column a statement total is stored in has that type.
+//
+// Nothing upstream bounds a usage quantity, so a size reported in the wrong
+// unit is rated into an amount the column cannot hold. Postgres reports that
+// as a numeric field overflow naming the column, which says nothing about
+// where the number came from, and the event it was rated from is immutable:
+// every re-run of the period would fail the same way. The bound is checked
+// here so the failure names the statement and what to look for.
+func CheckTotals(sts []Statement) error {
+	for _, st := range sts {
+		if st.Total.Abs().GreaterThan(maxStatementTotal) {
+			return fmt.Errorf("the statement of %s totals %s, past the %s the column holds: "+
+				"a usage value it was rated from is out of range",
+				st.Key, st.Total.StringFixed(2), maxStatementTotal)
 		}
 	}
 	return nil
