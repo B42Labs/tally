@@ -110,6 +110,15 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.MetricsRefreshSeconds != 60 {
 		t.Errorf("MetricsRefreshSeconds = %d, want 60", cfg.MetricsRefreshSeconds)
 	}
+	if cfg.CostAnomalyFactor != 2 {
+		t.Errorf("CostAnomalyFactor = %g, want 2", cfg.CostAnomalyFactor)
+	}
+	if cfg.CostAnomalyMinDailyCost != 1 {
+		t.Errorf("CostAnomalyMinDailyCost = %g, want 1", cfg.CostAnomalyMinDailyCost)
+	}
+	if cfg.CostAlertMaxProjects != 2000 {
+		t.Errorf("CostAlertMaxProjects = %d, want 2000", cfg.CostAlertMaxProjects)
+	}
 	if err := cfg.ValidateServer(); err != nil {
 		t.Errorf("ValidateServer() error = %v, want nil", err)
 	}
@@ -117,22 +126,25 @@ func TestLoadAppliesDefaults(t *testing.T) {
 
 func TestLoadReadsExplicitValues(t *testing.T) {
 	setEnv(t, map[string]string{
-		"TALLY_LOG_LEVEL":                            "DEBUG",
-		"TALLY_REPORTING_HTTP_PORT":                  "9090",
-		"TALLY_REPORTING_DB_URL":                     "postgres://tally@db/tally",
-		"TALLY_REPORTING_AUTH_MODE":                  "disabled",
-		"TALLY_REPORTING_UNHEALTHY_THRESHOLD_S":      "30",
-		"TALLY_REPORTING_DB_MAX_CONNS":               "4",
-		"TALLY_REPORTING_ENGINE_DB_URL":              "postgres://tally_reporting@db/tally_engine",
-		"TALLY_REPORTING_ENGINE_DB_MAX_CONNS":        "2",
-		"TALLY_INGEST_REQUIRE_SIZE_SCHEMA":           "true",
-		"TALLY_REPORTING_ATTRIBUTING_RELATION_TYPES": "infrastructure_tenant,same_owner",
-		"TALLY_REPORTING_CLOUDS_CONFIG":              "/etc/tally/clouds.yaml",
-		"TALLY_REPORTING_SYNC_ALLOW_AT":              "true",
-		"TALLY_REPORTING_SYNC_BUDGET_S":              "600",
-		"TALLY_REPORTING_SYNC_SETTLE_S":              "600",
-		"TALLY_METRICS_ENABLED":                      "false",
-		"TALLY_REPORTING_METRICS_REFRESH_S":          "15",
+		"TALLY_LOG_LEVEL":                             "DEBUG",
+		"TALLY_REPORTING_HTTP_PORT":                   "9090",
+		"TALLY_REPORTING_DB_URL":                      "postgres://tally@db/tally",
+		"TALLY_REPORTING_AUTH_MODE":                   "disabled",
+		"TALLY_REPORTING_UNHEALTHY_THRESHOLD_S":       "30",
+		"TALLY_REPORTING_DB_MAX_CONNS":                "4",
+		"TALLY_REPORTING_ENGINE_DB_URL":               "postgres://tally_reporting@db/tally_engine",
+		"TALLY_REPORTING_ENGINE_DB_MAX_CONNS":         "2",
+		"TALLY_INGEST_REQUIRE_SIZE_SCHEMA":            "true",
+		"TALLY_REPORTING_ATTRIBUTING_RELATION_TYPES":  "infrastructure_tenant,same_owner",
+		"TALLY_REPORTING_CLOUDS_CONFIG":               "/etc/tally/clouds.yaml",
+		"TALLY_REPORTING_SYNC_ALLOW_AT":               "true",
+		"TALLY_REPORTING_SYNC_BUDGET_S":               "600",
+		"TALLY_REPORTING_SYNC_SETTLE_S":               "600",
+		"TALLY_METRICS_ENABLED":                       "false",
+		"TALLY_REPORTING_METRICS_REFRESH_S":           "15",
+		"TALLY_REPORTING_COST_ANOMALY_FACTOR":         "3.5",
+		"TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST": "12.5",
+		"TALLY_REPORTING_COST_ALERT_MAX_PROJECTS":     "50",
 	})
 
 	cfg, err := config.Load()
@@ -185,6 +197,87 @@ func TestLoadReadsExplicitValues(t *testing.T) {
 	}
 	if cfg.MetricsRefreshSeconds != 15 {
 		t.Errorf("MetricsRefreshSeconds = %d, want 15", cfg.MetricsRefreshSeconds)
+	}
+	if cfg.CostAnomalyFactor != 3.5 {
+		t.Errorf("CostAnomalyFactor = %g, want 3.5", cfg.CostAnomalyFactor)
+	}
+	if cfg.CostAnomalyMinDailyCost != 12.5 {
+		t.Errorf("CostAnomalyMinDailyCost = %g, want 12.5", cfg.CostAnomalyMinDailyCost)
+	}
+	if cfg.CostAlertMaxProjects != 50 {
+		t.Errorf("CostAlertMaxProjects = %d, want 50", cfg.CostAlertMaxProjects)
+	}
+}
+
+func TestLoadBoundsTheCostAlertSettings(t *testing.T) {
+	loads := []struct {
+		name, variable, value string
+		check                 func(config.Config) bool
+	}{
+		{
+			name: "a factor of 100 loads", variable: "TALLY_REPORTING_COST_ANOMALY_FACTOR", value: "100",
+			check: func(c config.Config) bool { return c.CostAnomalyFactor == 100 },
+		},
+		{
+			name: "a factor just above 1 loads", variable: "TALLY_REPORTING_COST_ANOMALY_FACTOR", value: "1.01",
+			check: func(c config.Config) bool { return c.CostAnomalyFactor == 1.01 },
+		},
+		{
+			name: "a minimum of 0 loads", variable: "TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST", value: "0",
+			check: func(c config.Config) bool { return c.CostAnomalyMinDailyCost == 0 },
+		},
+		{
+			name: "a limit of 1 loads", variable: "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS", value: "1",
+			check: func(c config.Config) bool { return c.CostAlertMaxProjects == 1 },
+		},
+		{
+			name: "an empty factor is the default", variable: "TALLY_REPORTING_COST_ANOMALY_FACTOR", value: "",
+			check: func(c config.Config) bool { return c.CostAnomalyFactor == 2 },
+		},
+	}
+	for _, tc := range loads {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+				tc.variable:              tc.value,
+			})
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v, want nil", err)
+			}
+			if !tc.check(cfg) {
+				t.Errorf("Load() = %+v, want %s read as %q", cfg, tc.variable, tc.value)
+			}
+		})
+	}
+
+	refusals := []struct {
+		variable, value, want string
+	}{
+		{"TALLY_REPORTING_COST_ANOMALY_FACTOR", "1", "TALLY_REPORTING_COST_ANOMALY_FACTOR: 1 must be above 1 and at most 100"},
+		{"TALLY_REPORTING_COST_ANOMALY_FACTOR", "0.5", "TALLY_REPORTING_COST_ANOMALY_FACTOR: 0.5 must be above 1 and at most 100"},
+		{"TALLY_REPORTING_COST_ANOMALY_FACTOR", "100.5", "TALLY_REPORTING_COST_ANOMALY_FACTOR: 100.5 must be above 1 and at most 100"},
+		{"TALLY_REPORTING_COST_ANOMALY_FACTOR", "NaN", "TALLY_REPORTING_COST_ANOMALY_FACTOR: NaN must be above 1 and at most 100"},
+		{"TALLY_REPORTING_COST_ANOMALY_FACTOR", "two", "parsing the environment:"},
+		{"TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST", "-0.01", "TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST: -0.01 must not be negative"},
+		{"TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST", "NaN", "TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST: NaN must be a finite number"},
+		{"TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST", "Inf", "TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST: +Inf must be a finite number"},
+		{"TALLY_REPORTING_COST_ALERT_MAX_PROJECTS", "0", "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS: 0 must be positive"},
+		{"TALLY_REPORTING_COST_ALERT_MAX_PROJECTS", "-1", "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS: -1 must be positive"},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.variable+"="+tc.value, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+				tc.variable:              tc.value,
+			})
+
+			_, err := config.Load()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Load() error = %v, want it to carry %q", err, tc.want)
+			}
+		})
 	}
 }
 
