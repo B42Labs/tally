@@ -24,11 +24,12 @@ import (
 	"github.com/b42labs/tally/internal/providers/openstack"
 )
 
-// testModel prices the three resource types of a month and leaves the other
-// two unpriced, which is what pricing/2026-03.yaml does with an image and a
-// load balancer as well. The prices are the ones of that file: nothing here
-// reads an amount, so what they are decides nothing, and taking them from the
-// shipped model keeps the fixture a model an operator could have written.
+// testModel prices five of the seven resource types of a month and leaves the
+// other two unpriced, which is what pricing/2026-03.yaml does with an image and
+// a load balancer as well. The prices are the ones of that file, which keeps
+// the fixture a model an operator could have written. The backup prices are the
+// ones an amount is read against: an incremental backup is billed at half the
+// price of a full one.
 const testModel = `
 version: "test"
 valid_from: "2026-01-01T00:00:00Z"
@@ -58,6 +59,19 @@ pricing:
         - metric: "minutes"
           type: "time_gauge"
           price_per_unit_hour: "0.00001"
+    volume_snapshot:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.00008"
+    volume_backup:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.00006"
+      type_modifiers:
+        full: "1.0"
+        incremental: "0.5"
     floating_ip:
       dimensions:
         - metric: "count"
@@ -66,7 +80,7 @@ pricing:
 `
 
 // volumeModel prices the volumes of a month and nothing else, for the report a
-// model that prices little produces: four of the five resource types of a
+// model that prices little produces: six of the seven resource types of a
 // month are then counted rather than compared.
 const volumeModel = `
 version: "volumes"
@@ -592,6 +606,50 @@ func TestCompareAcceptsWhatTheEngineRates(t *testing.T) {
 	if last != wantLast {
 		t.Errorf("the last line = %q, want %q", last, wantLast)
 	}
+
+	// The comparison holds quantities and never amounts, so the type modifier of
+	// a backup is held here: every backup record is billed at the backup's
+	// price, and an incremental one at half of it.
+	price := decimal.RequireFromString("0.00006")
+	factors := map[string]decimal.Decimal{
+		"full":        decimal.RequireFromString("1.0"),
+		"incremental": decimal.RequireFromString("0.5"),
+	}
+	billed := map[string]bool{}
+	for _, rated := range result.Resources {
+		if rated.Resource.ResourceType != "volume_backup" {
+			continue
+		}
+		for i, record := range rated.Records {
+			draft := drafts[rated.Resource][i]
+			kind, _ := draft.Usage["type"].(string)
+			factor, ok := factors[kind]
+			if !ok {
+				t.Fatalf("backup %s is metered with type %v, want full or incremental",
+					rated.Resource.ResourceID, draft.Usage["type"])
+			}
+			minutes, ok := rating.QuantityOf(draft.Usage, "minutes")
+			if !ok {
+				t.Fatalf("backup %s is metered without minutes", rated.Resource.ResourceID)
+			}
+			for _, amount := range record.Amounts {
+				want := money.Round2(money.Div(minutes, decimal.NewFromInt(60)).Mul(amount.Quantity).
+					Mul(price).Mul(record.StateModifier).Mul(factor))
+				if !amount.Amount.Equal(want) {
+					t.Errorf("the %s backup %s is billed %s for %s, want %s", kind,
+						rated.Resource.ResourceID, amount.Amount, amount.Metric, want)
+				}
+				if amount.Amount.IsPositive() {
+					billed[kind] = true
+				}
+			}
+		}
+	}
+	for kind := range factors {
+		if !billed[kind] {
+			t.Errorf("no %s backup is billed a positive amount, want both kinds of a month billed", kind)
+		}
+	}
 }
 
 // TestCompareReportsEveryKindOfDifference mutates one resource of an export
@@ -966,7 +1024,7 @@ func TestCompareLeavesCounterDimensionsOut(t *testing.T) {
 }
 
 // TestCompareReportsWhatIsNotPriced runs a model that prices the volumes of a
-// month and nothing else. The four other types reach no rated record at all,
+// month and nothing else. The six other types reach no rated record at all,
 // because the rating pass skips them, so a comparison counts them per type
 // instead of reporting every one of them missing.
 func TestCompareReportsWhatIsNotPriced(t *testing.T) {
@@ -988,6 +1046,8 @@ func TestCompareReportsWhatIsNotPriced(t *testing.T) {
 		{ResourceType: "image", Resources: unpriced["image"]},
 		{ResourceType: "instance", Resources: unpriced["instance"]},
 		{ResourceType: "loadbalancer", Resources: unpriced["loadbalancer"]},
+		{ResourceType: "volume_backup", Resources: unpriced["volume_backup"]},
+		{ResourceType: "volume_snapshot", Resources: unpriced["volume_snapshot"]},
 	}
 	if !slices.Equal(report.Unpriced, want) {
 		t.Errorf("Compare() unpriced = %v, want %v", report.Unpriced, want)

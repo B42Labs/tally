@@ -776,6 +776,60 @@ func volumeStatusPayload(p *project, vol *volume, status string) map[string]any 
 	}
 }
 
+// snapshotPayload describes a volume snapshot the way cinder's
+// _usage_from_snapshot does. Cinder renders deleted and metadata as strings, and
+// a false or an empty value as the empty string: deleted is "True" once the
+// snapshot is gone, and a snapshot of this world carries no metadata.
+func snapshotPayload(p *project, s *snapshot, status string) map[string]any {
+	deleted := ""
+	if status == "deleted" {
+		deleted = "True"
+	}
+	return map[string]any{
+		"tenant_id":         p.id,
+		"user_id":           p.userID,
+		"availability_zone": availabilityZone,
+		"volume_id":         s.volumeID,
+		"volume_size":       s.sizeGB,
+		"snapshot_id":       s.id,
+		"display_name":      s.name,
+		"created_at":        stamp(s.createdAt),
+		"status":            status,
+		"deleted":           deleted,
+		"metadata":          "",
+	}
+}
+
+// backupPayload describes a volume backup the way cinder's _usage_from_backup
+// does. Its size is the volume's whether the backup is full or incremental, and
+// parent_id names the backup an incremental one builds on. The backups of this
+// world go to a ceph backup service and none of them failed or was taken from a
+// snapshot.
+func backupPayload(p *project, b *backup, status string) map[string]any {
+	var parentID any
+	if b.parentID != "" {
+		parentID = b.parentID
+	}
+	return map[string]any{
+		"tenant_id":             p.id,
+		"user_id":               p.userID,
+		"availability_zone":     availabilityZone,
+		"backup_id":             b.id,
+		"host":                  backupHost,
+		"display_name":          b.name,
+		"created_at":            stamp(b.createdAt),
+		"status":                status,
+		"volume_id":             b.volumeID,
+		"size":                  b.sizeGB,
+		"service_metadata":      nil,
+		"service":               backupService,
+		"fail_reason":           nil,
+		"parent_id":             parentID,
+		"num_dependent_backups": 0,
+		"snapshot_id":           nil,
+	}
+}
+
 // attachmentOf is the record cinder writes when a volume is connected to a
 // server: which server holds it, on which compute, since when, and under which
 // device name. A server's root volume is its first disk and every other volume

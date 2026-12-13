@@ -33,6 +33,8 @@ const (
 	flavorsPath       = "/compute/v2.1/flavors/detail"
 	volumesPath       = "/volume/v3/volumes/detail"
 	volumeTypesPath   = "/volume/v3/types"
+	snapshotsPath     = "/volume/v3/snapshots/detail"
+	backupsPath       = "/volume/v3/backups/detail"
 	floatingIPsPath   = "/network/v2.0/floatingips"
 	imagesPath        = "/image/v2/images"
 	loadBalancersPath = "/load-balancer/v2.0/lbaas/loadbalancers"
@@ -397,6 +399,20 @@ func TestFakeAPIRefusesACallerItDidNotIssueTo(t *testing.T) {
 	if status, body := askCloud(t, server, token, serversPath); status != http.StatusOK {
 		t.Errorf("GET %s with the run's token = %d, want %d (body %q)",
 			serversPath, status, http.StatusOK, body)
+	}
+
+	// The snapshot and the backup listings demand the token as well.
+	for _, path := range []string{snapshotsPath, backupsPath} {
+		t.Run(path, func(t *testing.T) {
+			if status, body := askCloud(t, server, "", path); status != http.StatusUnauthorized {
+				t.Errorf("GET %s without a token = %d, want %d (body %q)",
+					path, status, http.StatusUnauthorized, body)
+			}
+			if status, body := askCloud(t, server, token, path); status != http.StatusOK {
+				t.Errorf("GET %s with the run's token = %d, want %d (body %q)",
+					path, status, http.StatusOK, body)
+			}
+		})
 	}
 }
 
@@ -802,7 +818,28 @@ func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 		oneResource(typeImage, "image-01", cloudDay(2), cloudTo, stateActive,
 			imageSizeOf(&image{name: "ubuntu-24.04", size: quarterGiB})),
 		oneResource(typeLoadBalancer, "balancer-01", cloudDay(2), cloudTo, stateActive,
-			loadBalancerSizeOf(2, 1)))
+			loadBalancerSizeOf(2, 1)),
+		oneResource(typeVolumeSnapshot, "snapshot-01", cloudDay(3), cloudTo, stateAvailable,
+			snapshotSizeOf(&snapshot{sizeGB: 100})),
+		oneResource(typeVolumeBackup, "backup-01", cloudDay(4), cloudTo, stateAvailable,
+			backupSizeOf(&backup{sizeGB: 50, parentID: "backup-00"})))
+
+	t.Run("the size a snapshot was taken at", func(t *testing.T) {
+		document := servedListing(t, server, token, snapshotsPath, "snapshots")
+		holdsMember(t, document, "size", float64(100))
+		holdsMember(t, document, "status", stateAvailable)
+		holdsMember(t, document, "os-extended-snapshot-attributes:project_id", cloudTenant)
+		holdsMember(t, document, "created_at", cloudDay(3).Format(fractionalLayout))
+	})
+
+	t.Run("the size and the kind of a backup", func(t *testing.T) {
+		document := servedListing(t, server, token, backupsPath, "backups")
+		holdsMember(t, document, "size", float64(50))
+		holdsMember(t, document, "is_incremental", true)
+		holdsMember(t, document, "status", stateAvailable)
+		holdsMember(t, document, "os-backup-project-attr:project_id", cloudTenant)
+		holdsMember(t, document, "created_at", cloudDay(4).Format(fractionalLayout))
+	})
 
 	t.Run("the flavor a server carries", func(t *testing.T) {
 		document := servedListing(t, server, token, serversPath, "servers")

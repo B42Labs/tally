@@ -114,6 +114,8 @@ func buildMonth(t *testing.T, seed uint64) *generator {
 
 	g := newGenerator(shape, identifiers, noiseIdentifiers(seed, testCloud, july2026),
 		july2026, july2026.AddDate(0, 1, 0), testCloud)
+	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
+	g.copyIDs = copyIdentifiers(seed, testCloud, july2026)
 	g.run()
 	slices.SortStableFunc(g.schedule, func(a, b Transition) int { return a.At.Compare(b.At) })
 	return g

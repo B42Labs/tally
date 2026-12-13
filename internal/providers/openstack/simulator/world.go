@@ -155,6 +155,14 @@ const (
 	networkPublisher = "network.neutron-01"
 	imagePublisher   = "image.glance-01"
 	availabilityZone = "nova"
+	// snapshotPublisher is the cinder volume service that takes a snapshot, on
+	// the backend the volume lives on, and backupPublisher the backup service.
+	snapshotPublisher = "snapshot.storage-01@ceph"
+	backupPublisher   = "backup.storage-01"
+	// backupHost is the host the backup service runs on, and backupService the
+	// driver it writes the backups with.
+	backupHost    = "storage-01"
+	backupService = "cinder.backup.drivers.ceph.CephBackupDriver"
 	// floatingPrefix is the network the floating addresses come from. It is the
 	// documentation range of RFC 5737, which no deployment routes.
 	floatingPrefix = "203.0.113."
@@ -287,6 +295,30 @@ type volume struct {
 	// and the count does not follow from the size: 10 grown twice and 20 grown
 	// once are both 40.
 	resizes int
+}
+
+// snapshot is one cinder snapshot of a volume. It is sized by the volume it was
+// taken of, at the time it was taken, and createdAt is when cinder accepted it,
+// which is the instant of its create.start.
+type snapshot struct {
+	id        string
+	name      string
+	volumeID  string
+	sizeGB    int
+	createdAt time.Time
+}
+
+// backup is one cinder backup of a volume. It is sized by its volume whether it
+// is full or incremental, and parentID names the backup an incremental one
+// builds on and is empty on a full one. createdAt is when cinder accepted it,
+// which is the instant of its create.start.
+type backup struct {
+	id        string
+	name      string
+	volumeID  string
+	sizeGB    int
+	parentID  string
+	createdAt time.Time
 }
 
 // floatingIP is one neutron address. It has no timestamps of its own, because

@@ -883,7 +883,7 @@ func TestBuildOracleRefusesTwoFactsAtOneInstant(t *testing.T) {
 func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 	// surface is the format the lists below are stated for. A change to any of
 	// them raises this number and oracleFormat with it.
-	const surface = 6
+	const surface = 7
 
 	if oracleFormat != surface {
 		t.Fatalf("oracleFormat = %d and the surface below is stated for format %d, want the two "+
@@ -892,6 +892,8 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 
 	t.Run("what the generator books", func(t *testing.T) {
 		want := []string{
+			"backup.create.end -> volume_backup/backup.create.end",
+			"backup.delete.end -> volume_backup/backup.delete.end",
 			"compute.instance.create.end -> instance/compute.instance.create.end",
 			"compute.instance.delete.end -> instance/compute.instance.delete.end",
 			"compute.instance.finish_resize.end -> instance/compute.instance.resize.end",
@@ -908,6 +910,8 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 			"octavia.loadbalancer.create.end -> loadbalancer/octavia.loadbalancer.create.end",
 			"octavia.loadbalancer.delete.end -> loadbalancer/octavia.loadbalancer.delete.end",
 			"octavia.loadbalancer.update.end -> loadbalancer/octavia.loadbalancer.update.end",
+			"snapshot.create.end -> volume_snapshot/snapshot.create.end",
+			"snapshot.delete.end -> volume_snapshot/snapshot.delete.end",
 			"volume.attach.end -> volume/volume.attach.end",
 			"volume.create.end -> volume/volume.create.end",
 			"volume.delete.end -> volume/volume.delete.end",
@@ -949,6 +953,8 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 				resourceType: "loadbalancer", size: loadBalancerSizeOf(1, 1),
 				want: []string{"listeners", "pools"},
 			},
+			{resourceType: "volume_snapshot", size: snapshotSizeOf(&snapshot{}), want: []string{"size_gb"}},
+			{resourceType: "volume_backup", size: backupSizeOf(&backup{}), want: []string{"size_gb", "type"}},
 		} {
 			t.Run(tc.resourceType, func(t *testing.T) {
 				if held := slices.Sorted(maps.Keys(tc.size)); !slices.Equal(held, tc.want) {
@@ -1025,7 +1031,7 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 // emptyOracleDocument is an oracle of a month that states no resource, written
 // out by hand because buildOracle only folds one from a ledger the generator
 // never produces.
-const emptyOracleDocument = `{"format":6,"cloud":"os-test","seed":1,` +
+const emptyOracleDocument = `{"format":7,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z",` +
 	`"period_to":"2026-08-01T00:00:00Z","resources":[],"counts":[],"faults":[],"traffic":[]}`
 
@@ -1036,7 +1042,7 @@ const emptyOracleDocument = `{"format":6,"cloud":"os-test","seed":1,` +
 const oracleIntervalDocument = `{"from":"2026-07-01T00:00:00Z","to":"2026-07-02T00:00:00Z",` +
 	`"state":"available","project_id":"p1","size":{"size_gb":50}}`
 
-const completeOracleDocument = `{"format":6,"cloud":"os-test","seed":1,` +
+const completeOracleDocument = `{"format":7,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z",` +
 	`"resources":[{"resource_type":"volume","resource_id":"v","workload":"classic",` +
 	`"intervals":[` + oracleIntervalDocument + `],"faults":[]}],"counts":[],"faults":[],` +
@@ -1245,11 +1251,11 @@ func TestReadOracleRefusesWhatIsNotAnOracle(t *testing.T) {
 	})
 
 	t.Run("an oracle written to another format", func(t *testing.T) {
-		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":6`, `"format":5`, 1))
+		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":7`, `"format":6`, 1))
 
 		_, err := ReadOracle(path)
 
-		want := fmt.Sprintf("%s states format 5 and this build writes format %d", path, oracleFormat)
+		want := fmt.Sprintf("%s states format 6 and this build writes format %d", path, oracleFormat)
 		if err == nil || err.Error() != want {
 			t.Fatalf("ReadOracle() error = %v, want %q", err, want)
 		}
