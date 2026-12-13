@@ -42,6 +42,7 @@ so a lower-case `info` is refused.
 | `TALLY_ENGINE_ADJUSTMENT_RELATION_TYPES` | list, comma-separated | `managed_by,member_of` | no | AdjustmentRelationTypes are the relation types adjustment resolution walks from a statement's project to collect the pricing adjustments that apply to it, "managed_by" and "member_of" by default. Setting the variable to the empty string yields the empty list, which turns adjustments off. A type in both lists is walked by attribution and by adjustment resolution. |
 | `TALLY_ENGINE_ADJUSTMENT_DEPTH` | integer | `3` | no | AdjustmentDepth is how many relation levels the walk follows from the statement's project; 1 is the project's own relations. It is at least 1. |
 | `TALLY_ENGINE_COUNTER_SOURCES` | string | `/etc/tally/counter-sources.yaml` | no | CounterSourcesPath is the path to the counter sources YAML, the file that declares which counters exist and how each one is measured; cmd/tally-engine/counter-sources.example.yaml shows the format. Setting the variable to the empty string means no counter sources, which counters.Load reads as the zero configuration; a path to a file that does not exist is an error when the file is read, not a run without counters. It has no *_FILE companion because the value is a path already, not a secret. Whether the file parses is checked by the package that reads it, not here. |
+| `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS` | integer | `1` | no | ToDateIntervalHours is how often tally-engine tick rates the running month to date and stores the totals as a cost snapshot, which the budget and cost anomaly alerts of the Reporting API read: each tick rates up to the last multiple of it since midnight UTC, unless that snapshot is stored already. The snapshot of every UTC midnight is rated whatever the interval. It is 0 or one of 1, 2, 3, 4, 6, 8, 12 and 24. 0 turns the rating off and deletes every stored snapshot, so the alert on stale cost data does not fire for a deployment that does not produce any. |
 <!-- refdoc:end settings -->
 
 ## What is checked
@@ -62,6 +63,10 @@ and then checks:
   No relation type is refused here, so a type named in both lists is walked by
   attribution and by adjustment resolution.
 - `TALLY_ENGINE_ADJUSTMENT_DEPTH` is at least 1.
+- `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS` is 0 or a divisor of a day, one of 1,
+  2, 3, 4, 6, 8, 12 and 24, so every instant the tick rates lies on the same
+  grid each day. Any other value is refused with
+  `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS: <n> must be 0 or one of 1, 2, 3, 4, 6, 8, 12, 24`.
 - `TALLY_ENGINE_COUNTER_SOURCES` set to the empty string means no counter
   sources. An unset variable keeps the default path.
 
