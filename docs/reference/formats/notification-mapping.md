@@ -48,6 +48,10 @@ value with, which is what to look up in the same file.
 | `volume.transfer.accept.end` | `volume.transfer.accept.end` | `volume` | `volumeStatus` | `volumeSize` | `volume_id` | `tenant_id` | none |
 | `volume.attach.end` | `volume.attach.end` | `volume` | `volumeStatusOr("in-use")` | `volumeSize` | `volume_id` | `tenant_id` | none |
 | `volume.detach.end` | `volume.detach.end` | `volume` | `volumeStatus` | `volumeSize` | `volume_id` | `tenant_id` | none |
+| `snapshot.create.end` | `snapshot.create.end` | `volume_snapshot` | `fixedState("available")` | `snapshotSize` | `snapshot_id` | `tenant_id` | none |
+| `snapshot.delete.end` | `snapshot.delete.end` | `volume_snapshot` | none | none | `snapshot_id` | `tenant_id` | none |
+| `backup.create.end` | `backup.create.end` | `volume_backup` | `fixedState("available")` | `backupSize` | `backup_id` | `tenant_id` | `abortedBackup` |
+| `backup.delete.end` | `backup.delete.end` | `volume_backup` | none | none | `backup_id` | `tenant_id` | none |
 | `floatingip.create.end` | `floatingip.create.end` | `floating_ip` | `fixedState("active")` | `floatingIPSize` | `floatingip.id` | `floatingip.tenant_id` | none |
 | `floatingip.delete.end` | `floatingip.delete.end` | `floating_ip` | none | none | `floatingip_id` | request context | none |
 | `image.upload` | `image.create` | `image` | `fixedState("active")` | `imageSize` | `id` | `owner` | none |
@@ -211,6 +215,12 @@ unreadable counts as version 4, which is what a deployment allocates unless it
 says otherwise, and a skipped event would cost the address its whole billing
 record.
 
+`snapshotSize` reads `volume_size` into `size_gb`, which is the size the volume
+had when the snapshot was taken. `backupSize` reads `size` into `size_gb` and
+sets `type` to `incremental` when `parent_id` is a non-empty string and to
+`full` otherwise, so a `parent_id` that is null, empty, or not a string books a
+full backup. A payload without the size still books the `type`.
+
 `loadBalancerSize` serves the create alone. It counts the elements of the
 `listeners` and the `pools` arrays, and an absent member and a null one both
 count as zero. The dictionary octavia's worker publishes names neither, whatever
@@ -237,6 +247,11 @@ from the first.
 The state of the octavia create and update is fixed at `active` rather than read
 from the payload, because both are sent by the task that follows the one marking
 the load balancer active. The delete carries no state, as every delete does.
+
+`abortedBackup` skips a `backup.create.end` whose `status` is `deleting` or
+`deleted`. Cinder sends it for a backup whose creation a delete aborted, and it
+can arrive after the backup's `backup.delete.end`, where booking it would bring
+a deleted backup back.
 
 Keystone's `identity.project.created` and `identity.project.updated` map to no
 event. A collector with `TALLY_OSC_REFRESH_PROJECTS=true` passes the project
@@ -366,6 +381,56 @@ segment, so the projection folds them as updates. A collector up to v0.6.0
 skips both and books a volume `available` from its create until the next
 billable notification about it or a sync corrects it; the intervals it booked
 stay as they are.
+
+## The snapshots and the backups of a volume
+
+The table books the `.end` of the create and of the delete of a volume snapshot
+and of a volume backup, so each is billed by its size from the instant cinder
+finished creating it to the instant cinder finished deleting it. They are the
+resource types `volume_snapshot` and `volume_backup`, and a statement lists them
+apart from `volume`.
+
+Cinder sends `snapshot.create.end` and `snapshot.delete.end` from
+`VolumeManager.create_snapshot` and `VolumeManager.delete_snapshot` in
+[`cinder/volume/manager.py`](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/volume/manager.py#L1307)
+([delete](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/volume/manager.py#L1386)),
+and `backup.create.end` and `backup.delete.end` from `BackupManager.create_backup`
+and `BackupManager.delete_backup` in
+[`cinder/backup/manager.py`](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/manager.py#L603-L619)
+([delete](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/manager.py#L963)).
+Both publish on the exchange cinder's volume notifications use. The payloads
+are built by `_usage_from_snapshot` and `_usage_from_backup` in
+[`cinder/volume/volume_utils.py`](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/volume/volume_utils.py#L137-L221).
+
+The size is the provisioned size, the only figure cinder reports. A snapshot
+carries the size its volume had when it was taken, and a backup carries its
+volume's size, an incremental backup included
+([`cinder/backup/manager.py`](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/manager.py#L608)).
+Neither payload states the bytes a copy occupies. The backup payload has no
+`is_incremental` member either, so the mapping reads a backup that names a
+parent as incremental. A price list tells the two apart through
+`type_modifiers`.
+
+The create is booked `available` whatever status the payload names, the way
+`volume.create.end` is. A reconciliation run books cinder's status as it reads,
+so a snapshot or a backup that failed is observed in the state `error`.
+
+The snapshots nova takes of a volume-backed server are cinder snapshots like
+any other. Cinder announces them with the project that took them, so they are
+booked by these entries with no handling of their own.
+
+`snapshot.revert.*`, `backup.restore.*`, `backup.reset_status.end`, every
+`.start` half, and the manage and unmanage operations have no entry. They
+change neither the size nor the owner, and a sync settles the state and the
+existence they change. A snapshot that moved with a transferred volume changes
+its owner through the next sync alone, because cinder sends no snapshot
+notification for a transfer.
+
+No recorded sample of these four notifications exists in this repository. The
+golden fixtures under `internal/providers/openstack/testdata/golden/` are
+written from cinder's payload builders at commit
+`b5de51c977077ee767cb4937f7b2d256382f7ed3`, and a payload recorded from a
+deployment replaces a fixture once one is available.
 
 ## See also
 

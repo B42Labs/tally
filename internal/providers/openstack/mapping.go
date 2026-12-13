@@ -227,6 +227,58 @@ var mappings = map[string]mappingEntry{
 		resourceIDPath: []string{"volume_id"},
 		projectIDPath:  []string{"tenant_id"},
 	},
+	// Cinder sends a snapshot's .end from VolumeManager.create_snapshot and
+	// delete_snapshot in cinder/volume/manager.py
+	// (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/volume/manager.py#L1307,
+	// https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/volume/manager.py#L1386),
+	// and a backup's from BackupManager.create_backup and delete_backup in
+	// cinder/backup/manager.py
+	// (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/manager.py#L603-L619,
+	// https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/manager.py#L963).
+	// Both payloads are built in cinder/volume/volume_utils.py
+	// (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/volume/volume_utils.py#L137-L221),
+	// and neither states occupied bytes: a snapshot carries the size its volume
+	// had when it was taken as volume_size, and a backup carries its volume's
+	// size as size, an incremental one included
+	// (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/manager.py#L608).
+	//
+	// A backup whose creation was aborted by a delete still sends its
+	// create.end, with the status the delete set, and it can arrive after the
+	// delete.end. Booking it would bring a deleted backup back, so abortedBackup
+	// skips it.
+	//
+	// The revert of a snapshot, the restore and the status reset of a backup,
+	// and every .start change neither the size nor the owner, and none of them
+	// is mapped.
+	"snapshot.create.end": {
+		eventType:      "snapshot.create.end",
+		resourceType:   "volume_snapshot",
+		state:          fixedState("available"),
+		size:           snapshotSize,
+		resourceIDPath: []string{"snapshot_id"},
+		projectIDPath:  []string{"tenant_id"},
+	},
+	"snapshot.delete.end": {
+		eventType:      "snapshot.delete.end",
+		resourceType:   "volume_snapshot",
+		resourceIDPath: []string{"snapshot_id"},
+		projectIDPath:  []string{"tenant_id"},
+	},
+	"backup.create.end": {
+		eventType:      "backup.create.end",
+		resourceType:   "volume_backup",
+		state:          fixedState("available"),
+		size:           backupSize,
+		resourceIDPath: []string{"backup_id"},
+		projectIDPath:  []string{"tenant_id"},
+		skip:           abortedBackup,
+	},
+	"backup.delete.end": {
+		eventType:      "backup.delete.end",
+		resourceType:   "volume_backup",
+		resourceIDPath: []string{"backup_id"},
+		projectIDPath:  []string{"tenant_id"},
+	},
 	"floatingip.create.end": {
 		eventType:      "floatingip.create.end",
 		resourceType:   "floating_ip",
@@ -435,6 +487,14 @@ func unsizedImage(payload map[string]any) bool {
 	return !ok || !size.IsPositive()
 }
 
+// abortedBackup reports whether a backup's create.end comes from a creation a
+// delete aborted. Cinder sends it with the status the delete set, deleting or
+// deleted, and it may arrive after the backup's delete.end.
+func abortedBackup(payload map[string]any) bool {
+	status := stringAt(payload, "status")
+	return status == "deleting" || status == "deleted"
+}
+
 // instanceSize describes an instance the way the rating engine meters it, and
 // names the image it runs.
 func instanceSize(payload map[string]any) map[string]any {
@@ -496,6 +556,28 @@ func volumeSize(payload map[string]any) map[string]any {
 	size := make(map[string]any, 2)
 	setNumber(size, "size_gb", payload, "size")
 	setString(size, "type", payload, "volume_type")
+	return size
+}
+
+// snapshotSize describes a volume snapshot by the size of its volume at the
+// time it was taken, which cinder reports as volume_size.
+func snapshotSize(payload map[string]any) map[string]any {
+	size := make(map[string]any, 1)
+	setNumber(size, "size_gb", payload, "volume_size")
+	return size
+}
+
+// backupSize describes a volume backup by the size of its volume and by whether
+// it is full or incremental. The notification has no is_incremental member, so
+// a backup is incremental when it names a parent and full otherwise: a null, an
+// empty string, and a value that is not a string all name none.
+func backupSize(payload map[string]any) map[string]any {
+	size := make(map[string]any, 2)
+	setNumber(size, "size_gb", payload, "size")
+	size["type"] = "full"
+	if stringAt(payload, "parent_id") != "" {
+		size["type"] = "incremental"
+	}
 	return size
 }
 
