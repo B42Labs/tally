@@ -114,8 +114,10 @@ statement of its own, so its cost to date reads 0.
 A budget on a meta-project or a partner covers the projects related to it by
 `member_of` or `managed_by`: one relation hop, over the relations valid at the
 time the gauges are refreshed. Its cost to date is the sum over the statements
-of those projects, and a member without a statement adds nothing. This is the
-grouping of the rollup export.
+of those projects, and a member without a statement adds nothing. The rollup
+export of a run groups by the relations that overlap the month instead, so a
+project that left the group during the month counts in the rollup and not in
+the cost to date.
 
 ## The anomaly factor
 
