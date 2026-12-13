@@ -12,6 +12,7 @@ import (
 var realSchemas = []string{
 	"../engine/pricing/pricing.schema.json",
 	"../core/adjustment/adjustments_schema.json",
+	"../core/costalert/cost_alerts_schema.json",
 }
 
 // assertOrder checks that the parts appear in the rendering in the order they
