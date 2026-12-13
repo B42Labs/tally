@@ -815,6 +815,8 @@ Changes the name or the metadata of one project. A member the request leaves out
 
 Neither the platform nor the `(cloud, external_id)` key is writable here. They are what the registry is keyed by, and a project that moves to another cloud is a different project.
 
+A `metadata` document past the stored bound, one whose `cost_alerts` member the schema refuses, and one carrying an `anomaly_factor` for a project of platform `meta` or `partner` are answered 422, and nothing is written.
+
 Security: `apiToken`
 
 | Name | In | Required | Type | Description |
@@ -830,6 +832,7 @@ The request body is `application/json`, an [UpdateProject](/reference/api/report
 | `401` | The request failed. The body says how. | `application/problem+json` | none |
 | `403` | The request failed. The body says how. | `application/problem+json` | none |
 | `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `422` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
 ### `GET /api/v1/resource-types/{platform}/{resource_type}`
