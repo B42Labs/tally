@@ -163,7 +163,9 @@ so the report pipes into a file or a partner mailer as it is.
 A subcommand that did what it was asked exits 0, and every error exits 1 with
 the reason on stderr. `tick` is the one that prints before it fails: a walk that
 broke on one month still moved the others, so what it did goes to stdout and the
-exit status carries the failure.
+exit status carries the failure. A rating of the running month to date that
+fails does the same: its `failed:` line follows the lines of the walk, and the
+tick exits 1 whether or not the walk failed as well.
 
 `pricing import` exits 0 both for a version it stored and for one the database
 already holds under the same prices, so importing on every rollout is safe. It
