@@ -915,10 +915,10 @@ being one request per step.
 
 ## What a month renders
 
-Seed 1 over `2026-07` renders 15741 notifications, 2201 of them billable. Nine
-of the other 13540 are the unsized `image.create`, one per image: two per
+Seed 1 over `2026-07` renders 15777 notifications, 2219 of them billable. Nine
+of the other 13558 are the unsized `image.create`, one per image: two per
 classic project, one per Gardener tenant, and one for the CI tenant. The
-remaining 13531 are the noise catalogue. The month carries 87 distinct
+remaining 13549 are the noise catalogue. The month carries 95 distinct
 `event_type` values. The shape of a month is the seed's alone, so the counts
 below hold on every cloud. They are those of a run with every fault switch off.
 What each switch changes about them is on
@@ -962,10 +962,12 @@ sends before a delete.
 | `compute.instance.resize.start` | 7 |
 | `compute.instance.finish_resize.start` | 7 |
 | `compute.instance.resize.end` | 7 |
+| `backup.create.start` | 6 |
 | `compute.instance.resize.confirm.start` | 6 |
 | `dns.recordset.create` | 6 |
 | `security_group_rule.create.start` | 6 |
 | `security_group_rule.create.end` | 6 |
+| `snapshot.create.start` | 6 |
 | `network.create.start` | 4 |
 | `network.create.end` | 4 |
 | `subnet.create.start` | 4 |
@@ -973,12 +975,14 @@ sends before a delete.
 | `router.create.start` | 4 |
 | `router.create.end` | 4 |
 | `router.interface.create` | 4 |
+| `backup.delete.start` | 3 |
 | `identity.project.created` | 3 |
 | `identity.user.created` | 3 |
 | `keypair.import.start` | 3 |
 | `keypair.import.end` | 3 |
 | `security_group.create.start` | 3 |
 | `security_group.create.end` | 3 |
+| `snapshot.delete.start` | 3 |
 | `volume.transfer.accept.start` | 3 |
 | `dns.zone.create` | 2 |
 | `dns.recordset.delete` | 2 |
