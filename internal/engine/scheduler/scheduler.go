@@ -33,6 +33,12 @@
 // stored with, so a month that has just ended moves into grace on one tick and
 // is metered on a later one. At an hourly tick that costs an hour.
 //
+// TickToDate is the second half of a tick: it rates the running month up to
+// the start of today and up to the last interval boundary of today, and stores
+// the totals as cost snapshots for the budget and cost anomaly alerts. A cost
+// snapshot is not a run, so the month walk above never sees one, and the
+// rating is injected as a ToDateRater for the reason Executor is.
+//
 // The normative specification is roadmap/03-phase-3-metering-rating.md, WP 3.8,
 // its scheduler block.
 package scheduler
