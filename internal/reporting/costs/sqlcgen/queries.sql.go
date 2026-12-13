@@ -39,6 +39,29 @@ func (q *Queries) GetExportableRun(ctx context.Context, id pgtype.UUID) (Run, er
 	return i, err
 }
 
+const getLatestCostSnapshot = `-- name: GetLatestCostSnapshot :one
+SELECT period_from, as_of, pricing_version, computed_at
+FROM cost_snapshots
+ORDER BY as_of DESC, period_from DESC
+LIMIT 1
+`
+
+// The newest cost snapshot the engine stored, the rated cost of a running
+// month so far. idx_cost_snapshots_as_of serves the order. A snapshot rates up
+// to an instant after its period's start and at most its end, so two periods
+// never share an instant; period_from only makes the order total.
+func (q *Queries) GetLatestCostSnapshot(ctx context.Context) (CostSnapshot, error) {
+	row := q.db.QueryRow(ctx, getLatestCostSnapshot)
+	var i CostSnapshot
+	err := row.Scan(
+		&i.PeriodFrom,
+		&i.AsOf,
+		&i.PricingVersion,
+		&i.ComputedAt,
+	)
+	return i, err
+}
+
 const getStatement = `-- name: GetStatement :one
 SELECT project_id, document, total, currency
 FROM project_statements
@@ -214,6 +237,95 @@ func (q *Queries) ListCorrectionDeltasPageAfter(ctx context.Context, arg ListCor
 			&i.OldAmount,
 			&i.NewAmount,
 			&i.Delta,
+			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCostSnapshotTotals = `-- name: ListCostSnapshotTotals :many
+SELECT project_id, total, currency
+FROM cost_snapshot_totals
+WHERE period_from = $1 AND as_of = $2
+ORDER BY project_id
+`
+
+type ListCostSnapshotTotalsParams struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+}
+
+type ListCostSnapshotTotalsRow struct {
+	ProjectID string
+	Total     pgtype.Numeric
+	Currency  string
+}
+
+// The statement totals of one cost snapshot, by statement key.
+func (q *Queries) ListCostSnapshotTotals(ctx context.Context, arg ListCostSnapshotTotalsParams) ([]ListCostSnapshotTotalsRow, error) {
+	rows, err := q.db.Query(ctx, listCostSnapshotTotals, arg.PeriodFrom, arg.AsOf)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCostSnapshotTotalsRow
+	for rows.Next() {
+		var i ListCostSnapshotTotalsRow
+		if err := rows.Scan(&i.ProjectID, &i.Total, &i.Currency); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCostSnapshotsAt = `-- name: ListCostSnapshotsAt :many
+SELECT s.period_from, s.as_of, s.pricing_version, s.computed_at,
+       t.project_id, t.total, t.currency
+FROM cost_snapshots s
+LEFT JOIN cost_snapshot_totals t ON t.period_from = s.period_from AND t.as_of = s.as_of
+WHERE s.as_of = ANY($1::timestamptz[])
+ORDER BY s.as_of DESC, s.period_from DESC, t.project_id
+`
+
+type ListCostSnapshotsAtRow struct {
+	PeriodFrom     pgtype.Timestamptz
+	AsOf           pgtype.Timestamptz
+	PricingVersion string
+	ComputedAt     pgtype.Timestamptz
+	ProjectID      pgtype.Text
+	Total          pgtype.Numeric
+	Currency       pgtype.Text
+}
+
+// The cost snapshots stored as of any of the given instants, each joined to
+// its totals. A snapshot without totals still yields one row, its total
+// columns NULL.
+func (q *Queries) ListCostSnapshotsAt(ctx context.Context, asOf []pgtype.Timestamptz) ([]ListCostSnapshotsAtRow, error) {
+	rows, err := q.db.Query(ctx, listCostSnapshotsAt, asOf)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCostSnapshotsAtRow
+	for rows.Next() {
+		var i ListCostSnapshotsAtRow
+		if err := rows.Scan(
+			&i.PeriodFrom,
+			&i.AsOf,
+			&i.PricingVersion,
+			&i.ComputedAt,
+			&i.ProjectID,
+			&i.Total,
 			&i.Currency,
 		); err != nil {
 			return nil, err

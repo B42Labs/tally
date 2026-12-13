@@ -94,3 +94,31 @@ WHERE run_id = sqlc.arg('run_id')
          sqlc.arg('after_project_id')::text, sqlc.arg('after_dimension')::text)
 ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension
 LIMIT sqlc.arg('page_size');
+
+-- The newest cost snapshot the engine stored, the rated cost of a running
+-- month so far. idx_cost_snapshots_as_of serves the order. A snapshot rates up
+-- to an instant after its period's start and at most its end, so two periods
+-- never share an instant; period_from only makes the order total.
+-- name: GetLatestCostSnapshot :one
+SELECT period_from, as_of, pricing_version, computed_at
+FROM cost_snapshots
+ORDER BY as_of DESC, period_from DESC
+LIMIT 1;
+
+-- The statement totals of one cost snapshot, by statement key.
+-- name: ListCostSnapshotTotals :many
+SELECT project_id, total, currency
+FROM cost_snapshot_totals
+WHERE period_from = $1 AND as_of = $2
+ORDER BY project_id;
+
+-- The cost snapshots stored as of any of the given instants, each joined to
+-- its totals. A snapshot without totals still yields one row, its total
+-- columns NULL.
+-- name: ListCostSnapshotsAt :many
+SELECT s.period_from, s.as_of, s.pricing_version, s.computed_at,
+       t.project_id, t.total, t.currency
+FROM cost_snapshots s
+LEFT JOIN cost_snapshot_totals t ON t.period_from = s.period_from AND t.as_of = s.as_of
+WHERE s.as_of = ANY(sqlc.arg('as_of')::timestamptz[])
+ORDER BY s.as_of DESC, s.period_from DESC, t.project_id;
