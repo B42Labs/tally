@@ -562,6 +562,178 @@ func TestProjectsOverHTTP(t *testing.T) {
 		}
 	})
 
+	// The cost_alerts member is held to its schema on every write that carries
+	// metadata, so a malformed budget is refused at the operator's terminal
+	// rather than skipped by the cost gauges later.
+	t.Run("holds the cost alerts to their schema", func(t *testing.T) {
+		const cloud = "os-reg-cost-alerts"
+		malformed := map[string]any{
+			"cost_alerts": map[string]any{"budget": map[string]any{"amount": 5000}},
+		}
+		factor := map[string]any{"cost_alerts": map[string]any{"anomaly_factor": 3}}
+
+		t.Run("refuses a malformed member on registration", func(t *testing.T) {
+			audits := len(auditRows(t, a, adminID.String(), projects.ActionCreate))
+
+			rec := a.call(t, http.MethodPost, projectsRoute, adminToken, projectDocument(t, map[string]any{
+				"platform": fixturePlatform, "cloud": cloud, "external_id": "cost-refused", "metadata": malformed,
+			}))
+
+			assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeValidation)
+			want := []string{"body.metadata.cost_alerts.budget.amount"}
+			if got := fieldErrorLocations(t, rec); !slices.Equal(got, want) {
+				t.Errorf("field errors = %v, want %v", got, want)
+			}
+			listed := projectListOf(t, a.call(t, http.MethodGet,
+				projectsRoute+"?cloud="+cloud+"&external_id=cost-refused", adminToken, nil))
+			if len(listed.Items) != 0 {
+				t.Errorf("the registry lists %v, want a refused registration to write none", projectKeys(listed.Items))
+			}
+			if got := len(auditRows(t, a, adminID.String(), projects.ActionCreate)); got != audits {
+				t.Errorf("registration audit rows = %d, want the %d the refusal started with", got, audits)
+			}
+		})
+
+		t.Run("refuses a malformed member on update", func(t *testing.T) {
+			project := registerProject(t, a, adminToken, fixturePlatform, cloud, "cost-update-refused")
+
+			rec := a.call(t, http.MethodPatch, projectPath(project.Id), adminToken,
+				projectDocument(t, map[string]any{"metadata": malformed}))
+
+			assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeValidation)
+			want := []string{"body.metadata.cost_alerts.budget.amount"}
+			if got := fieldErrorLocations(t, rec); !slices.Equal(got, want) {
+				t.Errorf("field errors = %v, want %v", got, want)
+			}
+			kept := projectFrom(t, a.call(t, http.MethodGet, projectPath(project.Id), adminToken, nil))
+			if len(kept.Metadata) != 0 {
+				t.Errorf("metadata = %v, want the empty object the registration wrote", kept.Metadata)
+			}
+			if rows := projectAudits(t, a, adminID.String(), actionUpdateProject, project.Id); len(rows) != 0 {
+				t.Errorf("update audit rows = %v, want none for a refused update", rows)
+			}
+		})
+
+		t.Run("names every violation and the object of a refused month name", func(t *testing.T) {
+			project := registerProject(t, a, adminToken, fixturePlatform, cloud, "cost-update-violations")
+
+			for _, tc := range []struct {
+				budget map[string]any
+				want   []string
+			}{
+				{
+					budget: map[string]any{
+						"amount": "0", "overrides": map[string]any{"2026-11": "0", "2026-12": "0.00"},
+					},
+					want: []string{
+						"body.metadata.cost_alerts.budget.amount",
+						"body.metadata.cost_alerts.budget.overrides.2026-11",
+						"body.metadata.cost_alerts.budget.overrides.2026-12",
+					},
+				},
+				{
+					budget: map[string]any{"amount": "1", "overrides": map[string]any{"2026-13": "1"}},
+					want:   []string{"body.metadata.cost_alerts.budget.overrides"},
+				},
+			} {
+				metadata := map[string]any{"cost_alerts": map[string]any{"budget": tc.budget}}
+				rec := a.call(t, http.MethodPatch, projectPath(project.Id), adminToken,
+					projectDocument(t, map[string]any{"metadata": metadata}))
+
+				assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeValidation)
+				if got := fieldErrorLocations(t, rec); !slices.Equal(got, tc.want) {
+					t.Errorf("field errors of %v = %v, want %v", tc.budget, got, tc.want)
+				}
+			}
+		})
+
+		t.Run("stores a valid member and reads it back", func(t *testing.T) {
+			project := registerProject(t, a, adminToken, fixturePlatform, cloud, "cost-valid")
+			metadata := map[string]any{
+				"owner": "team-a",
+				"cost_alerts": map[string]any{
+					"budget": map[string]any{
+						"amount": "5000.00", "warn_at": []any{0.5, 0.8},
+						"overrides": map[string]any{"2026-12": "8000.00"},
+					},
+					"anomaly_factor": 3,
+				},
+			}
+
+			updated := a.call(t, http.MethodPatch, projectPath(project.Id), adminToken,
+				projectDocument(t, map[string]any{"metadata": metadata}))
+			if got := updated.Code; got != http.StatusOK {
+				t.Fatalf("status = %d, want %d (body %q)", got, http.StatusOK, updated.Body)
+			}
+
+			// Compared as decoded JSON, which is what the answer is: the numbers
+			// come back as float64 whatever Go type the request was built from.
+			var want map[string]any
+			if err := json.Unmarshal(projectDocument(t, metadata), &want); err != nil {
+				t.Fatalf("decoding the sent metadata: %v", err)
+			}
+			read := projectFrom(t, a.call(t, http.MethodGet, projectPath(project.Id), adminToken, nil))
+			if !reflect.DeepEqual(read.Metadata, want) {
+				t.Errorf("metadata = %v, want the sent %v", read.Metadata, want)
+			}
+			if rows := projectAudits(t, a, adminID.String(), actionUpdateProject, project.Id); len(rows) != 1 {
+				t.Errorf("update audit rows = %v, want exactly one", rows)
+			}
+		})
+
+		t.Run("refuses an anomaly factor on a meta-project", func(t *testing.T) {
+			rec := a.call(t, http.MethodPost, projectsRoute, adminToken, projectDocument(t, map[string]any{
+				"platform": "meta", "cloud": "meta", "external_id": "cost-meta-refused", "metadata": factor,
+			}))
+			assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeValidation)
+			want := []string{"body.metadata.cost_alerts.anomaly_factor"}
+			if got := fieldErrorLocations(t, rec); !slices.Equal(got, want) {
+				t.Errorf("field errors on registration = %v, want %v", got, want)
+			}
+			listed := projectListOf(t, a.call(t, http.MethodGet,
+				projectsRoute+"?cloud=meta&external_id=cost-meta-refused", adminToken, nil))
+			if len(listed.Items) != 0 {
+				t.Errorf("the registry lists %v, want a refused registration to write none", projectKeys(listed.Items))
+			}
+
+			// A budget on a meta-project is a group budget, which is accepted.
+			meta := registerProject(t, a, adminToken, "meta", "meta", "cost-meta")
+			budget := map[string]any{"cost_alerts": map[string]any{"budget": map[string]any{"amount": "100"}}}
+			projectFrom(t, a.call(t, http.MethodPatch, projectPath(meta.Id), adminToken,
+				projectDocument(t, map[string]any{"metadata": budget})))
+
+			rec = a.call(t, http.MethodPatch, projectPath(meta.Id), adminToken,
+				projectDocument(t, map[string]any{"metadata": factor}))
+			assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeValidation)
+			if got := fieldErrorLocations(t, rec); !slices.Equal(got, want) {
+				t.Errorf("field errors on update = %v, want %v", got, want)
+			}
+			kept := projectFrom(t, a.call(t, http.MethodGet, projectPath(meta.Id), adminToken, nil))
+			if _, ok := kept.Metadata["cost_alerts"].(map[string]any)["budget"]; !ok {
+				t.Errorf("metadata = %v, want the budget the refused update left in place", kept.Metadata)
+			}
+			if rows := projectAudits(t, a, adminID.String(), actionUpdateProject, meta.Id); len(rows) != 1 {
+				t.Errorf("update audit rows = %v, want the budget's alone", rows)
+			}
+		})
+
+		t.Run("renames a project whose stored member the schema refuses", func(t *testing.T) {
+			project := registerProject(t, a, adminToken, fixturePlatform, cloud, "cost-rename")
+			// Written past the API, the way a row from before the schema is held.
+			if _, err := db.Store.Pool().Exec(t.Context(),
+				`UPDATE projects SET metadata = '{"cost_alerts":{"budget":{"amount":5000}}}' WHERE id = $1`,
+				project.Id); err != nil {
+				t.Fatalf("storing a malformed member: %v", err)
+			}
+
+			renamed := projectFrom(t, a.call(t, http.MethodPatch, projectPath(project.Id), adminToken,
+				projectDocument(t, map[string]any{"name": "Renamed"})))
+			if renamed.Name == nil || *renamed.Name != "Renamed" {
+				t.Errorf("name = %v, want the renamed one", renamed.Name)
+			}
+		})
+	})
+
 	t.Run("puts every operation behind the role it needs", func(t *testing.T) {
 		existing := registerProject(t, a, adminToken, fixturePlatform, "os-reg-roles", "reg-roles")
 

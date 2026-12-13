@@ -87,7 +87,7 @@ The project to register. Its `(cloud, external_id)` pair has to be one the regis
 | --- | --- | --- | --- |
 | `cloud` | string | yes | The installation the project lives in, os-prod-eu1 for example. A virtual project carries its platform here, and no real project carries `meta` or `partner`. |
 | `external_id` | string | yes | The project as its cloud names it. |
-| `metadata` | object | no | Whatever else is worth keeping about the project. A registration that leaves it out stores the empty object. The stored document is bounded at 65536 bytes as the database normalizes it: a number a body spells as an exponent is stored, and answered, spelled out. A write whose document is past the bound is answered 422 and stores nothing. |
+| `metadata` | object | no | Whatever else is worth keeping about the project. A registration that leaves it out stores the empty object. The stored document is bounded at 65536 bytes as the database normalizes it: a number a body spells as an exponent is stored, and answered, spelled out. A write whose document is past the bound is answered 422 and stores nothing. The member `cost_alerts`, when present, holds the project's monthly `budget` (a decimal string `amount`, the shares `warn_at` above 0 and below 1 that warn, in any order and none twice, and the `overrides` of named `YYYY-MM` months) and its `anomaly_factor` (a number above 1 and at most 100), and no other members. It is held to the schema `internal/core/costalert/cost_alerts_schema.json`, and an amount of zero is refused. A member the schema refuses is answered 422 with one field error per violation at `body.metadata.cost_alerts.<member>`, and so is an `anomaly_factor` on a project of platform `meta` or `partner`, which bills nothing. [Cost alerts](https://b42labs.github.io/tally/reference/formats/cost-alerts) states the member. |
 | `name` | string | no | What the project is called. |
 | `platform` | string | yes | The platform the project lives on, openstack for example. `meta` and `partner` are reserved for the two kinds of virtual project that own no resources: the meta-project and the partner. |
 
@@ -318,7 +318,7 @@ One registered project. The registry is keyed by `(cloud, external_id)`, and `id
 | `created_at` | string, `date-time` | yes | When the project was registered. |
 | `external_id` | string | yes | The project as its cloud names it, which is the id an event carries. |
 | `id` | string, `uuid` | yes | The project, as this API names it. |
-| `metadata` | object | yes | Whatever else was stored about the project. It is the empty object for a project registered without any. |
+| `metadata` | object | yes | Whatever else was stored about the project. It is the empty object for a project registered without any. The member `cost_alerts`, when present, holds the project's monthly `budget` and its `anomaly_factor`. The schema `internal/core/costalert/cost_alerts_schema.json` decided the member at the write, and the cost gauges of `/metrics` read it by that same schema. [Cost alerts](https://b42labs.github.io/tally/reference/formats/cost-alerts) states it. |
 | `name` | string or null | yes | What the project is called, null for a project registered without a name. |
 | `platform` | string | yes | The platform the project lives on, openstack for example. `meta` and `partner` are reserved for the two kinds of virtual project that own no resources: the meta-project and the partner. |
 
@@ -803,7 +803,7 @@ What to change about a project. A member the request leaves out stays as it is, 
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
-| `metadata` | object | no | The metadata the project carries from now on. It replaces the stored object wholesale rather than being merged into it, so a request carrying it carries every member the project keeps. The stored document is bounded at 65536 bytes as the database normalizes it: a number a body spells as an exponent is stored, and answered, spelled out. A write whose document is past the bound is answered 422 and stores nothing. |
+| `metadata` | object | no | The metadata the project carries from now on. It replaces the stored object wholesale rather than being merged into it, so a request carrying it carries every member the project keeps. The stored document is bounded at 65536 bytes as the database normalizes it: a number a body spells as an exponent is stored, and answered, spelled out. A write whose document is past the bound is answered 422 and stores nothing. The member `cost_alerts` is held to the schema `internal/core/costalert/cost_alerts_schema.json` as on registration, and a member it refuses is answered 422 with one field error per violation at `body.metadata.cost_alerts.<member>`. An `anomaly_factor` on a project of platform `meta` or `partner` is refused the same way. A request without `metadata` leaves the stored member unchecked. [Cost alerts](https://b42labs.github.io/tally/reference/formats/cost-alerts) states the member. |
 | `name` | string | no | What the project is called from now on. |
 
 ### `UpdateRelation`
