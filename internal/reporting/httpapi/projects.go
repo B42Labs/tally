@@ -1,16 +1,20 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/b42labs/tally/internal/core/costalert"
+	"github.com/b42labs/tally/internal/core/project"
 	"github.com/b42labs/tally/internal/reporting/audit"
 	"github.com/b42labs/tally/internal/reporting/httpapi/problem"
 	"github.com/b42labs/tally/internal/reporting/projects"
@@ -62,6 +66,24 @@ var metadataTooLargeDetail = fmt.Sprintf(
 	"a stored metadata document carries at most %d bytes once the database has normalized it",
 	maxStoredMetadata)
 
+// invalidCostAlertsDetail answers a metadata document whose cost_alerts
+// member the schema refuses.
+const invalidCostAlertsDetail = "the cost alerts of this project do not match the cost alerts schema"
+
+// virtualAnomalyFactorDetail and virtualAnomalyFactorMessage answer an
+// anomaly_factor on a meta-project or a partner: such a project bills nothing,
+// so it has no cost per day a factor could apply to. The field error is the
+// one place a caller looks for what to change.
+const (
+	virtualAnomalyFactorDetail  = "a meta-project or a partner carries no anomaly_factor"
+	virtualAnomalyFactorMessage = "a meta-project or a partner bills nothing, so it has no cost per day"
+)
+
+// errVirtualAnomalyFactor leaves the transaction of an update that puts an
+// anomaly_factor on a meta-project or a partner. Whether the project is one is
+// read off the row the update returns, so the update rolls back.
+var errVirtualAnomalyFactor = errors.New("an anomaly_factor on a virtual project")
+
 // The code Postgres reports a unique violation under. violatesUnique matches it
 // together with the name of the constraint that was violated.
 const uniqueViolation = "23505"
@@ -104,6 +126,19 @@ func (s *server) CreateProject(w http.ResponseWriter, r *http.Request) {
 		// itself rather than a caller error.
 		writeInternal(ctx, w, "decoding a registration the contract accepted", err,
 			createProjectDetail)
+		return
+	}
+
+	// The cost alerts are held to their schema before anything is written, so a
+	// member the schema refuses registers no project and leaves no audit row.
+	alerts, _, err := costalert.FromMetadata(body.Metadata)
+	if err != nil {
+		refuseCostAlerts(ctx, w, err, "reading the cost alerts of a registration the contract accepted",
+			createProjectDetail)
+		return
+	}
+	if alerts.AnomalyFactor != nil && project.IsVirtualPlatform(body.Platform) {
+		refuseVirtualAnomalyFactor(w)
 		return
 	}
 
@@ -262,6 +297,19 @@ func (s *server) UpdateProject(w http.ResponseWriter, r *http.Request, id uuid.U
 		return
 	}
 
+	// Only a request that carries metadata is held to the cost alerts schema:
+	// one that leaves the member out stores nothing new, and a project whose
+	// stored member the schema refuses has to stay renamable.
+	var alerts costalert.Config
+	if len(body.Metadata) > 0 {
+		var err error
+		if alerts, _, err = costalert.FromMetadata(body.Metadata); err != nil {
+			refuseCostAlerts(ctx, w, err, "reading the cost alerts of an update the contract accepted",
+				updateProjectDetail)
+			return
+		}
+	}
+
 	var stored sqlcgen.Project
 	if err := s.store.WithTx(ctx, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
@@ -272,6 +320,10 @@ func (s *server) UpdateProject(w http.ResponseWriter, r *http.Request, id uuid.U
 			Metadata: body.Metadata,
 		}); err != nil {
 			return fmt.Errorf("updating %s: %w", id, err)
+		}
+		// The platform is the stored row's, which the update returns.
+		if alerts.AnomalyFactor != nil && project.IsVirtualPlatform(stored.Platform) {
+			return errVirtualAnomalyFactor
 		}
 		// Only a request that carries metadata is measured: one that leaves the
 		// member out stores nothing new, and a row already past the cap has to
@@ -294,6 +346,8 @@ func (s *server) UpdateProject(w http.ResponseWriter, r *http.Request, id uuid.U
 			problem.Write(w, http.StatusUnprocessableEntity, problem.TypeValidation,
 				"Validation failed", metadataTooLargeDetail,
 				problem.FieldError{Loc: "body.metadata", Msg: "the document is past the cap once stored"})
+		case errors.Is(err, errVirtualAnomalyFactor):
+			refuseVirtualAnomalyFactor(w)
 		default:
 			writeInternal(ctx, w, "updating a project", err, updateProjectDetail)
 		}
@@ -335,6 +389,50 @@ func projectOf(row sqlcgen.Project) (Project, error) {
 		item.Name = &name
 	}
 	return item, nil
+}
+
+// refuseCostAlerts answers a metadata document whose cost_alerts member the
+// schema refuses, the way refuseAdjustments answers pricing adjustments: one
+// field error per violation, located at the member that has to change.
+//
+// Any other failure is this service disagreeing with itself: the contract has
+// already refused every metadata that is not an object. It is logged and
+// answered as an internal failure.
+func refuseCostAlerts(ctx context.Context, w http.ResponseWriter, err error, message, detail string) {
+	var invalid *costalert.InvalidError
+	if !errors.As(err, &invalid) {
+		writeInternal(ctx, w, message, err, detail)
+		return
+	}
+
+	// A refused write leaves no audit row, so the refusal is logged with the
+	// caller it came from.
+	Logger(ctx).Warn("refusing cost alerts the schema does not accept",
+		"actor", queryActor(ctx), "violations", len(invalid.Violations))
+
+	errs := make([]problem.FieldError, len(invalid.Violations))
+	for i, violation := range invalid.Violations {
+		errs[i] = problem.FieldError{
+			// The pointer below the member is respelled with dots, the way the
+			// contract validator spells a body location. It is empty when the
+			// member as a whole is refused.
+			Loc: "body.metadata." + costalert.MetadataKey + strings.ReplaceAll(violation.Location, "/", "."),
+			Msg: violation.Message,
+		}
+	}
+	problem.Write(w, http.StatusUnprocessableEntity, problem.TypeValidation,
+		"Validation failed", invalidCostAlertsDetail, errs...)
+}
+
+// refuseVirtualAnomalyFactor answers an anomaly_factor on a meta-project or a
+// partner.
+func refuseVirtualAnomalyFactor(w http.ResponseWriter) {
+	problem.Write(w, http.StatusUnprocessableEntity, problem.TypeValidation,
+		"Validation failed", virtualAnomalyFactorDetail,
+		problem.FieldError{
+			Loc: "body.metadata." + costalert.MetadataKey + ".anomaly_factor",
+			Msg: virtualAnomalyFactorMessage,
+		})
 }
 
 // violatesUnique reports whether err is Postgres refusing a write against the

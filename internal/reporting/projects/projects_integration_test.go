@@ -658,6 +658,32 @@ func TestRefresh(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps the cost alerts an operator put on the project", func(t *testing.T) {
+		const (
+			cloud = "os-refresh-cost-alerts"
+			actor = "refresh-cost-alerts"
+		)
+		costAlerts := `"cost_alerts": {"budget": {"amount": "5000.00", "warn_at": [0.5, 0.8]}, "anomaly_factor": 3}`
+		if _, err := registerIn(t, db, actor, projects.Registration{
+			Platform:   platform,
+			Cloud:      cloud,
+			ExternalID: "p-1",
+			Metadata:   json.RawMessage(`{` + costAlerts + `, "keystone": {"domain_id": "d-0"}}`),
+		}); err != nil {
+			t.Fatalf("Register() error = %v, want nil", err)
+		}
+
+		outcome, updated, err := refreshIn(t, db, actor, observed(cloud, "p-1", "alpha",
+			map[string]any{"domain_id": "d-1", "parent_id": nil}))
+		if err != nil {
+			t.Fatalf("Refresh() error = %v, want nil", err)
+		}
+		if outcome != projects.OutcomeUpdated {
+			t.Errorf("Refresh() outcome = %s, want %s", outcome, projects.OutcomeUpdated)
+		}
+		assertMetadata(t, updated, `{`+costAlerts+`, "keystone": {"domain_id": "d-1", "parent_id": null}}`)
+	})
+
 	t.Run("refuses a row whose metadata is no object", func(t *testing.T) {
 		const (
 			cloud = "os-refresh-array"
