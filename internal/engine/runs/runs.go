@@ -405,36 +405,10 @@ func produce(
 	}
 	warnPeriodNotEnded(stats, opts.PeriodTo)
 
-	// The rest of the pass is arithmetic over what the snapshot handed out: it
-	// reads nothing and runs with the reporting connection already given back.
-	rated := rating.Rate(model, metered.Resources)
-	stats.Unpriced = rated.Unpriced
-	stats.Unreadable = rated.Unreadable
-
-	resolution := attribution.Resolve(g.projects, g.attributing)
-	stats.AttributionWarnings = resolution.Warnings
-
-	// No adjustment relation type is adjustments turned off, and a nil adjuster
-	// is what the statement build renders a period without them from. The error
-	// passes through as it is: it names the depth or the relation it could not
-	// be built from. A relation whose stored adjustments cannot be read fails
-	// the statement build below instead, and only where a walk reaches it.
-	var adjuster *adjustments.Adjuster
-	if len(opts.AdjustmentRelationTypes) > 0 {
-		var warnings []adjustments.Warning
-		adjuster, warnings, err = adjustments.New(g.adjusting, g.projects, opts.AdjustmentDepth)
-		if err != nil {
-			return nil, err
-		}
-		stats.AdjustmentWarnings = warnings
-	}
-
-	built, err := statements.Build(
-		opts.PeriodFrom, opts.PeriodTo, metered.Resources, rated, g.projects, resolution, adjuster)
+	rated, built, err := rateMetered(opts, model, metered, g, stats)
 	if err != nil {
 		return nil, err
 	}
-	stats.UnregisteredProjects = built.Unregistered
 
 	usage, ids, err := usageRows(runID, metered.Resources)
 	if err != nil {
@@ -458,6 +432,51 @@ func produce(
 		return nil, fmt.Errorf("marshalling the stats of run %s: %w", runID, err)
 	}
 	return write(ctx, engine, opts.PeriodFrom, runID, KindRegular, usage, amounts, nil, records, built.Statements, payload)
+}
+
+// rateMetered rates what meter read, attributes it, resolves the adjustments
+// and renders the statements of the period opts names: the arithmetic of a run
+// between its snapshot and its write. stats is filled as the passes report.
+//
+// It reads nothing and runs with the reporting connection already given back,
+// over what the snapshot handed out.
+func rateMetered(
+	opts Options,
+	model pricing.Model,
+	metered *metering.Result,
+	g graph,
+	stats *Stats,
+) (rating.Result, statements.BuildResult, error) {
+	rated := rating.Rate(model, metered.Resources)
+	stats.Unpriced = rated.Unpriced
+	stats.Unreadable = rated.Unreadable
+
+	resolution := attribution.Resolve(g.projects, g.attributing)
+	stats.AttributionWarnings = resolution.Warnings
+
+	// No adjustment relation type is adjustments turned off, and a nil adjuster
+	// is what the statement build renders a period without them from. The error
+	// passes through as it is: it names the depth or the relation it could not
+	// be built from. A relation whose stored adjustments cannot be read fails
+	// the statement build below instead, and only where a walk reaches it.
+	var adjuster *adjustments.Adjuster
+	if len(opts.AdjustmentRelationTypes) > 0 {
+		var warnings []adjustments.Warning
+		var err error
+		adjuster, warnings, err = adjustments.New(g.adjusting, g.projects, opts.AdjustmentDepth)
+		if err != nil {
+			return rating.Result{}, statements.BuildResult{}, err
+		}
+		stats.AdjustmentWarnings = warnings
+	}
+
+	built, err := statements.Build(
+		opts.PeriodFrom, opts.PeriodTo, metered.Resources, rated, g.projects, resolution, adjuster)
+	if err != nil {
+		return rating.Result{}, statements.BuildResult{}, err
+	}
+	stats.UnregisteredProjects = built.Unregistered
+	return rated, built, nil
 }
 
 // warnPeriodNotEnded warns about a month that has not ended, which is metered
