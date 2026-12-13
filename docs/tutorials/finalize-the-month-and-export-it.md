@@ -4,7 +4,7 @@ description: Close July 2026 on the attributed run, see that the month cannot be
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-11-06 from commit 2446e5c with kind v0.32.0, kubectl v1.36.1, Docker Desktop 4.86.0, Go 1.27.3 on macOS 15.7.4. -->
+<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Finalize the month and export it
 
@@ -61,7 +61,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 finalized, period 2026-07 closed
+   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 finalized, period 2026-07 closed
    ```
 
    The line has to match with your own run id in it, the id `RUN_ID` carries.
@@ -98,14 +98,14 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   2026-07 finalized finalized_run=2eb6724e-4139-4337-bc85-b7a04f07a1a2 finalized_at=2026-11-06T12:44:32Z
-   2026-10 grace
+   2026-07 finalized finalized_run=f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 finalized_at=2026-12-13T21:33:14Z
+   2026-11 grace
    ```
 
    The first line has to read `2026-07 finalized`, and its `finalized_run` has
    to be the id in `RUN_ID`. `finalized_at` is your own.
 
-   The `2026-10` line is the tick's: the cluster's hourly `tally-engine`
+   The `2026-11` line is the tick's: the cluster's hourly `tally-engine`
    scheduler opens the months that have ended and moves them into their grace
    window. Its status is your own, and the line is absent on a machine whose
    cluster has not passed an hour mark yet.
@@ -119,7 +119,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   Error: the billing period is finalized: 2026-07 was closed by run 2eb6724e-4139-4337-bc85-b7a04f07a1a2, and a finalized period is changed with tally-engine correct --period 2026-07
+   Error: the billing period is finalized: 2026-07 was closed by run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68, and a finalized period is changed with tally-engine correct --period 2026-07
    exit status 1
    ```
 
@@ -134,7 +134,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   Error: the run is not completed: run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 is finalized, and a period is closed over a completed run, which tally-engine run --period 2026-07 produces
+   Error: the run is not completed: run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 is finalized, and a period is closed over a completed run, which tally-engine run --period 2026-07 produces
    exit status 1
    ```
 
@@ -157,7 +157,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 exported for 2026-07 as json into /Users/berendt/tally-tutorial/2026-07-final
+   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-final
    wrote run.json and 6 statements
    wrote kickbacks.json with 1 kickbacks
    wrote 1 rollup documents over member_of
@@ -174,7 +174,7 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```json
    {
-     "run_id": "2eb6724e-4139-4337-bc85-b7a04f07a1a2",
+     "run_id": "f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68",
      "kind": "regular",
      "status": "finalized",
      "pricing_version": "2026-03",
@@ -194,7 +194,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 exported for 2026-07 as json into /Users/berendt/tally-tutorial/2026-07-final-again
+   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-final-again
    wrote run.json and 6 statements
    wrote kickbacks.json with 1 kickbacks
    wrote 1 rollup documents over member_of
@@ -230,13 +230,13 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 2eb6724e-4139-4337-bc85-b7a04f07a1a2 exported for 2026-07 as csv into /Users/berendt/tally-tutorial/2026-07-final-csv
-   wrote rated.csv with 3440 rated records
+   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 exported for 2026-07 as csv into /home/claude/tally-tutorial/2026-07-final-csv
+   wrote rated.csv with 3447 rated records
    wrote kickbacks.csv with 1 kickbacks
    ```
 
-   `wrote rated.csv with 3440 rated records` and
-   `wrote kickbacks.csv with 1 kickbacks` have to match. 3440 is the rated
+   `wrote rated.csv with 3447 rated records` and
+   `wrote kickbacks.csv with 1 kickbacks` have to match. 3447 is the rated
    record count the `metered` line of every run of this track printed.
 
 2. List what the export wrote:
@@ -261,8 +261,8 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```text
    run_id,kind,corrects_run_id,period_from,period_to,cloud,platform,resource_type,resource_id,project_id,state,from_ts,to_ts,dimension,quantity,amount,currency
-   2eb6724e-4139-4337-bc85-b7a04f07a1a2,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,11327c4f-5563-4b70-9769-7ec877ff59b8,018504a6cc10019a40e3f9eef4dae529,active,2026-07-01T02:31:36Z,2026-07-22T01:55:52Z,count,1.0000,2.52,EUR
-   2eb6724e-4139-4337-bc85-b7a04f07a1a2,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,28b8f170-6b0c-474a-8b0d-a65b479c8e98,d5a8024946ddf673277b9e2490643a2c,active,2026-07-01T03:07:27Z,2026-08-01T00:00:00Z,count,1.0000,3.70,EUR
+   f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,11327c4f-5563-4b70-9769-7ec877ff59b8,018504a6cc10019a40e3f9eef4dae529,active,2026-07-01T02:31:36Z,2026-07-22T01:55:52Z,count,1.0000,2.52,EUR
+   f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,28b8f170-6b0c-474a-8b0d-a65b479c8e98,d5a8024946ddf673277b9e2490643a2c,active,2026-07-01T03:07:27Z,2026-08-01T00:00:00Z,count,1.0000,3.70,EUR
    ```
 
    The header has to match, and it is the column order of the table. There is
@@ -276,11 +276,11 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-       3441
+   3448
    ```
 
-   3441 has to match, the 3440 records and the header. The leading spaces are
-   how the `wc` of macOS pads its count.
+   3448 has to match, the 3447 records and the header. The `wc` of macOS pads
+   the count with leading spaces.
 
 5. Count the rows of one tenant:
 
@@ -289,10 +289,10 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-       1172
+   1159
    ```
 
-   1172 has to match: the rows whose tenth column, `project_id`, is the tenant
+   1159 has to match: the rows whose tenth column, `project_id`, is the tenant
    of `alpha`. The table carries the tenant that owned each resource, and the
    attribution to `alpha` stands in the statements alone, which is why the JSON
    export has no statement for that tenant while the table has its rows.
@@ -305,7 +305,7 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```text
    run_id,kind,corrects_run_id,period_from,period_to,beneficiary,cloud,project_id,relation_id,scope,rate,base,amount,currency
-   2eb6724e-4139-4337-bc85-b7a04f07a1a2,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,cloudhouse,os-sim,10e287d5788957a2a331cabd1b5dccdf,3d74d601-5029-4e07-b82f-1c55999a54ca,all,0.100000,448.65,44.87,EUR
+   f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,cloudhouse,os-sim,10e287d5788957a2a331cabd1b5dccdf,aa47dc6f-ec57-4034-a33e-add38b202811,all,0.100000,424.97,42.50,EUR
    ```
 
    The header has to match, and there is one row, the `cloudhouse` kickback of

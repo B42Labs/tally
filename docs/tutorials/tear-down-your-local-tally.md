@@ -4,7 +4,7 @@ description: Stop the simulator stack, delete the kind cluster, and remove the f
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-11-10 from commit ce0b506 with kind v0.32.0, kubectl v1.36.1, Docker Desktop 4.86.0, Go 1.27.3 on macOS 15.7.4. -->
+<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Tear down your local Tally
 
@@ -68,20 +68,20 @@ This lesson takes about 5 minutes.
 
    ```text
    docker compose -f deploy/compose/compose.yaml down --volumes
-    Container tally-simulator-simulator-1 Stopping 
     Container tally-simulator-collector-1 Stopping 
-    Container tally-simulator-simulator-1 Stopped 
-    Container tally-simulator-simulator-1 Removing 
-    Container tally-simulator-simulator-1 Removed 
+    Container tally-simulator-simulator-1 Stopping 
     Container tally-simulator-collector-1 Stopped 
     Container tally-simulator-collector-1 Removing 
+    Container tally-simulator-simulator-1 Stopped 
+    Container tally-simulator-simulator-1 Removing 
     Container tally-simulator-collector-1 Removed 
+    Container tally-simulator-simulator-1 Removed 
     Container tally-simulator-rabbitmq-1 Stopping 
     Container tally-simulator-rabbitmq-1 Stopped 
     Container tally-simulator-rabbitmq-1 Removing 
     Container tally-simulator-rabbitmq-1 Removed 
-    Network tally-simulator_default Removing 
     Volume tally-simulator_outbox Removing 
+    Network tally-simulator_default Removing 
     Volume tally-simulator_outbox Removed 
     Network tally-simulator_default Removed 
    rm -f deploy/compose/.env
@@ -180,11 +180,11 @@ This lesson takes about 5 minutes.
 
    ```text
    IMAGE                           ID             DISK USAGE   CONTENT SIZE   EXTRA
-   tally-console:dev               7ea8b01b0297       22.2MB             0B        
-   tally-engine:dev                b5d6a98442d7       15.5MB             0B        
-   tally-openstack-collector:dev   dc4f029574a7       16.1MB             0B        
-   tally-openstack-simulator:dev   4dae4aa01d44       17.8MB             0B        
-   tally-reporting:dev             e3431a3e8ddd       19.5MB             0B        
+   tally-console:dev               e61766ea0296       36.3MB         8.71MB        
+   tally-engine:dev                58d30c081fc3         26MB          6.1MB        
+   tally-openstack-collector:dev   b18c685d1cb9       27.4MB            7MB        
+   tally-openstack-simulator:dev   721ce9bbd8bc       29.9MB          7.7MB        
+   tally-reporting:dev             51e71c764f1e       33.6MB         8.11MB        
    ```
 
    The five `:dev` images are what `make up` built, and their names have to
@@ -199,8 +199,9 @@ This lesson takes about 5 minutes.
    docker image rm tally-reporting:dev tally-engine:dev tally-console:dev tally-openstack-collector:dev tally-openstack-simulator:dev
    ```
 
-   This is your choice and not a step of the track: the five images cost about
-   90 MB, and the next `make up` builds them again.
+   This is your choice and not a step of the track: the five images share
+   their base layer and cost about 130 MB together, and the next `make up`
+   builds them again.
 
 ## What you learned
 
