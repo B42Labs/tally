@@ -156,6 +156,57 @@ func TestParseExampleModel(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("the openstack volume copies are priced by size", func(t *testing.T) {
+		tests := []struct {
+			resourceType string
+			price        string
+			modifiers    map[string]string
+		}{
+			{resourceType: "volume_snapshot", price: "0.00008"},
+			{
+				resourceType: "volume_backup",
+				price:        "0.00006",
+				modifiers:    map[string]string{"full": "1.0", "incremental": "0.5"},
+			},
+		}
+		for _, tc := range tests {
+			entry, ok := model.Pricing["openstack"][tc.resourceType]
+			if !ok {
+				t.Errorf("openstack prices no %s, want it priced", tc.resourceType)
+				continue
+			}
+			if len(entry.Dimensions) != 1 {
+				t.Errorf("%s Dimensions = %d, want 1", tc.resourceType, len(entry.Dimensions))
+				continue
+			}
+			got := entry.Dimensions[0]
+			if got.Metric != "size_gb" || got.Type != pricing.TypeTimeGauge {
+				t.Errorf("%s Dimensions[0] = %s/%s, want size_gb/%s",
+					tc.resourceType, got.Metric, got.Type, pricing.TypeTimeGauge)
+			}
+			if !got.PricePerUnitHour.Equal(dec(t, tc.price)) {
+				t.Errorf("%s Dimensions[0].PricePerUnitHour = %s, want %s",
+					tc.resourceType, got.PricePerUnitHour, tc.price)
+			}
+			if len(entry.TypeModifiers) != len(tc.modifiers) {
+				t.Errorf("%s TypeModifiers = %v, want %v", tc.resourceType, entry.TypeModifiers, tc.modifiers)
+			}
+			for name, text := range tc.modifiers {
+				got, ok := entry.TypeModifiers[name]
+				if !ok {
+					t.Errorf("%s TypeModifiers has no %q, want %s", tc.resourceType, name, text)
+					continue
+				}
+				if !got.Equal(dec(t, text)) {
+					t.Errorf("%s TypeModifiers[%q] = %s, want %s", tc.resourceType, name, got, text)
+				}
+			}
+			if len(entry.StateModifiers) != 0 {
+				t.Errorf("%s StateModifiers = %v, want none", tc.resourceType, entry.StateModifiers)
+			}
+		}
+	})
 }
 
 func TestPriceSpellings(t *testing.T) {

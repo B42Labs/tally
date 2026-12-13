@@ -97,7 +97,9 @@ billed unmodified. For an OpenStack volume the value is the volume type's name
 on a cloud a reconciliation run reads, and the type's id on a cloud nothing
 reconciles, because cinder's notifications carry the id and only a run stores
 the names the Reporting API resolves it by
-([Size names](/reference/formats/canonical-event#size-names)).
+([Size names](/reference/formats/canonical-event#size-names)). For an OpenStack
+volume backup the value is `full` or `incremental`, which the collector and a
+reconciliation run both report as it is.
 
 A resource type the model does not price is not billed as free. Its resources
 are skipped and counted per platform and resource type, and the count reaches an
@@ -137,6 +139,8 @@ is the model the repository ships.
 # (docs/explanation/worked-examples.md). A price may be written as a number or as a string: either
 # way it keeps the digits spelled here and is read with decimal.NewFromString,
 # never through a float. `tally-engine pricing import` loads this file.
+# The volume_snapshot and volume_backup entries are not part of the worked
+# examples.
 version: "2026-03"
 valid_from: "2026-03-01T00:00:00Z"
 currency: "EUR"
@@ -168,6 +172,19 @@ pricing:
       type_modifiers:
         ssd: "1.0"
         hdd: "0.5"
+    volume_snapshot:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.00008"
+    volume_backup:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.00006"
+      type_modifiers:
+        full: "1.0"
+        incremental: "0.5"
     floating_ip:
       dimensions:
         - metric: "count"

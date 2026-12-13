@@ -423,6 +423,63 @@ func TestImport(t *testing.T) {
 	})
 }
 
+// TestImportTheShippedModel covers the upgrade the volume copies bring: the
+// shipped 2026-03 gained two entries in place, so an empty database imports it
+// with both, and a database that holds the 2026-03 without them refuses it as
+// a different model under a version it already stored.
+func TestImportTheShippedModel(t *testing.T) {
+	shipped := string(readFile(t, examplePath))
+
+	t.Run("an empty database lists the volume copies", func(t *testing.T) {
+		db := storetest.NewDB(t)
+		q := sqlcgen.New(db.Store.Pool())
+
+		model, doc := parseModel(t, shipped)
+		if _, err := pricing.Import(t.Context(), q, model, doc); err != nil {
+			t.Fatalf("Import() error = %v, want nil", err)
+		}
+
+		stored, err := pricing.ByVersion(t.Context(), q, "2026-03")
+		if err != nil {
+			t.Fatalf("ByVersion() error = %v, want nil", err)
+		}
+		for _, resourceType := range []string{"volume_snapshot", "volume_backup"} {
+			if _, ok := stored.Pricing["openstack"][resourceType]; !ok {
+				t.Errorf("the stored 2026-03 prices no openstack/%s, want the shipped entry", resourceType)
+			}
+		}
+	})
+
+	t.Run("a database that holds the earlier 2026-03 refuses it", func(t *testing.T) {
+		db := storetest.NewDB(t)
+		q := sqlcgen.New(db.Store.Pool())
+
+		// The earlier file is the shipped one without the two entries, which
+		// stand between the volume and the floating IP.
+		const first, next = "    volume_snapshot:\n", "    floating_ip:\n"
+		start, end := strings.Index(shipped, first), strings.Index(shipped, next)
+		if start < 0 || end < start {
+			t.Fatalf("the shipped model holds %q at %d and %q at %d, want the copies before the floating IP",
+				first, start, next, end)
+		}
+		earlier, earlierDoc := parseModel(t, shipped[:start]+shipped[end:])
+		if _, ok := earlier.Pricing["openstack"]["volume_backup"]; ok {
+			t.Fatal("the earlier model prices openstack/volume_backup, want it cut out")
+		}
+		if _, err := pricing.Import(t.Context(), q, earlier, earlierDoc); err != nil {
+			t.Fatalf("Import() of the earlier 2026-03 error = %v, want nil", err)
+		}
+		before := readRow(t, db, "2026-03")
+
+		model, doc := parseModel(t, shipped)
+		_, err := pricing.Import(t.Context(), q, model, doc)
+		if !errors.Is(err, pricing.ErrVersionConflict) {
+			t.Fatalf("Import() error = %v, want one matching ErrVersionConflict", err)
+		}
+		assertUnchanged(t, db, before)
+	})
+}
+
 func TestForPeriod(t *testing.T) {
 	db := storetest.NewDB(t)
 	q := sqlcgen.New(db.Store.Pool())
