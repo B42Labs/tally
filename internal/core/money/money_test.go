@@ -121,6 +121,26 @@ func TestDivByZeroPanics(t *testing.T) {
 	money.Div(dec(t, "1"), decimal.Zero)
 }
 
+func TestSample(t *testing.T) {
+	for _, tc := range []struct {
+		amount string
+		want   float64
+	}{
+		{"4100.00", 4100},
+		{"120.50", 120.5},
+		{"-0.01", -0.01},
+		{"0", 0},
+		// The nearest float, as the literal 0.1 is.
+		{"0.1", 0.1},
+		{"999999999999.99", 999999999999.99},
+		{"0.7525", 0.7525},
+	} {
+		if got := money.Sample(dec(t, tc.amount)); got != tc.want {
+			t.Errorf("Sample(%s) = %v, want %v", tc.amount, got, tc.want)
+		}
+	}
+}
+
 func TestAmountMarshalsWithTwoDecimals(t *testing.T) {
 	tests := []struct {
 		in   string

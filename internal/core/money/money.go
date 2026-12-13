@@ -1,6 +1,8 @@
 // Package money holds the only rounding and division entry points in the system.
 // Money, prices, and usage quantities are decimals from end to end: floats never
-// touch them, which the forbidigo rules in .golangci.yml enforce.
+// touch them, which the forbidigo rules in .golangci.yml enforce. Sample is the
+// one way out, for a gauge an alert rule compares, and nothing it returns is
+// billed.
 //
 // The normative specification is roadmap/00-conventions.md section 6.
 package money
@@ -55,6 +57,16 @@ func RoundQuantity(d decimal.Decimal) decimal.Decimal {
 // zero divisor, so it is a caller bug rather than a condition to handle.
 func Div(a, b decimal.Decimal) decimal.Decimal {
 	return a.DivRound(b, divisionScale)
+}
+
+// Sample is the float64 nearest to a decimal, for an exposition that holds
+// floats alone: a Prometheus gauge is the one this repository writes amounts
+// into, for alert rules to compare. It is the single way out of decimal form,
+// and nothing computed from its result is billed. The result is the nearest
+// float64.
+func Sample(d decimal.Decimal) float64 {
+	f, _ := d.Float64()
+	return f
 }
 
 // Amount is a monetary value that serializes at full two-place precision. A bare
