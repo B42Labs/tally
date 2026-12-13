@@ -60,8 +60,15 @@ type jsonSchema struct {
 	MinLength            uint64                `json:"minLength"`
 	MaxLength            uint64                `json:"maxLength"`
 	Minimum              *float64              `json:"minimum"`
+	ExclusiveMinimum     *float64              `json:"exclusiveMinimum"`
+	Maximum              *float64              `json:"maximum"`
+	ExclusiveMaximum     *float64              `json:"exclusiveMaximum"`
 	MinItems             uint64                `json:"minItems"`
+	MaxItems             uint64                `json:"maxItems"`
+	UniqueItems          bool                  `json:"uniqueItems"`
 	MinProperties        uint64                `json:"minProperties"`
+	MaxProperties        uint64                `json:"maxProperties"`
+	PropertyNames        *jsonSchema           `json:"propertyNames"`
 	Required             []string              `json:"required"`
 	Items                *jsonSchema           `json:"items"`
 	OneOf                []*jsonSchema         `json:"oneOf"`
@@ -82,7 +89,9 @@ var renderedKeywords = map[string]bool{
 	"$schema": true, "$ref": true, "$defs": true,
 	"title": true, "type": true, "enum": true, "const": true,
 	"pattern": true, "minLength": true, "maxLength": true, "minimum": true,
-	"minItems": true, "minProperties": true, "required": true,
+	"exclusiveMinimum": true, "maximum": true, "exclusiveMaximum": true,
+	"minItems": true, "maxItems": true, "uniqueItems": true,
+	"minProperties": true, "maxProperties": true, "propertyNames": true, "required": true,
 	"items": true, "oneOf": true, "not": true,
 	"properties": true, "additionalProperties": true,
 }
@@ -288,7 +297,7 @@ func onlyRequired(s *jsonSchema) bool {
 
 // subSchemas is every schema one schema carries.
 func subSchemas(s *jsonSchema) []*jsonSchema {
-	all := append([]*jsonSchema{s.Items, s.Not}, s.OneOf...)
+	all := append([]*jsonSchema{s.Items, s.Not, s.PropertyNames}, s.OneOf...)
 	if s.AdditionalProperties != nil {
 		all = append(all, s.AdditionalProperties.schema)
 	}
@@ -332,7 +341,7 @@ func writeItems(b *strings.Builder, s *jsonSchema) {
 // itemsSentence states what one item of an array is, and what the array itself
 // is held to.
 func itemsSentence(s *jsonSchema) string {
-	if s.Items == nil && s.MinItems == 0 {
+	if s.Items == nil && s.MinItems == 0 && s.MaxItems == 0 && !s.UniqueItems {
 		return "The array is unconstrained."
 	}
 
@@ -342,6 +351,12 @@ func itemsSentence(s *jsonSchema) string {
 	}
 	if s.MinItems > 0 {
 		text += " The array holds at least " + countWord(s.MinItems, "item", "items") + "."
+	}
+	if s.MaxItems > 0 {
+		text += " The array holds at most " + countWord(s.MaxItems, "item", "items") + "."
+	}
+	if s.UniqueItems {
+		text += " No item appears twice."
 	}
 	return text
 }
@@ -356,6 +371,11 @@ func writeObject(b *strings.Builder, s *jsonSchema) {
 	}
 
 	writeBlock(b, propertyTable(s))
+	// What the object itself is held to beside its properties, such as how
+	// many of them it carries at least.
+	if phrases := constraintPhrases(s); len(phrases) > 0 {
+		writeBlock(b, upperFirst(describe(s))+".\n")
+	}
 	writeBlock(b, additionalSentence(s)+"\n")
 	if list := alternativeList(s); list != "" {
 		writeBlock(b, alternativeLead+"\n")
@@ -522,14 +542,32 @@ func constraintTerms(s *jsonSchema) []string {
 		{"minLength", s.MinLength},
 		{"maxLength", s.MaxLength},
 		{"minItems", s.MinItems},
+		{"maxItems", s.MaxItems},
 		{"minProperties", s.MinProperties},
+		{"maxProperties", s.MaxProperties},
 	} {
 		if bound.count > 0 {
 			terms = append(terms, bound.keyword+" "+strconv.FormatUint(bound.count, 10))
 		}
 	}
-	if s.Minimum != nil {
-		terms = append(terms, "minimum "+jsonLiteral(*s.Minimum))
+	for _, bound := range []struct {
+		keyword string
+		value   *float64
+	}{
+		{"minimum", s.Minimum},
+		{"exclusiveMinimum", s.ExclusiveMinimum},
+		{"maximum", s.Maximum},
+		{"exclusiveMaximum", s.ExclusiveMaximum},
+	} {
+		if bound.value != nil {
+			terms = append(terms, bound.keyword+" "+jsonLiteral(*bound.value))
+		}
+	}
+	if s.UniqueItems {
+		terms = append(terms, "uniqueItems")
+	}
+	if s.PropertyNames != nil {
+		terms = append(terms, "propertyNames "+strings.Join(constraintTerms(s.PropertyNames), "; "))
 	}
 	if values := valuesTerm(s); values != "" {
 		terms = append(terms, values)
@@ -559,11 +597,32 @@ func constraintPhrases(s *jsonSchema) []string {
 	if s.Minimum != nil {
 		phrases = append(phrases, "at least "+jsonLiteral(*s.Minimum))
 	}
+	if s.ExclusiveMinimum != nil {
+		phrases = append(phrases, "above "+jsonLiteral(*s.ExclusiveMinimum))
+	}
+	if s.Maximum != nil {
+		phrases = append(phrases, "at most "+jsonLiteral(*s.Maximum))
+	}
+	if s.ExclusiveMaximum != nil {
+		phrases = append(phrases, "below "+jsonLiteral(*s.ExclusiveMaximum))
+	}
 	if s.MinItems > 0 {
 		phrases = append(phrases, "of at least "+countWord(s.MinItems, "item", "items"))
 	}
+	if s.MaxItems > 0 {
+		phrases = append(phrases, "of at most "+countWord(s.MaxItems, "item", "items"))
+	}
+	if s.UniqueItems {
+		phrases = append(phrases, "of unique items")
+	}
 	if s.MinProperties > 0 {
 		phrases = append(phrases, "with at least "+countWord(s.MinProperties, "property", "properties"))
+	}
+	if s.MaxProperties > 0 {
+		phrases = append(phrases, "with at most "+countWord(s.MaxProperties, "property", "properties"))
+	}
+	if s.PropertyNames != nil {
+		phrases = append(phrases, "with names "+strings.Join(constraintPhrases(s.PropertyNames), ", "))
 	}
 	return phrases
 }

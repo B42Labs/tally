@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// realSchemas are the JSON Schema documents of this repository, both of which
-// the renderer has to get through.
+// realSchemas are the JSON Schema documents of this repository, every one of
+// which the renderer has to get through.
 var realSchemas = []string{
 	"../engine/pricing/pricing.schema.json",
 	"../core/adjustment/adjustments_schema.json",
@@ -137,6 +137,10 @@ func TestJSONSchemaRendersAnArrayWithoutItems(t *testing.T) {
 			schema: `{"type": "array", "minItems": 1}`,
 			want:   "Each item is unconstrained. The array holds at least 1 item.",
 		},
+		"an upper bound and uniqueness without items": {
+			schema: `{"type": "array", "maxItems": 8, "uniqueItems": true}`,
+			want:   "Each item is unconstrained. The array holds at most 8 items. No item appears twice.",
+		},
 	}
 
 	for name, tc := range cases {
@@ -149,6 +153,77 @@ func TestJSONSchemaRendersAnArrayWithoutItems(t *testing.T) {
 				t.Errorf("the rendering does not carry %q:\n%s", tc.want, got)
 			}
 		})
+	}
+}
+
+// TestJSONSchemaRendersBoundsAndNames covers the keywords that bound a number
+// from above or exclusively, bound an array or an object from above, demand
+// unique items, and hold the names of an object's properties to a schema. Each
+// is stated in the table cell of a property and in the sentence of a value, so
+// neither shape drops one, and the bounds of an object that names properties
+// are stated beside its table.
+func TestJSONSchemaRendersBoundsAndNames(t *testing.T) {
+	cases := map[string]struct {
+		schema string
+		want   string
+	}{
+		"the bounds of a number in a cell": {
+			schema: `{"type": "object", "properties": {"f": {"type": "number", "exclusiveMinimum": 1, "maximum": 100}}}`,
+			want:   "| `f` | number | no | exclusiveMinimum 1; maximum 100 |",
+		},
+		"the exclusive bounds of a number in a sentence": {
+			schema: `{"type": "object", "$defs": {"share": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}}}`,
+			want:   "A number above 0, below 1.",
+		},
+		"an upper bound in a sentence": {
+			schema: `{"type": "number", "maximum": 2.5}`,
+			want:   "A number at most 2.5.",
+		},
+		"the bounds of an array in a cell": {
+			schema: `{"type": "object", "properties": {"a": {"type": "array", "items": {"type": "number"},` +
+				` "maxItems": 8, "uniqueItems": true}}}`,
+			want: "| `a` | array of number | no | maxItems 8; uniqueItems |",
+		},
+		"the bounds of an array in a sentence": {
+			schema: `{"type": "object", "$defs": {"a": {"oneOf": [{"type": "array", "maxItems": 2, "uniqueItems": true},` +
+				` {"type": "string"}]}}}`,
+			want: "An array of at most 2 items, of unique items, or a string.",
+		},
+		"the names and the size of an object in a cell": {
+			schema: `{"type": "object", "properties": {"o": {"type": "object", "maxProperties": 36,` +
+				` "propertyNames": {"pattern": "^[0-9]{4}$"}, "additionalProperties": {"type": "string"}}}}`,
+			want: "| `o` | object | no | maxProperties 36; propertyNames `^[0-9]{4}$`; values string |",
+		},
+		// An object that names properties states its own bounds beside the
+		// table of them.
+		"the bounds of an object naming properties": {
+			schema: `{"type": "object", "minProperties": 1, "maxProperties": 2,` +
+				` "properties": {"a": {"type": "string"}, "b": {"type": "string"}}}`,
+			want: "An object with at least 1 property, with at most 2 properties.",
+		},
+		"the names and the size of an object in a sentence": {
+			schema: `{"type": "object", "$defs": {"o": {"type": "object", "maxProperties": 3,` +
+				` "propertyNames": {"pattern": "^x$"}}}}`,
+			want: "An object with at most 3 properties, with names matching `^x$`.",
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := JSONSchema([]byte(tc.schema))
+			if err != nil {
+				t.Fatalf("JSONSchema() error = %v, want nil", err)
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("the rendering does not carry %q:\n%s", tc.want, got)
+			}
+		})
+	}
+
+	// A reference under propertyNames is checked like any other.
+	if _, err := JSONSchema([]byte(`{"type": "object", "propertyNames": {"$ref": "other.json"}}`)); err == nil ||
+		err.Error() != `refdoc: unsupported $ref "other.json"` {
+		t.Errorf("JSONSchema() error = %v, want the reference under propertyNames refused", err)
 	}
 }
 
@@ -178,8 +253,8 @@ func TestJSONSchemaRejectsWhatItCannotRender(t *testing.T) {
 		// A keyword this renderer does not read would drop out of the page and
 		// leave it stating a weaker contract than the validator enforces.
 		"a keyword no page renders": {
-			schema: `{"type": "object", "properties": {"a": {"type": "integer", "maximum": 10}}}`,
-			want:   `refdoc: schema: keyword "maximum" is not rendered`,
+			schema: `{"type": "object", "properties": {"a": {"type": "integer", "multipleOf": 10}}}`,
+			want:   `refdoc: schema: keyword "multipleOf" is not rendered`,
 		},
 		// A not is read by the bullet of a oneOf alternative and nowhere else,
 		// so one standing on the object itself is dropped by the section that
