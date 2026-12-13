@@ -11,7 +11,7 @@ import (
 const (
 	realRules   = "../../deploy/kubernetes/base/vmalert/rules.yaml"
 	realRouting = "../../deploy/kubernetes/base/alertmanager/config.yaml"
-	realRuleSet = 11
+	realRuleSet = 15
 )
 
 func TestAlertRules(t *testing.T) {
@@ -61,6 +61,8 @@ func TestAlertRulesRendersTheRulesOfThisRepository(t *testing.T) {
 		"### `TallyCloudEventsSilent`",
 		"| Runbook | `https://b42labs.github.io/tally/how-to/alerts/TallyCloudEventsSilent` |",
 		"### `tally:current_resources:sum`\n\nRecorded series.",
+		// A cost rule: no timer and no runbook.
+		"### `TallyBudgetExceeded`\n\n| Property | Value |\n| --- | --- |\n| Severity | `warning` |\n| For | none |\n| Runbook | none |",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the rendering does not carry %q", want)

@@ -15,7 +15,7 @@ import (
 // The number of series each of the three services of this repository owns. A
 // series added without a row on the page is noticed here.
 const (
-	reportingSeries = 10
+	reportingSeries = 19
 	collectorSeries = 8
 	consoleSeries   = 2
 )
@@ -145,6 +145,9 @@ func TestMetricsRendersTheReportingInstruments(t *testing.T) {
 		// The gauge the refresher writes carries no value until a run wrote
 		// one, so its name is what types it.
 		"| `tally_current_resources` | gauge | `platform`, `cloud`, `resource_type`, `state` |",
+		// A cost gauge without a label is a vector all the same, and its
+		// name types it before the cost refresher writes it.
+		"| `tally_cost_to_date_as_of_timestamp_seconds` | gauge | none |",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the rendering does not carry %q:\n%s", want, got)
