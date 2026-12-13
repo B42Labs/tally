@@ -971,6 +971,11 @@ paths:
         Neither the platform nor the `(cloud, external_id)` key is writable
         here. They are what the registry is keyed by, and a project that moves
         to another cloud is a different project.
+
+        A `metadata` document past the stored bound, one whose `cost_alerts`
+        member the schema refuses, and one carrying an `anomaly_factor` for a
+        project of platform `meta` or `partner` are answered 422, and nothing
+        is written.
       security:
         - apiToken: []
       requestBody:
@@ -996,6 +1001,8 @@ paths:
         "403":
           $ref: "#/components/responses/Problem"
         "404":
+          $ref: "#/components/responses/Problem"
+        "422":
           $ref: "#/components/responses/Problem"
         "500":
           $ref: "#/components/responses/Problem"
