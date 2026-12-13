@@ -79,6 +79,7 @@ const (
 	pricingSchemaSource     = "../internal/engine/pricing/pricing.schema.json"
 	pricingExample          = "../pricing/2026-03.yaml"
 	adjustmentsSchemaSource = "../internal/core/adjustment/adjustments_schema.json"
+	costAlertsSchemaSource  = "../internal/core/costalert/cost_alerts_schema.json"
 	adjustmentsSource       = "../internal/engine/adjustments/adjustments.go"
 	mappingSource           = "../internal/providers/openstack/mapping.go"
 )
@@ -271,6 +272,14 @@ func TestReferencePagesAreCurrent(t *testing.T) {
 		refdoc.Verify(t, referencePage("formats/pricing-adjustments.md"), map[string]string{
 			"schema": render(t, schema, schemaErr),
 			"line":   render(t, line, lineErr),
+		})
+	})
+
+	t.Run("formats/cost-alerts.md", func(t *testing.T) {
+		schema, err := refdoc.JSONSchema(readSource(t, costAlertsSchemaSource))
+
+		refdoc.Verify(t, referencePage("formats/cost-alerts.md"), map[string]string{
+			"schema": render(t, schema, err),
 		})
 	})
 

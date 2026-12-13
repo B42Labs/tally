@@ -80,6 +80,9 @@ apart unnoticed.
 - [Pricing adjustments](/reference/formats/pricing-adjustments) states the
   `pricing_adjustments` array a relation carries, the order it is applied in and
   the lines it produces on a statement.
+- [Cost alerts](/reference/formats/cost-alerts) states the `cost_alerts` member
+  of a project's metadata, the budget and the trend factor it sets and its
+  schema.
 - [Export formats](/reference/formats/exports) states the files an export
   writes, their names, their JSON members and their CSV columns.
 - [OpenStack notification mapping](/reference/formats/notification-mapping)

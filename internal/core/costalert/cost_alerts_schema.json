@@ -1,0 +1,30 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Tally cost alerts",
+    "type": "object",
+    "minProperties": 1,
+    "additionalProperties": false,
+    "properties": {
+        "budget": {"$ref": "#/$defs/budget"},
+        "anomaly_factor": {"type": "number", "exclusiveMinimum": 1, "maximum": 100}
+    },
+    "$defs": {
+        "budget": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["amount"],
+            "properties": {
+                "amount": {"$ref": "#/$defs/amount"},
+                "warn_at": {"type": "array", "items": {"$ref": "#/$defs/share"}, "maxItems": 8, "uniqueItems": true},
+                "overrides": {
+                    "type": "object",
+                    "maxProperties": 36,
+                    "propertyNames": {"pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"},
+                    "additionalProperties": {"$ref": "#/$defs/amount"}
+                }
+            }
+        },
+        "share": {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+        "amount": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,11})(\\.[0-9]{1,2})?$"}
+    }
+}
