@@ -53,6 +53,9 @@ Tally sit together.
 - [Zero-rate a service project](/how-to/openstack/zero-rate-a-service-project)
   registers the project an OpenStack service keeps its own resources in, and
   bills it at zero or under a project of the operator.
+- [Meter volume backups and snapshots](/how-to/openstack/meter-volume-backups-and-snapshots)
+  upgrades a deployment to the release that books cinder's volume snapshots
+  and backups, and has a sync book the ones a cloud already holds.
 
 ### Engine
 

@@ -80,6 +80,8 @@ password, called `os-prod-eu1-password` in the steps.
        {"service": "compute", "method": "GET", "path": "/**/"},
        {"service": "block-storage", "method": "GET", "path": "/**/volumes/detail"},
        {"service": "block-storage", "method": "GET", "path": "/**/types"},
+       {"service": "block-storage", "method": "GET", "path": "/**/snapshots/detail"},
+       {"service": "block-storage", "method": "GET", "path": "/**/backups/detail"},
        {"service": "network", "method": "GET", "path": "/**/floatingips"},
        {"service": "image", "method": "GET", "path": "/**/images"},
        {"service": "load-balancer", "method": "GET", "path": "/**/lbaas/loadbalancers"},
@@ -108,10 +110,12 @@ password, called `os-prod-eu1-password` in the steps.
 
    Keystone cannot change the rules of an existing credential. A credential
    created without the `types` rule ends every run `failed` on the volume type
-   listing, and one without the two `identity` rules ends every run of a cloud
-   that sets `register_projects` `failed` on the project listing: create a new
-   one with every rule your cloud needs, all ten at most, and replace the entry
-   with it in step 3.
+   listing, one without the `snapshots/detail` and `backups/detail` rules ends
+   every run `failed` on the snapshot and the backup listings, and one without
+   the two `identity` rules ends every run of a cloud that sets
+   `register_projects` `failed` on the project listing: create a new one with
+   every rule your cloud needs, all twelve at most, and replace the entry with
+   it in step 3.
 
 3. Replace the entry the Secret carries. `clouds.yaml`:
 
