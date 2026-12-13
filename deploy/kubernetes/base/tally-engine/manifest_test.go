@@ -296,6 +296,24 @@ func TestCounterSourcesIsSetToTheEmptyPath(t *testing.T) {
 	}
 }
 
+func TestTheTickRatesTheRunningMonthHourly(t *testing.T) {
+	// Set explicitly rather than left to the engine's default, so the cost of a
+	// tick is read off the manifest: the budget and cost anomaly alerts read
+	// the snapshot every tick stores, and the stale-cost alert fires when it
+	// stops moving.
+	const variable = "TALLY_ENGINE_TO_DATE_INTERVAL_HOURS"
+
+	c := containerNamed(t, objectNamed(t, objects(t, manifestFile), "CronJob", cronJob), cronJob)
+
+	value, set := envValue(c, variable)
+	if !set {
+		t.Fatalf("no %s, so how often the tick rates the running month is the engine's default and not the manifest's", variable)
+	}
+	if value != "1" {
+		t.Errorf("%s = %q, want \"1\": a snapshot every hourly tick", variable, value)
+	}
+}
+
 func TestKustomizationListsTheManifest(t *testing.T) {
 	// Without the entry the CronJob stays a file in the repository that no
 	// rendered overlay carries, and the cluster runs no scheduler at all.

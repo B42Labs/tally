@@ -140,7 +140,12 @@ it executed, `<month> warning: <message>`,
 the backoff holds back, and `<month> failed: <message>` for a month that broke.
 A month the walk's cap left out prints
 `<n> months before <month> were skipped, and are billed with tally-engine run --period`.
-A tick that moved nothing prints `nothing due`.
+The rating of the running month follows the month lines:
+`<month> rated to date as of <instant>: <n> statements` for an instant it rated,
+`<month> to date as of <instant> failed: <message>` for one that broke, and
+`removed <n> cost snapshots: TALLY_ENGINE_TO_DATE_INTERVAL_HOURS is 0` where the
+interval is 0 and snapshots were stored. A tick where neither the month walk
+nor the rating of the running month printed a line prints `nothing due`.
 
 `ensure-console-role` prints `created the login role tally_console` when it
 created the role and `updated the login role tally_console` when the role was
@@ -218,6 +223,39 @@ again, and finalizes it where `TALLY_ENGINE_AUTO_FINALIZE` is on. Run
 `tally-engine run --period` again once the month has ended, which supersedes the
 forecast. A finalized period refuses a run, so under
 `TALLY_ENGINE_AUTO_FINALIZE` that rerun belongs inside the grace window.
+
+### Rating the running month to date
+
+After the walk, a tick rates the running month up to an instant and stores
+what each statement totals as a cost snapshot. The budget and cost anomaly
+alerts of the Reporting API read these snapshots. A tick rates at most two
+instants, in this order:
+
+1. The start of today, UTC, in the month that contains the instant before it.
+   On the 1st that is the previous month, rated to its end.
+2. The current hour, rounded down to a multiple of
+   `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS` since midnight UTC, in the running
+   month, where it is later than the start of today.
+
+An instant whose snapshot is stored already is skipped, so a second tick within
+the same interval rates nothing. An instant in a month that begins before the
+first imported pricing model is left out, and so is every instant while no
+model is imported. A rating that fails prints its `failed:` line, ends the
+rating, and fails the tick. Nothing backs it off: the next tick tries again.
+
+A cost snapshot is not a run. It writes no `runs` row and no usage, rated or
+statement record, so it is never finalized, exported, superseded or listed by
+`periods list`. It stores no stats and no warnings: unpriced resource types and
+unregistered projects are reported by the month's regular run. A snapshot is
+kept until a newer one of its month replaces it, except the snapshots at a UTC
+midnight, which are kept for 40 days because the trend of a project's cost per
+day is read from them.
+
+Each instant costs a metering pass the size of a run of the running month, so a
+tick runs at most two passes more than the walk does. A larger
+`TALLY_ENGINE_TO_DATE_INTERVAL_HOURS` rates fewer instants a day.
+`TALLY_ENGINE_TO_DATE_INTERVAL_HOURS=0` turns the rating off and deletes every
+stored snapshot, so the alert on stale cost data stays quiet.
 
 ## Commands
 
@@ -503,6 +541,8 @@ Run the scheduler tick the hourly CronJob invokes
 Run the scheduler tick the hourly CronJob invokes.
 
 It advances every billing period whose next step is due: a period whose grace window has passed gets its run, and a completed run is finalized where TALLY_ENGINE_AUTO_FINALIZE allows it. It walks the months that have ended and never the running one, so a month is metered TALLY_ENGINE_GRACE_HOURS after its end at the earliest. The walk starts at the earliest stored billing period, or at the month before now where none is stored. It never reaches a month that begins before the first pricing catalog becomes valid: nothing prices such a month, so the tick leaves it alone, and it is billed once a catalog valid at its first instant is imported. A database that holds no catalog bounds nothing, and the first month that falls due fails there, because no pricing model is valid for it.
+
+After the walk it rates the running month to date and stores what each statement totals as a cost snapshot, which the budget and cost anomaly alerts of the Reporting API read. It rates up to the start of today, UTC, which on the 1st closes the previous month, and up to the last multiple of TALLY_ENGINE_TO_DATE_INTERVAL_HOURS since midnight. An instant whose snapshot is stored already is skipped. A cost snapshot is not a run: it writes no run and no record, and is never finalized or exported. TALLY_ENGINE_TO_DATE_INTERVAL_HOURS=0 turns this off and deletes every stored snapshot.
 
 ```text
 tally-engine tick

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -2229,6 +2230,8 @@ func parseCSV(t *testing.T, name string, body []byte) (header []string, rows []m
 // prints is the whole of what the CronJob's log holds.
 func TestTickCLI(t *testing.T) {
 	f := newPipelineFixture(t)
+	// The month walk alone, until the case that rates the running month too.
+	t.Setenv("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS", "0")
 
 	// The running month is the only period the engine knows, so the walk that
 	// starts at the earliest period row reaches no month that has ended.
@@ -2260,6 +2263,29 @@ func TestTickCLI(t *testing.T) {
 		t.Errorf("stdout = %q, want %q", stdout, want)
 	}
 
+	// The month in grace is metered at once, and every cost snapshot is
+	// refused, so a failed rating of the running month follows the month line
+	// and fails the tick.
+	t.Setenv("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS", "1")
+	t.Setenv("TALLY_ENGINE_GRACE_HOURS", "0")
+	if _, err := f.engine.Store.Pool().Exec(t.Context(),
+		`ALTER TABLE cost_snapshots ADD CONSTRAINT test_refuses_every_snapshot CHECK (false) NOT VALID`); err != nil {
+		t.Fatalf("refusing every cost snapshot: %v", err)
+	}
+	stdout, _, err = runCLI(t, "tick")
+	if err == nil {
+		t.Fatal("the third tick error = nil, want the failed rating of the running month reported")
+	}
+	lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+	if want := fmt.Sprintf("%s run %s completed", period.Format(previous), f.completedRun(t, previous)); lines[0] != want {
+		t.Errorf("the third tick's first line = %q, want the month line %q", lines[0], want)
+	}
+	failed := regexp.MustCompile(`^\d{4}-\d{2} to date as of \S+ failed: `)
+	if len(lines) != 2 || !failed.MatchString(lines[1]) {
+		t.Errorf("the third tick stdout = %q, want the month line and then the failed rating", stdout)
+	}
+	t.Setenv("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS", "0")
+
 	t.Run("refuses a configuration without a reporting database url", func(t *testing.T) {
 		useDatabase(t, f.engine.URL)
 
@@ -2284,6 +2310,9 @@ func TestTickCLIBeforeTheFirstPricingModel(t *testing.T) {
 	// exactly what this case must not have.
 	f := pipelineFixture{engine: storetest.NewDB(t), reporting: reportingtest.NewDB(t)}
 	usePipeline(t, f.engine.URL, f.reporting.URL)
+	// The model prices the running month, which the rating to date would
+	// print a line for: this case is about the month walk alone.
+	t.Setenv("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS", "0")
 
 	current, _ := billingMonth(0)
 	path := writeModel(t, "first.yaml", modelYAML("first", current.Format(time.RFC3339), "0.02"))
@@ -2630,6 +2659,127 @@ func (f pipelineFixture) statementTotalOf(t *testing.T, id uuid.UUID, key string
 		t.Fatalf("reading the total of the statement %s of the run %s: %v", key, id, err)
 	}
 	return total
+}
+
+// TestTickCLIRatesTheRunningMonthToDate drives the tick over a deployment
+// whose running month is the only period it knows: the month walk has nothing
+// to do, and the rating of the running month prints one line per snapshot it
+// stored. Which instants are due depends on the clock, so the lines expected
+// are read back from the snapshots the tick stored.
+func TestTickCLIRatesTheRunningMonthToDate(t *testing.T) {
+	f := newPipelineFixture(t)
+	t.Setenv("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS", "1")
+
+	current, currentTo := billingMonth(0)
+	f.seedPeriod(t, current, currentTo, "open")
+	f.seedProject(t, "os-todate", "proj-todate")
+	f.seedInstance(t, "os-todate", "i-todate", "proj-todate", current)
+
+	stdout, stderr, err := runCLI(t, "tick")
+	if err != nil {
+		t.Fatalf("tick error = %v, want nil (stderr %q)", err, stderr)
+	}
+
+	rows, err := f.engine.Store.Pool().Query(t.Context(),
+		`SELECT s.period_from, s.as_of, count(t.project_id)
+		 FROM cost_snapshots s
+		 LEFT JOIN cost_snapshot_totals t ON t.period_from = s.period_from AND t.as_of = s.as_of
+		 GROUP BY s.period_from, s.as_of
+		 ORDER BY s.as_of`)
+	if err != nil {
+		t.Fatalf("reading the cost snapshots: %v", err)
+	}
+	defer rows.Close()
+	var want strings.Builder
+	for rows.Next() {
+		var from, asOf time.Time
+		var statements int
+		if err := rows.Scan(&from, &asOf, &statements); err != nil {
+			t.Fatalf("scanning a cost snapshot: %v", err)
+		}
+		fmt.Fprintf(&want, "%s rated to date as of %s: %d statements\n",
+			period.Format(from), asOf.UTC().Format(time.RFC3339), statements)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading the cost snapshots: %v", err)
+	}
+	// The start of today is due on every tick, so one snapshot at least.
+	if want.Len() == 0 {
+		t.Fatalf("the tick stored no cost snapshot, want the start of today at least (stdout %q)", stdout)
+	}
+	if stdout != want.String() {
+		t.Errorf("stdout = %q, want %q", stdout, want.String())
+	}
+}
+
+// TestToDateLines pins what the rating of the running month prints, and that
+// nothing due stands for a tick where neither half printed a line.
+func TestToDateLines(t *testing.T) {
+	midnight := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	five := midnight.Add(5 * time.Hour)
+
+	t.Run("one line per rated instant", func(t *testing.T) {
+		lines := toDateLines(scheduler.ToDateReport{Steps: []scheduler.ToDateStep{
+			{Month: "2026-11", AsOf: midnight, Statements: 3, Stored: true},
+			// Stored by another process first, which is rated all the same.
+			{Month: "2026-12", AsOf: five, Statements: 0, Stored: false},
+		}})
+		want := []string{
+			"2026-11 rated to date as of 2026-12-01T00:00:00Z: 3 statements",
+			"2026-12 rated to date as of 2026-12-01T05:00:00Z: 0 statements",
+		}
+		if !slices.Equal(lines, want) {
+			t.Errorf("toDateLines() = %q, want %q", lines, want)
+		}
+	})
+
+	t.Run("a failed instant names its error", func(t *testing.T) {
+		lines := toDateLines(scheduler.ToDateReport{Steps: []scheduler.ToDateStep{
+			{Month: "2026-12", AsOf: five.In(time.FixedZone("CET", 3600)), Err: errors.New("closed pool")},
+		}})
+		want := []string{"2026-12 to date as of 2026-12-01T05:00:00Z failed: closed pool"}
+		if !slices.Equal(lines, want) {
+			t.Errorf("toDateLines() = %q, want %q", lines, want)
+		}
+	})
+
+	t.Run("removed snapshots print only when there were some", func(t *testing.T) {
+		want := []string{"removed 4 cost snapshots: TALLY_ENGINE_TO_DATE_INTERVAL_HOURS is 0"}
+		if lines := toDateLines(scheduler.ToDateReport{Removed: 4}); !slices.Equal(lines, want) {
+			t.Errorf("toDateLines() = %q, want %q", lines, want)
+		}
+		if lines := toDateLines(scheduler.ToDateReport{}); len(lines) != 0 {
+			t.Errorf("toDateLines() of nothing = %q, want no line", lines)
+		}
+	})
+
+	t.Run("nothing due stands for a tick where neither half printed", func(t *testing.T) {
+		monthLine := scheduler.Report{{Month: "2026-11", Transition: "open -> grace"}}
+		rated := scheduler.ToDateReport{Steps: []scheduler.ToDateStep{{Month: "2026-12", AsOf: five}}}
+
+		for _, tc := range []struct {
+			name   string
+			report scheduler.Report
+			toDate scheduler.ToDateReport
+			want   []string
+		}{
+			{name: "neither", report: scheduler.Report{{Month: "2026-10"}}, want: []string{"nothing due"}},
+			{name: "the month walk alone", report: monthLine, want: []string{"2026-11 open -> grace"}},
+			{name: "the rating alone", toDate: rated, want: []string{
+				"2026-12 rated to date as of 2026-12-01T05:00:00Z: 0 statements",
+			}},
+			{name: "both, month lines first", report: monthLine, toDate: rated, want: []string{
+				"2026-11 open -> grace",
+				"2026-12 rated to date as of 2026-12-01T05:00:00Z: 0 statements",
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if lines := tickOutput(tc.report, tc.toDate); !slices.Equal(lines, tc.want) {
+					t.Errorf("tickOutput() = %q, want %q", lines, tc.want)
+				}
+			})
+		}
+	})
 }
 
 // TestTickLinesReportsWhatTheWalkLeftBehind pins the two lines a tick prints

@@ -836,7 +836,13 @@ func newTickCmd() *cobra.Command {
 			"now where none is stored. It never reaches a month that begins before the first pricing catalog becomes " +
 			"valid: nothing prices such a month, so the tick leaves it alone, and it is billed once a catalog valid " +
 			"at its first instant is imported. A database that holds no catalog bounds nothing, and the first month " +
-			"that falls due fails there, because no pricing model is valid for it.",
+			"that falls due fails there, because no pricing model is valid for it.\n\n" +
+			"After the walk it rates the running month to date and stores what each statement totals as a cost " +
+			"snapshot, which the budget and cost anomaly alerts of the Reporting API read. It rates up to the start " +
+			"of today, UTC, which on the 1st closes the previous month, and up to the last multiple of " +
+			"TALLY_ENGINE_TO_DATE_INTERVAL_HOURS since midnight. An instant whose snapshot is stored already is " +
+			"skipped. A cost snapshot is not a run: it writes no run and no record, and is never finalized or " +
+			"exported. TALLY_ENGINE_TO_DATE_INTERVAL_HOURS=0 turns this off and deletes every stored snapshot.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p, err := openPipeline(cmd.Context())
@@ -845,31 +851,55 @@ func newTickCmd() *cobra.Command {
 			}
 			defer p.Close()
 
+			// A scheduled run meters every cloud: which clouds a month is billed
+			// over is an operator's choice, and the tick has none. The rating of
+			// the running month takes the same options, so its totals are the
+			// ones the month's run will store.
+			options := func(from, to time.Time) runs.Options {
+				return runs.Options{
+					PeriodFrom:               from,
+					PeriodTo:                 to,
+					AttributingRelationTypes: p.cfg.AttributingRelationTypes,
+					AdjustmentRelationTypes:  p.cfg.AdjustmentRelationTypes,
+					AdjustmentDepth:          p.cfg.AdjustmentDepth,
+					Counters:                 p.counterSources,
+					VM:                       p.vm,
+				}
+			}
 			report, tickErr := scheduler.Tick(cmd.Context(), p.engine.Pool(), time.Now().UTC(), scheduler.Options{
 				GraceHours:   p.cfg.GraceHours,
 				AutoFinalize: p.cfg.AutoFinalize,
-				// A scheduled run meters every cloud: which clouds a month is
-				// billed over is an operator's choice, and the tick has none.
 				Execute: func(ctx context.Context, from, to time.Time) (uuid.UUID, error) {
-					result, err := runs.Execute(ctx, p.engine.Pool(), p.reporting, runs.Options{
-						PeriodFrom:               from,
-						PeriodTo:                 to,
-						AttributingRelationTypes: p.cfg.AttributingRelationTypes,
-						AdjustmentRelationTypes:  p.cfg.AdjustmentRelationTypes,
-						AdjustmentDepth:          p.cfg.AdjustmentDepth,
-						Counters:                 p.counterSources,
-						VM:                       p.vm,
-					})
+					result, err := runs.Execute(ctx, p.engine.Pool(), p.reporting, options(from, to))
 					return result.RunID, err
 				},
 			})
+
+			// A tick that was told to stop does not start the rating of the
+			// running month. Its clock is read again: the walk can take most of
+			// the Job's deadline.
+			var (
+				toDate    scheduler.ToDateReport
+				toDateErr error
+			)
+			if cmd.Context().Err() == nil {
+				toDate, toDateErr = scheduler.TickToDate(cmd.Context(), p.engine.Pool(), time.Now().UTC(),
+					scheduler.ToDateOptions{
+						IntervalHours: p.cfg.ToDateIntervalHours,
+						Rate: func(ctx context.Context, from, to, asOf time.Time) (int, bool, error) {
+							result, err := runs.RateToDate(ctx, p.engine.Pool(), p.reporting, options(from, to), asOf)
+							return result.Statements, result.Stored, err
+						},
+					})
+			}
+
 			// What the tick did is printed before what went wrong with it is
 			// returned: a walk that broke on one month still moved the others,
 			// and the exit status is what the CronJob reads the failure from.
-			if err := write(cmd.OutOrStdout(), tickLines(report)...); err != nil {
+			if err := write(cmd.OutOrStdout(), tickOutput(report, toDate)...); err != nil {
 				return err
 			}
-			return tickErr
+			return errors.Join(tickErr, toDateErr)
 		},
 	}
 }
@@ -1044,11 +1074,39 @@ func recordedWarningsLine(stats runs.Stats) (string, bool) {
 		len(stats.UnregisteredProjects)), true
 }
 
-// tickLines is what tick prints: one line per step a month took, in the order
-// the lifecycle takes them. A month the tick looked at and left alone prints
-// nothing, and a tick where that was every month says so rather than printing
-// nothing at all, which reads like a tick that never ran. A month the tick held
-// back prints too: a month whose runs keep failing is retried ever more rarely,
+// tickOutput is what tick prints: the lines of the month walk, then the lines of
+// the rating of the running month. A tick where neither has a line says so
+// rather than printing nothing at all, which reads like a tick that never ran.
+func tickOutput(report scheduler.Report, toDate scheduler.ToDateReport) []string {
+	lines := append(tickLines(report), toDateLines(toDate)...)
+	if len(lines) == 0 {
+		return []string{"nothing due"}
+	}
+	return lines
+}
+
+// toDateLines is what the rating of the running month prints: one line per
+// instant it rated, and one for the snapshots interval 0 removed. An instant
+// whose snapshot another process stored first prints as rated, because it was.
+func toDateLines(report scheduler.ToDateReport) []string {
+	var lines []string
+	for _, step := range report.Steps {
+		asOf := step.AsOf.UTC().Format(time.RFC3339)
+		if step.Err != nil {
+			lines = append(lines, fmt.Sprintf("%s to date as of %s failed: %s", step.Month, asOf, step.Err))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%s rated to date as of %s: %d statements", step.Month, asOf, step.Statements))
+	}
+	if report.Removed > 0 {
+		lines = append(lines, fmt.Sprintf("removed %d cost snapshots: TALLY_ENGINE_TO_DATE_INTERVAL_HOURS is 0", report.Removed))
+	}
+	return lines
+}
+
+// tickLines is what the month walk of tick prints: one line per step a month
+// took, in the order the lifecycle takes them. A month the tick looked at and
+// left alone prints nothing. A month the tick held back prints too: a month whose runs keep failing is retried ever more rarely,
 // and nothing else would say that it is waiting rather than fine. So do the
 // months the walk's cap left out entirely, and a month that was billed by a run
 // whose period lock stayed behind.
@@ -1085,9 +1143,6 @@ func tickLines(report scheduler.Report) []string {
 		if month.Err != nil {
 			lines = append(lines, fmt.Sprintf("%s failed: %s", month.Month, month.Err))
 		}
-	}
-	if len(lines) == 0 {
-		return []string{"nothing due"}
 	}
 	return lines
 }
