@@ -77,6 +77,9 @@ func TestLoadDefaults(t *testing.T) {
 	if want := "/etc/tally/counter-sources.yaml"; cfg.CounterSourcesPath != want {
 		t.Errorf("CounterSourcesPath = %q, want %q", cfg.CounterSourcesPath, want)
 	}
+	if cfg.ToDateIntervalHours != 1 {
+		t.Errorf("ToDateIntervalHours = %d, want 1", cfg.ToDateIntervalHours)
+	}
 }
 
 func TestLoadResolvesFileSecrets(t *testing.T) {
@@ -407,6 +410,37 @@ func TestAdjustmentDepth(t *testing.T) {
 			t.Errorf("Load() error = %q, want it to contain %q", err, want)
 		}
 	})
+}
+
+// TestToDateIntervalHours holds the interval of the running month's rating to
+// zero and the divisors of a day, the values that put every rated instant on
+// the same grid each day.
+func TestToDateIntervalHours(t *testing.T) {
+	for _, value := range []int{0, 1, 2, 3, 4, 6, 8, 12, 24} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_INTERVAL_HOURS": fmt.Sprint(value)})
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v, want nil", err)
+			}
+			if cfg.ToDateIntervalHours != value {
+				t.Errorf("ToDateIntervalHours = %d, want %d", cfg.ToDateIntervalHours, value)
+			}
+		})
+	}
+
+	for _, value := range []int{5, -1, 48} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_INTERVAL_HOURS": fmt.Sprint(value)})
+
+			_, err := config.Load()
+			want := fmt.Sprintf("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS: %d must be 0 or one of 1, 2, 3, 4, 6, 8, 12, 24", value)
+			if err == nil || err.Error() != want {
+				t.Errorf("Load() error = %v, want %q", err, want)
+			}
+		})
+	}
 }
 
 func TestCounterSourcesExplicitEmpty(t *testing.T) {

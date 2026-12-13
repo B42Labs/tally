@@ -37,6 +37,7 @@ const (
 	envAdjustmentTypes  = "TALLY_ENGINE_ADJUSTMENT_RELATION_TYPES"
 	envAdjustmentDepth  = "TALLY_ENGINE_ADJUSTMENT_DEPTH"
 	envCounterSources   = "TALLY_ENGINE_COUNTER_SOURCES"
+	envToDateInterval   = "TALLY_ENGINE_TO_DATE_INTERVAL_HOURS"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -59,7 +60,13 @@ var EnvNames = []string{
 	envAdjustmentTypes,
 	envAdjustmentDepth,
 	envCounterSources,
+	envToDateInterval,
 }
+
+// toDateIntervals are the accepted values of TALLY_ENGINE_TO_DATE_INTERVAL_HOURS:
+// zero, and the divisors of a day, so every instant the tick rates lies on the
+// same grid each day.
+var toDateIntervals = []int{0, 1, 2, 3, 4, 6, 8, 12, 24}
 
 // logLevels are the accepted values of TALLY_LOG_LEVEL. The match is exact: a
 // lower-case "info" is a typo, and silently accepting it would hide the mistake
@@ -134,6 +141,15 @@ type Config struct {
 	// secret. Whether the file parses is checked by the package that reads it,
 	// not here.
 	CounterSourcesPath string `env:"TALLY_ENGINE_COUNTER_SOURCES" envDefault:"/etc/tally/counter-sources.yaml"`
+	// ToDateIntervalHours is how often tally-engine tick rates the running
+	// month to date and stores the totals as a cost snapshot, which the budget
+	// and cost anomaly alerts of the Reporting API read: each tick rates up to
+	// the last multiple of it since midnight UTC, unless that snapshot is
+	// stored already. The snapshot of every UTC midnight is rated whatever the
+	// interval. It is 0 or one of 1, 2, 3, 4, 6, 8, 12 and 24. 0 turns the
+	// rating off and deletes every stored snapshot, so the alert on stale cost
+	// data does not fire for a deployment that does not produce any.
+	ToDateIntervalHours int `env:"TALLY_ENGINE_TO_DATE_INTERVAL_HOURS" envDefault:"1"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -202,6 +218,10 @@ func Load() (Config, error) {
 	// empty type list already says.
 	if cfg.AdjustmentDepth < 1 {
 		return Config{}, fmt.Errorf("%s: %d must be at least 1", envAdjustmentDepth, cfg.AdjustmentDepth)
+	}
+	if !slices.Contains(toDateIntervals, cfg.ToDateIntervalHours) {
+		return Config{}, fmt.Errorf("%s: %d must be 0 or one of 1, 2, 3, 4, 6, 8, 12, 24",
+			envToDateInterval, cfg.ToDateIntervalHours)
 	}
 	// The counter sources path is read the same way: only the explicit empty
 	// value means no counter sources, which counters.Load honors by reading
