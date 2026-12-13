@@ -1,0 +1,4 @@
+{
+  "oslo.version": "2.0",
+  "oslo.message": "{\"message_id\": \"b1d2e3f4-0516-4728-a93b-4c5d6e7f8091\", \"event_type\": \"snapshot.create.end\", \"publisher_id\": \"snapshot.storage-01@ceph\", \"priority\": \"INFO\", \"timestamp\": \"2026-03-02 09:00:02.000000\", \"_context_project_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"_context_tenant_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"payload\": {\"tenant_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"user_id\": \"1f0e9d8c7b6a5948372615043f2e1d0c\", \"availability_zone\": \"nova\", \"volume_id\": \"4d5e6f70-8192-4dae-bf20-3b4c5d6e7f80\", \"volume_size\": 100, \"snapshot_id\": \"5e6f7081-92a3-4beb-8c31-4d5e6f708192\", \"display_name\": \"web-01-data-snap\", \"created_at\": \"2026-03-02T09:00:00+00:00\", \"status\": \"available\", \"deleted\": \"\", \"metadata\": \"\"}}"
+}

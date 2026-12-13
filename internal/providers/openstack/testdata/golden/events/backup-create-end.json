@@ -1,0 +1,21 @@
+{
+  "event_id": "d3f40516-2738-494a-8b5d-6e7f8091a2b3",
+  "timestamp": "2026-03-03T01:01:30Z",
+  "event_type": "backup.create.end",
+  "platform": "openstack",
+  "cloud": "os-dev",
+  "resource_type": "volume_backup",
+  "resource_id": "6f708192-a3b4-4cfc-9d42-5e6f708192a3",
+  "project_id": "9c4a1b2d3e4f5061728394a5b6c7d8e9",
+  "source": "collector",
+  "payload": {
+    "state": "available",
+    "size": {
+      "size_gb": 100,
+      "type": "full"
+    },
+    "provider": {
+      "oslo_event_type": "backup.create.end"
+    }
+  }
+}

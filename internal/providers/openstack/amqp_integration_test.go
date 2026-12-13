@@ -695,7 +695,7 @@ func TestConsumerAcknowledgesWhatItCannotRecord(t *testing.T) {
 	waitFor(t, "the consumer is connected", consumer.Connected)
 
 	// One channel, so the broker delivers these in the order they are published
-	// and the usable one at the end says the four before it were handled.
+	// and the usable one at the end says the five before it were handled.
 	publish(t, publisher, "nova", []byte("this is not an oslo envelope"))
 	publish(t, publisher, "nova", paddedNotification(t, "11111111-2222-4333-8444-555555555551", bodyMax))
 	publish(t, publisher, "nova", paddedNotification(t, "11111111-2222-4333-8444-555555555552", eventMax))
@@ -705,6 +705,11 @@ func TestConsumerAcknowledgesWhatItCannotRecord(t *testing.T) {
 		"timestamp": "2026-03-01 12:00:00.000000",
 		"payload": {"instance_id": "instance-1"}
 	}`))
+	// A backup's create.end that a delete aborted. Its type is one the table
+	// claims, and the entry's own rule skips it. The exchange does not matter to
+	// the mapping, so it travels on the one this consumer binds.
+	aborted, _ := fixture(t, "backup-create-end-aborted")
+	publish(t, publisher, "nova", aborted)
 	usable := "11111111-2222-4333-8444-555555555554"
 	publish(t, publisher, "nova", instanceNotification(t, usable))
 
@@ -722,6 +727,10 @@ func TestConsumerAcknowledgesWhatItCannotRecord(t *testing.T) {
 	if got := consumedTotal(m.skipped, "compute.instance.reboot.start"); got != 1 {
 		t.Errorf("tally_collector_skipped_total{event_type=%q} = %v, want 1",
 			"compute.instance.reboot.start", got)
+	}
+	if got := consumedTotal(m.skipped, "backup.create.end"); got != 1 {
+		t.Errorf("tally_collector_skipped_total{event_type=%q} = %v, want the aborted backup",
+			"backup.create.end", got)
 	}
 	if got := consumedTotal(m.skipped, "compute.instance.create.end"); got != 1 {
 		t.Errorf("tally_collector_skipped_total{event_type=%q} = %v, want the oversized event",

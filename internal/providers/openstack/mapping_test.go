@@ -1314,3 +1314,165 @@ func TestMapNotificationReadsTheIPVersion(t *testing.T) {
 		})
 	}
 }
+
+// TestMapNotificationBooksASnapshot covers the create of a volume snapshot: it
+// is available from the instant cinder finished taking it, sized by the volume
+// it was taken of, and booked to the project cinder names in the payload.
+func TestMapNotificationBooksASnapshot(t *testing.T) {
+	got, ok := MapNotification(notify("snapshot.create.end", map[string]any{
+		"snapshot_id": "5e6f7081-92a3-4beb-8c31-4d5e6f708192",
+		"tenant_id":   "project-1",
+		"volume_id":   "4d5e6f70-8192-4dae-bf20-3b4c5d6e7f80",
+		"volume_size": json.Number("100"),
+		"status":      "creating",
+	}), goldenCloud)
+	if !ok {
+		t.Fatal("MapNotification() ok = false, want true")
+	}
+
+	if got.ResourceType != "volume_snapshot" {
+		t.Errorf("ResourceType = %q, want %q", got.ResourceType, "volume_snapshot")
+	}
+	if got.ResourceID != "5e6f7081-92a3-4beb-8c31-4d5e6f708192" {
+		t.Errorf("ResourceID = %q, want the snapshot_id", got.ResourceID)
+	}
+	if got.ProjectID != "project-1" {
+		t.Errorf("ProjectID = %q, want the tenant_id %q", got.ProjectID, "project-1")
+	}
+	// The state is the one the type implies, whatever status the payload names.
+	if got.Payload.State == nil || *got.Payload.State != "available" {
+		t.Errorf("payload.state = %v, want a pointer to %q", got.Payload.State, "available")
+	}
+	if want := map[string]any{"size_gb": json.Number("100")}; !reflect.DeepEqual(got.Payload.Size, want) {
+		t.Errorf("payload.size = %v, want %v", got.Payload.Size, want)
+	}
+}
+
+// TestMapNotificationTellsAnIncrementalBackupFromAFullOne covers the one member
+// a backup's size carries besides its gigabytes. The notification has no
+// is_incremental, so a backup that names a parent is incremental, and every
+// other one is full: a parent that is null, empty, or not a string names none.
+func TestMapNotificationTellsAnIncrementalBackupFromAFullOne(t *testing.T) {
+	tests := []struct {
+		name     string
+		parentID any
+		want     string
+	}{
+		{name: "a null parent is a full backup", parentID: nil, want: "full"},
+		{name: "a parent backup is an incremental one", parentID: "6f708192-a3b4-4cfc-9d42-5e6f708192a3", want: "incremental"},
+		{name: "an empty parent is a full backup", parentID: "", want: "full"},
+		{name: "a parent that is a number is a full backup", parentID: json.Number("7"), want: "full"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := MapNotification(notify("backup.create.end", map[string]any{
+				"backup_id": "708192a3-b4c5-4d0d-8e53-6f708192a3b4",
+				"tenant_id": "project-1",
+				"size":      json.Number("100"),
+				"status":    "available",
+				"parent_id": tc.parentID,
+			}), goldenCloud)
+			if !ok {
+				t.Fatal("MapNotification() ok = false, want true")
+			}
+
+			want := map[string]any{"size_gb": json.Number("100"), "type": tc.want}
+			if !reflect.DeepEqual(got.Payload.Size, want) {
+				t.Errorf("payload.size = %v, want %v", got.Payload.Size, want)
+			}
+			if got.ResourceType != "volume_backup" || got.ResourceID != "708192a3-b4c5-4d0d-8e53-6f708192a3b4" {
+				t.Errorf("resource = %s %s, want the backup_id as a volume_backup", got.ResourceType, got.ResourceID)
+			}
+		})
+	}
+}
+
+// TestMapNotificationSkipsAnAbortedBackup covers the create.end cinder sends for
+// a backup a delete aborted. It carries the status the delete set and can
+// arrive after the backup's delete.end, where booking it would bring the
+// backup back.
+func TestMapNotificationSkipsAnAbortedBackup(t *testing.T) {
+	tests := []struct {
+		status string
+		want   bool
+	}{
+		{status: "deleting", want: false},
+		{status: "deleted", want: false},
+		{status: "available", want: true},
+		{status: "", want: true},
+	}
+
+	for _, tc := range tests {
+		t.Run("status "+tc.status, func(t *testing.T) {
+			got, ok := MapNotification(notify("backup.create.end", map[string]any{
+				"backup_id": "8192a3b4-c5d6-4e1e-9f64-708192a3b4c5",
+				"tenant_id": "project-1",
+				"size":      json.Number("100"),
+				"status":    tc.status,
+			}), goldenCloud)
+			if ok != tc.want {
+				t.Fatalf("MapNotification() ok = %t, want %t", ok, tc.want)
+			}
+			if !ok && !reflect.DeepEqual(got, event.Event{}) {
+				t.Errorf("MapNotification() = %+v, want the zero event beside a skip", got)
+			}
+		})
+	}
+}
+
+// TestMapNotificationLeavesTheOtherCopyNotificationsUnmapped covers the snapshot
+// and backup notifications that change neither the size nor the owner. A sync
+// settles the state and the existence they change.
+func TestMapNotificationLeavesTheOtherCopyNotificationsUnmapped(t *testing.T) {
+	for _, eventType := range []string{
+		"snapshot.create.start", "snapshot.delete.start", "snapshot.revert.end",
+		"backup.create.start", "backup.delete.start", "backup.restore.end", "backup.reset_status.end",
+	} {
+		t.Run(eventType, func(t *testing.T) {
+			if _, ok := MapNotification(notify(eventType, map[string]any{
+				"snapshot_id": "5e6f7081-92a3-4beb-8c31-4d5e6f708192",
+				"backup_id":   "708192a3-b4c5-4d0d-8e53-6f708192a3b4",
+				"tenant_id":   "project-1",
+			}), goldenCloud); ok {
+				t.Error("MapNotification() ok = true, want false")
+			}
+		})
+	}
+}
+
+// TestMapNotificationProducesACopyEventFromAnEmptyPayload covers a snapshot or a
+// backup the mapping understands nothing in. It still becomes an event, which
+// the Reporting API dead-letters against the seeded schema, and a backup's size
+// still names it full, because no parent is a full backup.
+func TestMapNotificationProducesACopyEventFromAnEmptyPayload(t *testing.T) {
+	tests := []struct {
+		eventType string
+		wantSize  map[string]any
+	}{
+		{eventType: "snapshot.create.end", wantSize: map[string]any{}},
+		{eventType: "backup.create.end", wantSize: map[string]any{"type": "full"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.eventType, func(t *testing.T) {
+			got, ok := MapNotification(notify(tc.eventType, map[string]any{}), goldenCloud)
+			if !ok {
+				t.Fatal("MapNotification() ok = false, want true")
+			}
+
+			if got.ResourceID != "" || got.ProjectID != "" {
+				t.Errorf("resource %q of project %q, want both empty", got.ResourceID, got.ProjectID)
+			}
+			if got.Payload.State == nil || *got.Payload.State != "available" {
+				t.Errorf("payload.state = %v, want a pointer to %q", got.Payload.State, "available")
+			}
+			if _, ok := got.Payload.Size["size_gb"]; ok {
+				t.Errorf("payload.size = %v, want no size_gb", got.Payload.Size)
+			}
+			if !reflect.DeepEqual(got.Payload.Size, tc.wantSize) {
+				t.Errorf("payload.size = %v, want %v", got.Payload.Size, tc.wantSize)
+			}
+		})
+	}
+}

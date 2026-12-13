@@ -1,0 +1,16 @@
+{
+  "event_id": "f5162738-495a-4b6c-8d7f-8091a2b3c4d5",
+  "timestamp": "2026-03-10T01:00:01Z",
+  "event_type": "backup.delete.end",
+  "platform": "openstack",
+  "cloud": "os-dev",
+  "resource_type": "volume_backup",
+  "resource_id": "708192a3-b4c5-4d0d-8e53-6f708192a3b4",
+  "project_id": "9c4a1b2d3e4f5061728394a5b6c7d8e9",
+  "source": "collector",
+  "payload": {
+    "provider": {
+      "oslo_event_type": "backup.delete.end"
+    }
+  }
+}
