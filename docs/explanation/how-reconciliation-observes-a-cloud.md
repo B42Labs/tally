@@ -23,12 +23,13 @@ ordinary ingest pipeline. A resource a run corrected therefore ends up with the
 same kind of history as one that was never missed, and the run itself is
 recorded in `sync_runs`.
 
-Every run enumerates the instances, the volumes, the floating IP addresses, and
-the images of all projects of the cloud, and its load balancers where
-`include_octavia` is set. It also asks nova for the servers it destroyed since
-the last completed run, which is the one listing that dates a missed delete at
-the instant the platform performed it. The images come from two glance listings:
-the images glance shows and the ones it hides.
+Every run enumerates the instances, the volumes, the volume snapshots, the
+volume backups, the floating IP addresses, and the images of all projects of the
+cloud, and its load balancers where `include_octavia` is set. It also asks nova
+for the servers it destroyed since the last completed run, which is the one
+listing that dates a missed delete at the instant the platform performed it. The
+images come from two glance listings: the images glance shows and the ones it
+hides.
 
 An instance is observed with the image it runs, as `image_id`. Nova names the
 image of a server booted from an image. A server booted from a volume names
@@ -40,6 +41,13 @@ whose servers all boot from an image lists no volumes for the instance pass. An
 image is observed with its `name` and the glance properties `os_distro` and
 `os_version`. Each of these members is observed only when it is a non-empty
 string, which is the rule the collector follows when it books them.
+
+A volume snapshot is observed with the `size` cinder lists for it, as `size_gb`,
+and a volume backup with its `size` and with `type`: `incremental` where cinder
+lists the backup as `is_incremental`, and `full` otherwise. Cinder names a
+backup's project only from block storage microversion 3.18 on
+([the project attribute](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/api/v3/backups.py#L84-L101)),
+so the backup listing asks for that microversion and no other listing does.
 
 After the listings, a run reads cinder's volume types, the private ones
 included, and stores each type's id with its name in the `size_names` table.
@@ -98,25 +106,26 @@ stray one retargets all of them. `OS_CLOUD` has no such effect, because the
 
 ## The account an entry names
 
-The account has to be admin-scoped. The instance and the volume listings ask for
-`all_tenants`, and the deleted-servers listing asks nova for `deleted=true`.
-Both are admin operations in the stock policies. The floating IP listing passes
-no project filter at all: neutron answers with every row the account's policy
-lets it see, which for an admin-scoped account is the whole cloud.
+The account has to be admin-scoped. The instance, volume, snapshot and backup
+listings ask for `all_tenants`, and the deleted-servers listing asks nova for
+`deleted=true`. Both are admin operations in the stock policies. The floating IP
+listing passes no project filter at all: neutron answers with every row the
+account's policy lets it see, which for an admin-scoped account is the whole
+cloud.
 
 The run establishes that against the cloud, before it observes anything: it asks
 nova for one server across every project, and a cloud that refuses that request
 ends the run with an error naming the clouds.yaml entry. Not one listing
 follows. This is not a formality: only nova answers a lesser account with a 403,
 which the run would report as an enumeration error for that one resource type.
-Cinder accepts `all_tenants` and ignores it for an account that is not admin,
-and neutron, glance and octavia have no such flag at all, so all four narrow the
-listing to the caller's own project and answer `200 OK`. A narrowed listing is a
-complete listing as far as the framework can tell, so every resource of every
-other project would be a projection row the run did not name, and the
-missed-delete pass would book a delete for each one. That correction is
-permanent: the diff skips a row it already holds as deleted, so no later run
-with a repaired account undoes it.
+Cinder accepts `all_tenants` on its volume, snapshot and backup listings and
+ignores it for an account that is not admin, and neutron, glance and octavia
+have no such flag at all, so all four narrow the listing to the caller's own
+project and answer `200 OK`. A narrowed listing is a complete listing as far as
+the framework can tell, so every resource of every other project would be a
+projection row the run did not name, and the missed-delete pass would book a
+delete for each one. That correction is permanent: the diff skips a row it
+already holds as deleted, so no later run with a repaired account undoes it.
 
 Nothing configures this, and nothing can. `policy.yaml` is a per-deployment
 file, so a cloud that resolves `context_is_admin` to a role of its own name
@@ -124,7 +133,7 @@ needs no setting here: the cloud answers an account that holds that role and
 refuses one that does not, whatever it is called. A setting naming the role
 would establish nothing either way. It would only say which name to compare
 against, so naming a role the token already carries would pass the check while
-the four silent listings still narrowed.
+the six silent listings still narrowed.
 
 Losing the reach is not a hypothetical. It is what a credential rotation that
 recreates an application credential without its role assignment leaves behind,
@@ -170,8 +179,11 @@ neither the role nor a scope those rules accept.
 Cinder, neutron and glance have no policy rule for a listing of every project.
 They decide it by whether the request has an admin context, which is their
 `context_is_admin` rule, `role:admin` unless a deployment changed it. Cinder
-lists every project for such a context and the caller's own for any other
+lists every project for such a context and the caller's own for any other, on
+its snapshot and backup listings as on its volume listing
 ([the volume listing](https://github.com/openstack/cinder/blob/ef0d50cb18d0ceb5d70d500c9a032b0eb66e749b/cinder/volume/api.py#L665-L679),
+[the snapshot listing](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/volume/api.py#L736-L746),
+[the backup listing](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/api.py#L135-L143),
 [`context_is_admin`](https://github.com/openstack/cinder/blob/ef0d50cb18d0ceb5d70d500c9a032b0eb66e749b/cinder/policies/base.py#L153-L155)).
 Neutron scopes a query to the caller's project unless the context is admin or
 holds the `service` role OpenStack services call one another with
@@ -186,11 +198,11 @@ The probe proves nova's rule and nothing else. Under the stock policies that is
 enough, because the role nova's rule asks for is the role the other services
 treat as admin. A deployment that grants nova's two rules to a role of its own
 in `policy.yaml`, and leaves the other services alone, hands that role a probe
-it passes and four listings that narrow. The missed-delete pass then books a
-delete for every volume, floating IP address, image and load balancer of every
-other project, and no later run undoes it. Such a role is not supported. A role
-a deployment makes `context_is_admin` in every service is an admin by another
-name.
+it passes and six listings that narrow. The missed-delete pass then books a
+delete for every volume, volume snapshot, volume backup, floating IP address,
+image and load balancer of every other project, and no later run undoes it.
+Such a role is not supported. A role a deployment makes `context_is_admin` in
+every service is an admin by another name.
 
 A reconciliation account that only reads is therefore established at the
 credential, not at the role:
@@ -208,12 +220,12 @@ Rules for `GET` that name the requests a run sends leave the credential those
 requests and nothing else.
 
 A run sends `compute`, `block-storage`, `network`, `image` and `load-balancer`
-nothing but `GET`. Eight paths need a rule: `servers/detail` for the probe and
+nothing but `GET`. Ten paths need a rule: `servers/detail` for the probe and
 both instance listings, `flavors/detail`, nova's version document, which the
-run reads to negotiate the microversion, `volumes/detail`, `types` for cinder's
-volume type listing, `floatingips`, `images` and `lbaas/loadbalancers`. A rule
-matches a request's path alone, because keystonemiddleware compares
-`request.path`
+run reads to negotiate the microversion, `volumes/detail`, `snapshots/detail`,
+`backups/detail`, `types` for cinder's volume type listing, `floatingips`,
+`images` and `lbaas/loadbalancers`. A rule matches a request's path alone,
+because keystonemiddleware compares `request.path`
 ([the match](https://github.com/openstack/keystonemiddleware/blob/9401c513219f86008d1df380a10d57464bb20b2d/keystonemiddleware/auth_token/__init__.py#L586)),
 so the `images` rule covers both image listings. The version documents
 gophercloud reads from glance, neutron and octavia before it uses them are
@@ -226,7 +238,7 @@ once for the volume types. It goes to keystone with the credential's secret,
 before a token exists that a rule could apply to.
 
 The role behind the credential is still `admin`, which is why the probe passes
-and all five listings are complete. The restriction is on the credential: it
+and all seven listings are complete. The restriction is on the credential: it
 cannot write, and keystone does not let it create further credentials unless it
 was created `--unrestricted`
 ([restricted credentials](https://github.com/openstack/keystone/blob/537e65b2b1d4b8e0fe1faa09c8f882a6b2899b21/doc/source/user/application_credentials.rst?plain=1#L144-L153)).
@@ -262,9 +274,9 @@ the project ID, and on some a prefix the API is served under. `**` matches
 across `/`, at the start of a pattern too
 ([the match](https://github.com/openstack/keystonemiddleware/blob/9401c513219f86008d1df380a10d57464bb20b2d/keystonemiddleware/auth_token/__init__.py#L280-L297)),
 so `/**/servers/detail` matches the server listing in each of those shapes, and
-`/**/` matches nova's version document in each of them. None of the eight
-matches an image's data, a port or a backup: a leaked credential reads what a
-run reads and nothing more.
+`/**/` matches nova's version document in each of them. None of the ten
+matches an image's data, a port or a backup's export record: a leaked
+credential reads what a run reads and nothing more.
 
 The steps are in
 [restrict the account to read requests](/how-to/openstack/reconcile-a-cloud#restrict-the-account-to-read-requests).
@@ -441,6 +453,15 @@ incomplete rather than that live row being booked deleted. A deactivated image
 is not one of these: it still exists, still occupies the store, and is observed
 like any other.
 
+A snapshot or a backup cinder lists without a project costs the run that type
+in the same way. The first one fails the type with
+`enumerating volume_snapshot: cinder reports the snapshot <id> without a project`,
+or the same for a backup, the listing is walked to its end and every copy that
+names a project is observed, and the missed-delete pass leaves the type's rows
+alone. A policy that narrows who may read the project attribute is what
+produces one. A cinder that cannot speak microversion 3.18 refuses the backup
+listing, which costs the run its backups and nothing else.
+
 A volume type listing that fails costs no resource type its completeness,
 because the names describe no resource. The reason lands in `stats.errors` as
 `listing the size names of os-prod-eu1: listing the volume types: ...`. The run
@@ -475,6 +496,8 @@ these fields:
 | `instance` | any `OS-EXT-STS:task_state`, or `OS-EXT-STS:vm_state` `building` | `updated`, else `created` |
 | `instance` from the deleted listing | never | not reported; the deletion carries `terminated_at` |
 | `volume` | one of the twelve statuses below | `updated_at`, else `created_at` |
+| `volume_snapshot` | one of the six snapshot statuses below | `updated_at`, else `created_at` |
+| `volume_backup` | one of the three backup statuses below | `updated_at`, else `created_at` |
 | `floating_ip` | never | `updated_at`, else `created_at` |
 | `image` | never | `updated_at`, else `created_at` |
 | `loadbalancer` | a `provisioning_status` that starts with `PENDING_` | `updated_at`, else `created_at` |
@@ -495,6 +518,15 @@ Its other ten statuses are statuses a volume rests in
 and a status cinder does not define is not a transition. Cinder reports
 `updated_at` as null until a volume is first updated, which is why a resource
 without an update instant is read at its creation.
+
+Cinder holds a snapshot in `creating`, `deleting`, `updating`, `unmanaging`,
+`backing-up` or `restoring`, and a backup in `creating`, `deleting` or
+`restoring`, while an operation on it is in flight
+([the snapshot statuses](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/objects/fields.py#L113-L126),
+[the backup statuses](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/objects/fields.py#L25-L35)).
+Their other statuses, `error` and `error_deleting` among them, are statuses a
+copy rests in, so a snapshot or a backup that failed is observed in the state
+`error`.
 
 Octavia's `PENDING_CREATE`, `PENDING_UPDATE` and `PENDING_DELETE` are a load
 balancer it is still changing
@@ -538,7 +570,10 @@ at a resource stuck in transition.
 
 A correction a later run books is dated the way any correction is: a create at
 the platform's creation instant, a reported delete at `terminated_at`, an update
-and a delete by absence at the poll of the run that books them.
+and a delete by absence at the poll of the run that books them. Cinder dates a
+backup at the instant it accepted the request, so a backup a sync finds is
+booked from its `created_at`, while the collector books one from its
+`backup.create.end`, the instant cinder finished it.
 
 ## What a run counts as refreshed
 
@@ -643,7 +678,7 @@ poll time, the instant the sync ran.
 
 That window is clamped at 24 hours. A failed run does not move the bound, so a
 cloud that has not completed one in a week would otherwise ask nova for a week
-of its churn, inside the same budget the five live listings share, and time
+of its churn, inside the same budget the seven live listings share, and time
 out before it can complete and move the bound, every following run asking for
 more and getting through less. What the clamp leaves out is not lost: those
 deletes are booked by the absence pass at poll time, which is the approximation
@@ -662,6 +697,7 @@ book those deletes at poll time in a run that could not read the platform's
 instants, and the failed run leaves the window to the next one.
 
 Instances are the only type a listing of deletions exists for. A missed delete
-of a volume, a floating IP, an image, or a load balancer is found by absence
-alone and dated at the poll that found it, so the interval between two syncs of
-a cloud bounds how far such a correction can sit past the deletion it records.
+of a volume, a volume snapshot, a volume backup, a floating IP, an image, or a
+load balancer is found by absence alone and dated at the poll that found it,
+so the interval between two syncs of a cloud bounds how far such a correction
+can sit past the deletion it records.

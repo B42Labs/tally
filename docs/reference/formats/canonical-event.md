@@ -137,11 +137,13 @@ The synthetic events a reconciliation run emits are typed `sync.create`,
 
 `payload.size` is validated against the JSON Schema the resource type registry
 holds for the pair `(platform, resource_type)`, whenever the payload carries a
-size. Five pairs ride the migration chain, so every database the chain reaches
+size. Seven pairs ride the migration chain, so every database the chain reaches
 knows them without an operator registering anything: four in
-[`migrations/reporting/0002_seed_resource_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0002_seed_resource_types.sql)
-and the load balancer in
-[`migrations/reporting/0006_seed_loadbalancer_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0006_seed_loadbalancer_type.sql).
+[`migrations/reporting/0002_seed_resource_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0002_seed_resource_types.sql),
+the load balancer in
+[`migrations/reporting/0006_seed_loadbalancer_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0006_seed_loadbalancer_type.sql),
+and the snapshots and the backups of a volume in
+[`migrations/reporting/0013_seed_volume_copy_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0013_seed_volume_copy_types.sql).
 
 | Resource type | Required members | Optional members |
 | --- | --- | --- |
@@ -150,8 +152,10 @@ and the load balancer in
 | `floating_ip` | `ip_version` | none |
 | `image` | `size_gb` | `name`, `os_distro`, `os_version` |
 | `loadbalancer` | `listeners`, `pools` | none |
+| `volume_snapshot` | `size_gb` | none |
+| `volume_backup` | `size_gb`, `type` | none |
 
-All five are registered under the platform `openstack`, and all five admit
+All seven are registered under the platform `openstack`, and all seven admit
 further members, so a size that carries more than the schema names is accepted.
 The optional members are the ones the schemas do not name and the OpenStack
 side books when it can read them, each a non-empty string. `image_id` is the
