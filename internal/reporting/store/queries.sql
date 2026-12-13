@@ -685,3 +685,26 @@ SELECT resource_type, count(*) AS resources
 FROM current_resources
 WHERE cloud = $1 AND project_id = $2 AND state <> 'deleted'
 GROUP BY resource_type;
+
+-- The projects whose metadata carries the cost_alerts member, which the cost
+-- gauges read their budgets and anomaly factors from. No index serves the
+-- operator; the registry is small, and the read runs once per refresh.
+-- name: ListProjectsWithCostAlerts :many
+SELECT id, platform, cloud, external_id, metadata
+FROM projects
+WHERE metadata ? 'cost_alerts'
+ORDER BY cloud, external_id;
+
+-- The members of a set of virtual projects at one instant: the sources of the
+-- member_of and managed_by relations that point at them and are valid then.
+-- idx_relations_target serves the read. A project related twice to one target
+-- is one member.
+-- name: ListMembersOfTargetsValidAt :many
+SELECT DISTINCT r.target_id, p.cloud, p.external_id
+FROM project_relations r
+JOIN projects p ON p.id = r.source_id
+WHERE r.target_id = ANY(sqlc.arg('target_ids')::uuid[])
+  AND r.relation_type IN ('member_of', 'managed_by')
+  AND r.valid_from <= sqlc.arg('at')
+  AND (r.valid_to IS NULL OR r.valid_to > sqlc.arg('at'))
+ORDER BY r.target_id, p.cloud, p.external_id;

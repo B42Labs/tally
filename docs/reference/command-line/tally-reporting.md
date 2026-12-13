@@ -34,7 +34,8 @@ without restarting it.
 
 `GET /metrics` serves the Prometheus exposition, also without a credential.
 A deployment that sets `TALLY_METRICS_ENABLED` to `false` is answered 404 there,
-and the gauge refresher that keeps the projection counts current does not run.
+and neither the gauge refresher that keeps the projection counts current nor
+the one that writes the cost gauges runs.
 
 ## Startup
 

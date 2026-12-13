@@ -193,7 +193,7 @@ type Config struct {
 	// scheduled at.
 	SyncSettleSeconds int `env:"TALLY_REPORTING_SYNC_SETTLE_S" envDefault:"60"`
 	// MetricsEnabled exposes the instrumentation: false makes GET /metrics answer
-	// 404 and stops the gauge refresher. The instruments still exist and keep
+	// 404 and stops the gauge refreshers. The instruments still exist and keep
 	// counting either way, so turning the flag back on costs nothing and loses
 	// only the samples of the window it was off. The variable has no REPORTING
 	// infix because roadmap section 8 lists it among the common variables every

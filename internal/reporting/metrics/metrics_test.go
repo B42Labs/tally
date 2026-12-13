@@ -27,6 +27,15 @@ var tallySeries = []string{
 	"tally_sync_resources_deferred_total",
 	"tally_sync_errors_total",
 	"tally_current_resources",
+	"tally_project_cost_to_date",
+	"tally_project_budget",
+	"tally_project_budget_warn_share",
+	"tally_project_cost_per_day",
+	"tally_project_cost_per_day_trend",
+	"tally_project_cost_anomaly_factor",
+	"tally_cost_anomaly_min_daily_cost",
+	"tally_cost_to_date_as_of_timestamp_seconds",
+	"tally_cost_projects_dropped",
 }
 
 func TestNilMetrics(t *testing.T) {
@@ -57,8 +66,8 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("exports no tally series before the first recording", func(t *testing.T) {
-		// Every tally instrument is labeled, and a labeled instrument has no child
-		// until a recording method names one.
+		// Every tally instrument is a vector, the three label-free cost gauges
+		// included, and a vector has no child until something names one.
 		m := fresh(t)
 
 		if got := gatherAndCount(t, m, tallySeries...); got != 0 {

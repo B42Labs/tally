@@ -18,7 +18,7 @@ well. Those report the process rather than the product and are not listed
 below.
 
 `TALLY_METRICS_ENABLED=false` makes the route answer 404 instead of an
-exposition. On the Reporting API it also stops the gauge refresher. The three
+exposition. On the Reporting API it also stops the gauge refreshers. The three
 settings pages,
 [Reporting API settings](/reference/configuration/tally-reporting),
 [OpenStack collector settings](/reference/configuration/tally-openstack-collector)
@@ -39,11 +39,20 @@ is answered 503. A scrape that outlives the budget of 10 seconds is cut off.
 <!-- refdoc:begin reporting-api -->
 | Metric | Type | Labels | Help |
 | --- | --- | --- | --- |
+| `tally_cost_anomaly_min_daily_cost` | gauge | none | Cost of the last full day below which the cost anomaly rule stays quiet. |
+| `tally_cost_projects_dropped` | gauge | none | Projects with a trend that the series limit left out of the per-day series. |
+| `tally_cost_to_date_as_of_timestamp_seconds` | gauge | none | Unix time the newest cost snapshot rates the running billing period up to. |
 | `tally_current_resources` | gauge | `platform`, `cloud`, `resource_type`, `state` | Resources the projection holds, by state. |
 | `tally_events_deduplicated_total` | counter | `cloud` | Events dropped because the same event was already stored. |
 | `tally_events_ingested_total` | counter | `platform`, `cloud`, `resource_type`, `event_type`, `source` | Events stored by the ingest pipeline. |
 | `tally_events_rejected_total` | counter | `cloud`, `reason` | Events refused by the ingest pipeline, by the kind of check that refused them. |
 | `tally_ingest_unvalidated_size_total` | counter | `platform`, `resource_type` | Events stored with a size no registered schema validated. |
+| `tally_project_budget_warn_share` | gauge | `cloud`, `project_id`, `share` | Share of its budget a project warns at, one series per share, valued at the share. |
+| `tally_project_budget` | gauge | `cloud`, `project_id` | Budget of the running billing period, for each project with a budget. |
+| `tally_project_cost_anomaly_factor` | gauge | `cloud`, `project_id` | Factor of its trend the last full day of a project has to cost more than for the anomaly rule. |
+| `tally_project_cost_per_day_trend` | gauge | `cloud`, `project_id`, `currency` | Mean rated cost per day of the seven days before the last full one, over the days above zero. |
+| `tally_project_cost_per_day` | gauge | `cloud`, `project_id`, `currency` | Rated cost of the last full UTC day. |
+| `tally_project_cost_to_date` | gauge | `cloud`, `project_id`, `currency` | Rated cost of the running billing period so far, for each project with a budget. |
 | `tally_projection_replays_total` | counter | `cloud` | Projection rows folded again from a resource's whole event history. |
 | `tally_sync_errors_total` | counter | `cloud` | Errors reconciliation runs reported. |
 | `tally_sync_resources_deferred_total` | counter | `cloud`, `reason` | Corrections a reconciliation run deferred to a later run, by reason. |
@@ -89,6 +98,64 @@ first reported, and a query for the live fleet size selects
 `tally_current_resources{state!="deleted"}`. A group the projection no longer
 holds is deleted from the gauge on the next run, and an empty projection leaves
 the gauge without series.
+
+### Cost gauges
+
+The nine `tally_project_` and `tally_cost_` gauges are what the budget and cost
+anomaly rules in [Alert rules](/reference/observability/alert-rules) compare.
+A second refresher writes them on the same interval, and only while
+`TALLY_REPORTING_ENGINE_DB_URL` is set: it reads the newest cost snapshot the
+engine stored and the projects whose metadata carries
+[cost alerts](/reference/formats/cost-alerts). Without the engine database the
+gauges carry no series.
+
+- `tally_project_budget` and one `tally_project_budget_warn_share` per share
+  are exported for every project with a budget. The budget is the one of the
+  UTC month that contains the refresh, the month's override where one is set.
+  `share` is the share as the metadata spells it, such as `0.8`.
+- `tally_project_cost_to_date` is exported for the same projects while the
+  newest snapshot belongs to that month. It is the total of the project's
+  statement, 0 for a project the snapshot holds no statement for. A
+  meta-project or a partner sums the statements of the projects that are its
+  members at the refresh. `currency` is the currency the snapshot is rated in.
+- `tally_project_cost_per_day` is what the last full UTC day cost, and
+  `tally_project_cost_per_day_trend` the mean of those of the seven days
+  before it that cost more than zero. Both are exported for a project the
+  snapshot of the last midnight holds a statement for, once the last full day
+  is known and at least four of the seven days before it are known and cost
+  more than zero. A day is known when the engine stored the snapshots of the
+  midnights it starts and ends at. `tally_project_cost_anomaly_factor` is
+  exported beside them: the project's own `anomaly_factor`, or
+  `TALLY_REPORTING_COST_ANOMALY_FACTOR`.
+- `tally_cost_anomaly_min_daily_cost` is
+  `TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST`, and
+  `tally_cost_to_date_as_of_timestamp_seconds` the instant the newest snapshot
+  rates up to.
+
+`project_id` is the project's external id. A meta-project or a partner carries
+its platform, `meta` or `partner`, as `cloud`, as the registry stores it.
+
+The per-day, trend and factor series are bounded by
+`TALLY_REPORTING_COST_ALERT_MAX_PROJECTS`. Above it, the projects whose last
+day cost the most are kept, and `tally_cost_projects_dropped` counts the
+others. The budget series are bounded by the registry rows an admin wrote,
+and a project carries at most eight shares.
+
+A refresh reads one row of the engine database while the newest snapshot is
+the one it read before, and scans `projects` once for the member. A project
+whose member the schema refuses is skipped, and one warn line per refresh,
+`skipping cost alerts the schema refuses`, gives the count and the id of the
+first. A refresh that fails is logged as `could not refresh the cost gauges`
+and leaves every gauge as the last successful refresh wrote it. With no
+snapshot stored, which is what `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS=0` leads
+to, the gauges carry no series.
+
+The route carries no credential, so the cost and the budget of every project
+with a budget, and the cost per day of the projects with the highest cost,
+are readable by whatever can reach `/metrics` or query the metrics store. A
+deployment that keeps these amounts from the network scrapes the route from
+inside the cluster only, which the base manifests do: their `HTTPRoute`
+publishes `/api/v1` alone.
 
 ## OpenStack collector
 

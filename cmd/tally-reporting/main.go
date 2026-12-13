@@ -174,6 +174,16 @@ func run(ctx context.Context) error {
 		go metrics.NewRefresher(db, m, logger).
 			Run(ctx, time.Duration(cfg.MetricsRefreshSeconds)*time.Second)
 	}
+	// The cost gauges read the engine's cost snapshots, so they need the engine
+	// database as well. Without it they carry no series, and the cost rules
+	// find nothing to compare.
+	if cfg.MetricsEnabled && ratedCost != nil {
+		go metrics.NewCostRefresher(db, ratedCost, m, logger, metrics.CostOptions{
+			AnomalyFactor: cfg.CostAnomalyFactor,
+			MinDailyCost:  cfg.CostAnomalyMinDailyCost,
+			MaxProjects:   cfg.CostAlertMaxProjects,
+		}).Run(ctx, time.Duration(cfg.MetricsRefreshSeconds)*time.Second)
+	}
 
 	server := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.HTTPPort),

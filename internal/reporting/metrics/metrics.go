@@ -3,8 +3,12 @@
 // reconciliation paths, and the tally_current_resources gauge that reports the
 // fleet the projection holds. A tenth series is this package's own:
 // tally_sync_resources_deferred_total counts the corrections a reconciliation
-// run left to a later one. It registers them together with the Go runtime and
-// process collectors on a registry of its own, which Handler then serves.
+// run left to a later one. Nine gauges more report the rated cost of the
+// running month, the budgets and the trend of the cost per day that the cost
+// alert rules compare; CostRefresher writes them from the engine's cost
+// snapshots and the registry's cost_alerts members. It registers them together
+// with the Go runtime and process collectors on a registry of its own, which
+// Handler then serves.
 //
 // Every recording method tolerates a nil receiver, so a component built without
 // metrics records nothing instead of panicking. Passing a nil *Metrics is the
@@ -62,6 +66,19 @@ type Metrics struct {
 	// currentResources is written by the refresher, which reads the counts off the
 	// projection, not by any of the recording methods.
 	currentResources *prometheus.GaugeVec
+
+	// The cost gauges are written by the cost refresher alone. The last three
+	// carry no label; they are vectors all the same, so that a refresh that
+	// finds no snapshot deletes them the way it deletes the others.
+	projectCostToDate    *prometheus.GaugeVec
+	projectBudget        *prometheus.GaugeVec
+	projectBudgetShare   *prometheus.GaugeVec
+	projectCostPerDay    *prometheus.GaugeVec
+	projectCostTrend     *prometheus.GaugeVec
+	projectAnomalyFactor *prometheus.GaugeVec
+	anomalyMinDailyCost  *prometheus.GaugeVec
+	costToDateAsOf       *prometheus.GaugeVec
+	costProjectsDropped  *prometheus.GaugeVec
 }
 
 // New builds the instruments and registers them on reg, along with the Go
@@ -113,6 +130,42 @@ func New(reg *prometheus.Registry) *Metrics {
 			Name: "tally_current_resources",
 			Help: "Resources the projection holds, by state.",
 		}, []string{"platform", "cloud", "resource_type", "state"}),
+		projectCostToDate: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_project_cost_to_date",
+			Help: "Rated cost of the running billing period so far, for each project with a budget.",
+		}, []string{"cloud", "project_id", "currency"}),
+		projectBudget: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_project_budget",
+			Help: "Budget of the running billing period, for each project with a budget.",
+		}, []string{"cloud", "project_id"}),
+		projectBudgetShare: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_project_budget_warn_share",
+			Help: "Share of its budget a project warns at, one series per share, valued at the share.",
+		}, []string{"cloud", "project_id", "share"}),
+		projectCostPerDay: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_project_cost_per_day",
+			Help: "Rated cost of the last full UTC day.",
+		}, []string{"cloud", "project_id", "currency"}),
+		projectCostTrend: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_project_cost_per_day_trend",
+			Help: "Mean rated cost per day of the seven days before the last full one, over the days above zero.",
+		}, []string{"cloud", "project_id", "currency"}),
+		projectAnomalyFactor: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_project_cost_anomaly_factor",
+			Help: "Factor of its trend the last full day of a project has to cost more than for the anomaly rule.",
+		}, []string{"cloud", "project_id"}),
+		anomalyMinDailyCost: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_cost_anomaly_min_daily_cost",
+			Help: "Cost of the last full day below which the cost anomaly rule stays quiet.",
+		}, nil),
+		costToDateAsOf: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_cost_to_date_as_of_timestamp_seconds",
+			Help: "Unix time the newest cost snapshot rates the running billing period up to.",
+		}, nil),
+		costProjectsDropped: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_cost_projects_dropped",
+			Help: "Projects with a trend that the series limit left out of the per-day series.",
+		}, nil),
 	}
 	// The alert rules and the Fleet Overview select state!="deleted", so the
 	// state deleted rows carry is admitted before any an event sends and is
@@ -130,6 +183,15 @@ func New(reg *prometheus.Registry) *Metrics {
 		m.resourcesDeferred,
 		m.syncErrors,
 		m.currentResources,
+		m.projectCostToDate,
+		m.projectBudget,
+		m.projectBudgetShare,
+		m.projectCostPerDay,
+		m.projectCostTrend,
+		m.projectAnomalyFactor,
+		m.anomalyMinDailyCost,
+		m.costToDateAsOf,
+		m.costProjectsDropped,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
