@@ -128,3 +128,5 @@ The rule fires on a rise only.
 The [metrics reference](/reference/observability/metrics) lists the series the
 member becomes, and the [alert rules reference](/reference/observability/alert-rules)
 lists the four rules that read them.
+[Alert on the cost of a project](/how-to/observability/alert-on-project-cost)
+writes the member with `curl` and checks the series it becomes.

@@ -101,6 +101,9 @@ Tally sit together.
 - [Deploy alerting and route notifications](/how-to/observability/deploy-alerting)
   brings up vmalert and Alertmanager with a deployment's own external URLs, and
   names the receiver an alert is handed to.
+- [Alert on the cost of a project](/how-to/observability/alert-on-project-cost)
+  gives a project a monthly budget with warning shares and a factor for its
+  cost anomaly rule, and checks the series and the rules that read them.
 
 ### Simulator
 
