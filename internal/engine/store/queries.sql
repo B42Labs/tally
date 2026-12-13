@@ -304,3 +304,45 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 INSERT INTO adjustment_records (id, run_id, project_id, relation_id, relation_type, relation_target,
                                 beneficiary, type, scope, rate, base, amount, currency)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
+
+-- Whether the cost snapshot of a period as of an instant is stored. The tick
+-- asks before it rates an instant, so a second tick within the same interval
+-- rates nothing.
+-- name: HasCostSnapshot :one
+SELECT EXISTS (
+    SELECT 1 FROM cost_snapshots
+    WHERE period_from = $1 AND as_of = $2
+);
+
+-- Opens a cost snapshot. A snapshot another process stored already is left as
+-- it is and reports no row, which is how the caller learns that it has nothing
+-- to write.
+-- name: InsertCostSnapshot :execrows
+INSERT INTO cost_snapshots (period_from, as_of, pricing_version)
+VALUES ($1, $2, $3)
+ON CONFLICT (period_from, as_of) DO NOTHING;
+
+-- The statement totals of one cost snapshot, over the COPY protocol like the
+-- record writes of a run.
+-- name: CreateCostSnapshotTotals :copyfrom
+INSERT INTO cost_snapshot_totals (period_from, as_of, project_id, total, currency)
+VALUES ($1, $2, $3, $4, $5);
+
+-- Removes the snapshots of a period that a newer one replaces. A snapshot at a
+-- UTC midnight stays: the cost per day of a project is the difference between
+-- two of them.
+-- name: DeleteSupersededCostSnapshots :execrows
+DELETE FROM cost_snapshots
+WHERE period_from = sqlc.arg(period_from)
+  AND as_of < sqlc.arg(as_of)
+  AND extract(epoch FROM as_of)::bigint % 86400 <> 0;
+
+-- Removes the snapshots that are older than any trend reads.
+-- name: DeleteExpiredCostSnapshots :execrows
+DELETE FROM cost_snapshots
+WHERE as_of < sqlc.arg(before);
+
+-- Removes every cost snapshot, which is what a deployment that turned the
+-- rating of the running month off is left with.
+-- name: DeleteAllCostSnapshots :execrows
+DELETE FROM cost_snapshots;

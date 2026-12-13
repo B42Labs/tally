@@ -48,6 +48,21 @@ type CorrectionDelta struct {
 	Currency      string
 }
 
+type CostSnapshot struct {
+	PeriodFrom     pgtype.Timestamptz
+	AsOf           pgtype.Timestamptz
+	PricingVersion string
+	ComputedAt     pgtype.Timestamptz
+}
+
+type CostSnapshotTotal struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+	ProjectID  string
+	Total      pgtype.Numeric
+	Currency   string
+}
+
 type PricingModel struct {
 	Version    string
 	ValidFrom  pgtype.Timestamptz
