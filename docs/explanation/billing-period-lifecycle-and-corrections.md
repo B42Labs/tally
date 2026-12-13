@@ -82,6 +82,35 @@ The finalized records are never modified in place. The credit note of the
 `correction_credit` golden case, three deltas that add up to 24.00 EUR, is in
 [worked examples](/explanation/worked-examples).
 
+## The cost of a month so far
+
+The hourly tick also rates the running month up to the hour and stores what
+each statement totals as a cost snapshot, so the budget and cost anomaly alerts
+of the Reporting API have an amount to compare while the month is still open.
+A snapshot is rated the way a run is, with the same metering and the same
+pricing model, over the month cut short at its instant.
+
+A cost snapshot is not a run. It writes no `runs` row and none of the usage,
+rated or statement records a run writes, so nothing in the lifecycle above
+reaches it: it is never finalized, exported, corrected or superseded, and it is
+not listed beside the runs of its period. A third kind of run would have taken
+the running month through finalization, the exports and the console, none of
+which has anything to do with an amount that is out of date an hour later. The
+engine keeps a snapshot until a newer one of its month replaces it, and keeps
+the snapshots taken at a UTC midnight for 40 days, because the cost per day is
+read from them.
+
+The cost of a day is the difference between the snapshots at the two midnights
+that bound it, so an event that arrives late moves its cost into the day it was
+booked rather than the day the usage happened. A collector that drains a
+buffer of yesterday's events in the morning raises today's cost, and the
+anomaly rule sees today's cost rise. The month's run is not affected: it reads
+every event once the grace window has passed, each in its place, and it is the
+run and not a snapshot that a month is billed by. The snapshot that rates a
+month to its end, taken at midnight on the first of the next one, can
+therefore total less than the month's run by what arrived during the grace
+window.
+
 ## Exports
 
 An export reads a completed or a finalized run and nothing else: the superseded,
