@@ -178,9 +178,9 @@ The instruments are declared in
 `cloud` and `platform` are constant labels on every series the collector owns.
 `cloud` is the cloud `TALLY_OSC_CLOUD` names and `platform` is `openstack`.
 
-`event_type` carries the oslo type off the wire. It admits 100 distinct values
+`event_type` carries the oslo type off the wire. It admits 128 distinct values
 and records everything past that under `other`. The bound is the collector's
-own; the Reporting API bounds its labels at a different number, and the two do
+own. It equals the 128 the Reporting API bounds its labels at, and the two do
 not track each other.
 
 `tally_collector_delivered_total` counts the events one answer says the

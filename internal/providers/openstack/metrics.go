@@ -265,12 +265,16 @@ const labelEventType = "event_type"
 // LabelValueLimit is how many distinct event types the series may carry, on the
 // terms internal/core/cardinality bounds them with.
 //
-// It is 100 here and 128 in internal/reporting/metrics on purpose. Each service
-// bounds what its own traffic can mint, and 100 is several times the mapping
-// table, which is the vocabulary a healthy deployment stays inside. The two
-// numbers are not meant to track each other.
+// The bound is the collector's own. Each service bounds what its own traffic
+// can mint, and 128 is several times the mapping table, which is the vocabulary
+// a healthy deployment stays inside. It equals the 128 of
+// internal/reporting/metrics without tracking it: the two are not meant to move
+// together. It is 128 rather than 100 because the eight snapshot and backup
+// types take a simulated month to 95 distinct types, and the versioned nova
+// names the refused-shapes switch adds would leave such a month no room under
+// 100.
 //
 // It is exported because the simulator is held to it: a generated month has to
 // stay inside the bound, or the series an operator is told to read fold into
 // event_type="other".
-const LabelValueLimit = 100
+const LabelValueLimit = 128

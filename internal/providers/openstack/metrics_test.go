@@ -305,9 +305,11 @@ func TestSkippedSharesTheBoundWithConsumed(t *testing.T) {
 }
 
 func TestLabelValueLimitIsTheCollectorsOwnBound(t *testing.T) {
-	// The reporting registry bounds its labels at 128. This one is fixed at 100
-	// by WP 1.12, and the two are not meant to drift together.
-	if LabelValueLimit != 100 {
-		t.Errorf("LabelValueLimit = %d, want the 100 the collector is specified with", LabelValueLimit)
+	// The reporting registry bounds its labels at 128 as well. The collector's
+	// bound is its own, raised from 100 so that a simulated month of 95 types
+	// with the refused-shapes switch on stays inside it, and the two numbers are
+	// not meant to drift together.
+	if LabelValueLimit != 128 {
+		t.Errorf("LabelValueLimit = %d, want the 128 the collector is specified with", LabelValueLimit)
 	}
 }
