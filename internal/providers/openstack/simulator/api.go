@@ -94,11 +94,13 @@ const (
 // ones the reconciliation adapter enumerates. Each listing serves exactly one
 // of them.
 const (
-	typeInstance     = "instance"
-	typeVolume       = "volume"
-	typeFloatingIP   = "floating_ip"
-	typeImage        = "image"
-	typeLoadBalancer = "loadbalancer"
+	typeInstance       = "instance"
+	typeVolume         = "volume"
+	typeFloatingIP     = "floating_ip"
+	typeImage          = "image"
+	typeLoadBalancer   = "loadbalancer"
+	typeVolumeSnapshot = "volume_snapshot"
+	typeVolumeBackup   = "volume_backup"
 )
 
 // The timestamp layouts the services write. Nova's created and glance's
@@ -237,6 +239,10 @@ func NewCloudAPI(clock *Clock, oracle Oracle) (http.Handler, error) {
 	mux.HandleFunc("GET /volume/v3/types", api.authorized(serveVolumeTypes))
 	mux.HandleFunc("GET /volume/v3/volumes/detail",
 		api.listing(typeVolume, "volumes", volumeDocument))
+	mux.HandleFunc("GET /volume/v3/snapshots/detail",
+		api.listing(typeVolumeSnapshot, "snapshots", snapshotDocument))
+	mux.HandleFunc("GET /volume/v3/backups/detail",
+		api.listing(typeVolumeBackup, "backups", backupDocument))
 	mux.HandleFunc("GET /network/v2.0/floatingips",
 		api.listing(typeFloatingIP, "floatingips", floatingIPDocument))
 	mux.HandleFunc("GET /image/v2/images", api.authorized(api.serveImages))
@@ -628,6 +634,44 @@ func volumeDocument(resource OracleResource, interval OracleInterval) map[string
 		"user_id":                      cloudUserID,
 		"attachments":                  []map[string]any{},
 		"metadata":                     map[string]any{},
+	}
+}
+
+// snapshotDocument is one volume snapshot as cinder's detail listing reports it,
+// with its project under the extended attribute only that listing carries. The
+// oracle keeps no volume of a copy, so the snapshot names itself as its volume.
+func snapshotDocument(resource OracleResource, interval OracleInterval) map[string]any {
+	return map[string]any{
+		"id":          resource.ResourceID,
+		"name":        resource.ResourceID,
+		"description": nil,
+		"status":      interval.State,
+		"size":        sizeInt(interval.Size, "size_gb"),
+		"volume_id":   resource.ResourceID,
+		"created_at":  resource.Intervals[0].From.UTC().Format(fractionalLayout),
+		"updated_at":  interval.From.UTC().Format(fractionalLayout),
+		"metadata":    map[string]any{},
+		"os-extended-snapshot-attributes:project_id": interval.ProjectID,
+	}
+}
+
+// backupDocument is one volume backup as cinder's detail listing reports it at
+// the microversion that names a backup's project. Whether it is incremental is
+// the type the oracle books it under.
+func backupDocument(resource OracleResource, interval OracleInterval) map[string]any {
+	return map[string]any{
+		"id":                                resource.ResourceID,
+		"name":                              resource.ResourceID,
+		"description":                       nil,
+		"status":                            interval.State,
+		"size":                              sizeInt(interval.Size, "size_gb"),
+		"volume_id":                         resource.ResourceID,
+		"is_incremental":                    sizeString(interval.Size, "type") == "incremental",
+		"has_dependent_backups":             false,
+		"availability_zone":                 availabilityZone,
+		"created_at":                        resource.Intervals[0].From.UTC().Format(fractionalLayout),
+		"updated_at":                        interval.From.UTC().Format(fractionalLayout),
+		"os-backup-project-attr:project_id": interval.ProjectID,
 	}
 }
 

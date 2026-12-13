@@ -209,6 +209,34 @@ func sizeText(t *testing.T, size map[string]any) string {
 	return string(encoded)
 }
 
+// observedAsStated holds the observation of one resource the oracle states live
+// at at to the interval it states there: the resource is observed, with the
+// oracle's state, project and size.
+func observedAsStated(t *testing.T, live map[resourceKey]reconciliation.ObservedResource,
+	key resourceKey, interval OracleInterval, at time.Time,
+) {
+	t.Helper()
+
+	observed, ok := live[key]
+	if !ok {
+		t.Errorf("%s %s is not observed, and the oracle states it live at %s",
+			key.resourceType, key.resourceID, instantText(at))
+		return
+	}
+	if observed.State != interval.State {
+		t.Errorf("%s %s is observed as %q, want the %q the oracle states",
+			key.resourceType, key.resourceID, observed.State, interval.State)
+	}
+	if observed.ProjectID != interval.ProjectID {
+		t.Errorf("%s %s is observed under the project %q, want the %q the oracle states",
+			key.resourceType, key.resourceID, observed.ProjectID, interval.ProjectID)
+	}
+	if got, want := sizeText(t, observed.Size), sizeText(t, interval.Size); got != want {
+		t.Errorf("%s %s is observed as %s, want the %s the oracle states",
+			key.resourceType, key.resourceID, got, want)
+	}
+}
+
 // TestFakeAPIObservesThroughTheRealAdapterWhatTheOracleStates is the whole of
 // what the fake API is for. Every resource the oracle states at the instant the
 // clock stands at is observed once, with the state, the project and the size
@@ -235,9 +263,10 @@ func TestFakeAPIObservesThroughTheRealAdapterWhatTheOracleStates(t *testing.T) {
 			continue
 		}
 		alreadyGone++
-		// Nova is the one of the five services that names its deletions, and it
-		// names the ones inside the window the run carries, so the instances of
-		// that window are the whole of what a run observes as deleted.
+		// Of the seven listings a run reads, nova's is the one that names its
+		// deletions, and it names the ones inside the window the run carries, so
+		// the instances of that window are the whole of what a run observes as
+		// deleted.
 		if key.resourceType == typeInstance && end.After(since) {
 			statedGone[key] = end
 		}
@@ -275,24 +304,7 @@ func TestFakeAPIObservesThroughTheRealAdapterWhatTheOracleStates(t *testing.T) {
 	}
 
 	for key, interval := range statedLive {
-		observed, ok := live[key]
-		if !ok {
-			t.Errorf("%s %s is not observed, and the oracle states it live at %s",
-				key.resourceType, key.resourceID, instantText(at))
-			continue
-		}
-		if observed.State != interval.State {
-			t.Errorf("%s %s is observed as %q, want the %q the oracle states",
-				key.resourceType, key.resourceID, observed.State, interval.State)
-		}
-		if observed.ProjectID != interval.ProjectID {
-			t.Errorf("%s %s is observed under the project %q, want the %q the oracle states",
-				key.resourceType, key.resourceID, observed.ProjectID, interval.ProjectID)
-		}
-		if got, want := sizeText(t, observed.Size), sizeText(t, interval.Size); got != want {
-			t.Errorf("%s %s is observed as %s, want the %s the oracle states",
-				key.resourceType, key.resourceID, got, want)
-		}
+		observedAsStated(t, live, key, interval, at)
 	}
 	for key := range live {
 		if _, ok := statedLive[key]; !ok {
@@ -365,6 +377,61 @@ func TestFakeAPIObservesThroughTheRealAdapterWhatTheOracleStates(t *testing.T) {
 	if run.flavorListings != 0 {
 		t.Errorf("the run read the flavor catalog %d times, want none: the microversion the "+
 			"adapter negotiates carries a server's flavor in the server", run.flavorListings)
+	}
+}
+
+// TestFakeAPIObservesTheCopiesThroughTheRealAdapter holds the snapshots and the
+// backups to the oracle ten days into the month, where a snapshot, a full
+// backup and an incremental one all stand. Twenty days in, where the test above
+// looks, the cloud holds full backups alone. A copy observed with another state,
+// project or size than the oracle states is one every sync would book an update
+// of.
+func TestFakeAPIObservesTheCopiesThroughTheRealAdapter(t *testing.T) {
+	oracle := syncMonth(t).Oracle
+	at := oracle.PeriodFrom.AddDate(0, 0, 10)
+
+	run := observeMonth(t, oracle, at, at.Add(-syncWindow))
+	if len(run.errs) != 0 {
+		t.Fatalf("the enumeration reported %v, want no error", run.errs)
+	}
+	live, _ := partition(run.resources)
+
+	isCopy := func(resourceType string) bool {
+		return resourceType == typeVolumeSnapshot || resourceType == typeVolumeBackup
+	}
+	stated := make(map[resourceKey]bool)
+	kinds := make(map[string]int)
+	for _, resource := range oracle.Resources {
+		if !isCopy(resource.ResourceType) {
+			continue
+		}
+		interval, ok := statedAt(resource, at)
+		if !ok {
+			continue
+		}
+		key := resourceKey{resourceType: resource.ResourceType, resourceID: resource.ResourceID}
+		stated[key] = true
+		kind := resource.ResourceType
+		if backupType := sizeString(interval.Size, "type"); backupType != "" {
+			kind = backupType + " " + kind
+		}
+		kinds[kind]++
+		observedAsStated(t, live, key, interval, at)
+	}
+	for key := range live {
+		if isCopy(key.resourceType) && !stated[key] {
+			t.Errorf("%s %s is observed, and the oracle states no interval of it that holds %s",
+				key.resourceType, key.resourceID, instantText(at))
+		}
+	}
+
+	// A kind nothing of stands at the instant is a kind none of the above holds
+	// to the oracle, and the case would pass without it.
+	for _, kind := range []string{typeVolumeSnapshot, "full " + typeVolumeBackup, "incremental " + typeVolumeBackup} {
+		if kinds[kind] == 0 {
+			t.Errorf("the oracle states no %s live at %s, so nothing holds the fake API to it",
+				kind, instantText(at))
+		}
 	}
 }
 

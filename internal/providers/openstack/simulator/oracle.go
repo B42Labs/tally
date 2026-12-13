@@ -138,6 +138,22 @@ func volumeSizeOf(vol *volume) map[string]any {
 	}
 }
 
+// snapshotSizeOf describes a volume snapshot by the size of the volume it was
+// taken of.
+func snapshotSizeOf(s *snapshot) map[string]any {
+	return map[string]any{"size_gb": json.Number(strconv.Itoa(s.sizeGB))}
+}
+
+// backupSizeOf describes a volume backup by the size of its volume and by
+// whether it is full or incremental, which is whether it names a parent.
+func backupSizeOf(b *backup) map[string]any {
+	kind := "full"
+	if b.parentID != "" {
+		kind = "incremental"
+	}
+	return map[string]any{"size_gb": json.Number(strconv.Itoa(b.sizeGB)), "type": kind}
+}
+
 // imageSizeOf describes an image. Glance reports bytes, and every image of a
 // month is a whole number of quarter gibibytes, so the quotient is exact. The
 // name and the release are stated where they are not empty, which is the rule
@@ -241,6 +257,11 @@ var billableTypes = map[string]billableType{
 	"volume.attach.end":          {"volume", "volume.attach.end"},
 	"volume.detach.end":          {"volume", "volume.detach.end"},
 
+	"snapshot.create.end": {"volume_snapshot", "snapshot.create.end"},
+	"snapshot.delete.end": {"volume_snapshot", "snapshot.delete.end"},
+	"backup.create.end":   {"volume_backup", "backup.create.end"},
+	"backup.delete.end":   {"volume_backup", "backup.delete.end"},
+
 	"floatingip.create.end": {"floating_ip", "floatingip.create.end"},
 	"floatingip.delete.end": {"floating_ip", "floatingip.delete.end"},
 
@@ -280,8 +301,8 @@ var billableTypes = map[string]billableType{
 // and volume.detach.end, so a volume is in-use from its attach rather than from
 // the next billable notification about it. Format 6 adds image_id to the size
 // of an instance booted from an image, and name, os_distro and os_version to
-// the size of an image.
-const oracleFormat = 6
+// the size of an image. Format 7 books volume snapshots and volume backups.
+const oracleFormat = 7
 
 // Oracle is the generator's statement of what a month contained: for every
 // billable resource the intervals of constant state, size and project it

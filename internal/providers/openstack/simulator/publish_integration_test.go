@@ -547,7 +547,7 @@ func TestRunPublishesWhatTheCollectorConsumes(t *testing.T) {
 		t.Error("the month skips no compute.instance.resize.end, want the source host's half of " +
 			"every resize")
 	}
-	// The 87 types of the month lie inside the bound the collector holds the
+	// The 95 types of the month lie inside the bound the collector holds the
 	// label's values to, so none of them is folded into the overflow value.
 	if got := counterValue(t, reg, "tally_collector_skipped_total",
 		"event_type", cardinality.Overflow); got != 0 {

@@ -86,6 +86,13 @@ const (
 	volumeDeleteStartLead = 1 * time.Second
 	// transferLead is the volume.transfer.accept.start.
 	transferLead = 1 * time.Second
+	// snapshotCreateLead is the snapshot.create.start before its .end, and
+	// backupCreateLead the backup.create.start before its .end: a backup copies
+	// the volume's data out, which takes longer than a snapshot does.
+	snapshotCreateLead = 2 * time.Second
+	backupCreateLead   = 90 * time.Second
+	// copyDeleteStartLead is the .start of the delete of a snapshot or a backup.
+	copyDeleteStartLead = 1 * time.Second
 	// imagePrepareLead is the image.prepare before an upload, and
 	// imageActivateLag the image.activate after it.
 	imagePrepareLead = 1 * time.Second

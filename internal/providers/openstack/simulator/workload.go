@@ -45,6 +45,11 @@ type Transition struct {
 	// tells the noise apart from the one skipped billable type when the message
 	// ids are drawn, so the catalogue takes its ids from its own stream.
 	noise bool
+	// volumeCopy marks a booked transition of a volume snapshot or a volume
+	// backup (copies.go). Like noise, nothing on the wire carries it: it sends
+	// the transition's message id to the copy identifier stream, so the copies
+	// renumber nothing the rest of the month books.
+	volumeCopy bool
 	// truncated marks a transition that is rendered as an envelope whose
 	// oslo.message is cut in half, so the collector's ParseEnvelope refuses it.
 	// Nothing on the wire names it: it is set on the truncated twin of the
@@ -115,17 +120,19 @@ const (
 // exchangeFor names the exchange a type is published on. The eight are nova,
 // openstack, neutron, glance, octavia, keystone, designate, and barbican: each
 // service's own, except that cinder sets no control_exchange and publishes its
-// volume types on oslo's default, openstack. A type outside them is one this
-// package does not generate, and it is reported as the empty exchange rather
-// than guessed at, because a wrong exchange is a notification no bound queue
-// receives.
+// volume, snapshot, and backup types on oslo's default, openstack. A type
+// outside them is one this package does not generate, and it is reported as the
+// empty exchange rather than guessed at, because a wrong exchange is a
+// notification no bound queue receives.
 func exchangeFor(eventType string) string {
 	switch {
 	case strings.HasPrefix(eventType, "compute."),
 		strings.HasPrefix(eventType, "scheduler."),
 		strings.HasPrefix(eventType, "keypair."):
 		return "nova"
-	case strings.HasPrefix(eventType, "volume."):
+	case strings.HasPrefix(eventType, "volume."),
+		strings.HasPrefix(eventType, "snapshot."),
+		strings.HasPrefix(eventType, "backup."):
 		return "openstack"
 	case strings.HasPrefix(eventType, "floatingip."),
 		strings.HasPrefix(eventType, "network."),
@@ -166,6 +173,17 @@ const (
 
 // day is the unit most of the workload's spans are stated in.
 const day = 24 * time.Hour
+
+// spareTransferBy is how far into the month the spare volume changes hands at
+// the latest. The accepting project's snapshot of it is taken from there on
+// (copies.go), so it is the new owner's.
+const spareTransferBy = 20 * day
+
+// firstInstanceDeleteLead is how long before the month ends the first instance
+// and its volumes are deleted at the most. The snapshot of its first volume is
+// deleted before that (copies.go), because cinder refuses to delete a volume
+// that still has one.
+const firstInstanceDeleteLead = 10 * day
 
 // The fixed distances inside a delete sequence. A deployment tears a server
 // down in this order, and the gaps are what keep the notifications about one
@@ -261,9 +279,17 @@ type GardenerProject struct {
 // stream, so a catalogue that grows by one transition renumbers nothing the
 // collector bills.
 //
+// The volume snapshots and backups of the classic tenants (copies.go) draw from
+// two streams of their own: the copy shape stream, seeded by the seed alone
+// like the shape stream, decides when they happen, and the copy identifier
+// stream, salted like the identifier stream, names them and hands out their
+// message ids. They joined the month after the rest of it, and keeping them off
+// the first two streams is what leaves every instant, id, and message id the
+// rest of the month books where it was.
+//
 // The fault switches (faults.go) draw from streams of their own, one per switch
 // and seeded by the seed together with the switch's name. None of them draws
-// from the shape stream, so a month with every switch off consumes the three
+// from the shape stream, so a month with every switch off consumes the five
 // streams above exactly as it would without the switches, and missing-create
 // draws from the pre-existing stream, which is what makes the two pick the same
 // instances for one seed.
@@ -281,6 +307,8 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 	g := newGenerator(shape, identifiers, noiseIdentifiers(seed, cloud, start),
 		start, start.AddDate(0, 1, 0), cloud)
 	g.faults = faults
+	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
+	g.copyIDs = copyIdentifiers(seed, cloud, start)
 	// missing-create draws from the pre-existing stream on purpose: the two
 	// exclude each other, and one stream between them means both pick the same
 	// instances with the same leads for one seed.
@@ -298,13 +326,18 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 	slices.SortStableFunc(g.schedule, func(a, b Transition) int { return a.At.Compare(b.At) })
 	// The message ids come last so that they run in publication order, which is
 	// what a dumped month reads like when it is compared against a real bus.
-	// Each of the two streams hands out its own: a noise message id drawn from
+	// Each of the three streams hands out its own: a noise message id drawn from
 	// the identifier stream would tie the ids of the billable month to how much
 	// noise stands beside it, and a catalogue one transition longer would
-	// renumber every event the collector books for every seed.
+	// renumber every event the collector books for every seed. The copies take
+	// theirs from the copy identifier stream for the same reason.
 	for i := range g.schedule {
 		if g.schedule[i].noise {
 			g.schedule[i].MessageID = g.noiseIDs.nextUUID()
+			continue
+		}
+		if g.schedule[i].volumeCopy {
+			g.schedule[i].MessageID = g.copyIDs.nextUUID()
 			continue
 		}
 		g.schedule[i].MessageID = identifiers.nextUUID()
@@ -392,6 +425,11 @@ type generator struct {
 	// instances and their leads from. It is nil unless pre-existing or
 	// missing-create is on.
 	preExisting *rand.Rand
+	// copyShape and copyIDs are the two streams the volume snapshots and backups
+	// draw from (copies.go): the instants from the first, the ids and the
+	// message ids from the second.
+	copyShape *rand.Rand
+	copyIDs   idReader
 
 	// networkID is the external network the month's addresses come from. There
 	// is one per month, the way a deployment has one.
@@ -584,10 +622,12 @@ func (g *generator) tenants() ([]Tenant, []GardenerProject) {
 // The classic tenants come first. Their phases are ordered the way a tenant
 // works: the images come first because an instance boots from one, the volumes
 // and addresses follow the instances they belong to, and the tear-down comes
-// last. The Gardener projects follow, each shoot walking its own days, and the
-// CI tenant comes last, bursting its runners through the working days of the
-// month. The daily existence audits close the month, once every workload has
-// put its instances into the schedule.
+// last. The snapshots and the backups of a tenant's volumes close its block,
+// because they are drawn from streams of their own and change nothing the
+// phases before them draw. The Gardener projects follow, each shoot walking its
+// own days, and the CI tenant comes last, bursting its runners through the
+// working days of the month. The daily existence audits close the month, once
+// every workload has put its instances into the schedule.
 func (g *generator) run() {
 	g.workload = workloadClassic
 	for index, p := range g.projects {
@@ -596,7 +636,9 @@ func (g *generator) run() {
 		g.volumes(p)
 		g.floatingIPs(p)
 		g.deleteFirstInstance(p)
-		g.spareVolume(p, g.projects[(index+1)%len(g.projects)])
+		accepting := g.projects[(index+1)%len(g.projects)]
+		g.spareVolume(p, accepting)
+		g.copies(p, accepting)
 	}
 
 	g.workload = workloadGardener
@@ -729,7 +771,7 @@ func (g *generator) instances(p *project) {
 		// delete is dropped, and no draw moves either way.
 		end := g.to
 		if index == 0 {
-			inst.deletedAt = g.to.Add(-span(g.shape, day, 10*day))
+			inst.deletedAt = g.to.Add(-span(g.shape, day, firstInstanceDeleteLead))
 			end = inst.deletedAt.Add(-instanceDeleteLead)
 		}
 		g.lifetime(p, inst, index, end)
@@ -930,7 +972,7 @@ func (g *generator) spareVolume(p, accepting *project) {
 
 	// The accepting project makes the request and owns the volume from here on,
 	// so it is the project in the payload as well as in the request context.
-	acceptedAt := g.from.Add(span(g.shape, 10*day, 20*day))
+	acceptedAt := g.from.Add(span(g.shape, 10*day, spareTransferBy))
 	// The .start half still reports the volume as the old owner's, because it
 	// moves with the .end.
 	g.noise(acceptedAt.Add(-transferLead), "volume.transfer.accept.start", volumePublisher, vol.id,

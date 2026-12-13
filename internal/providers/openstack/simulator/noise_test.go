@@ -52,6 +52,10 @@ var noiseTypes = []string{
 	"volume.transfer.accept.start",
 	"volume.attach.start",
 	"volume.detach.start",
+	"snapshot.create.start",
+	"snapshot.delete.start",
+	"backup.create.start",
+	"backup.delete.start",
 	// neutron
 	"network.create.start",
 	"network.create.end",
@@ -147,8 +151,11 @@ func buildWorld(t *testing.T, seed uint64) *generator {
 	shape := rand.New(rand.NewPCG(seed, shapeStream))
 	identifiers := idReader{src: rand.New(rand.NewPCG(seed, identifierSalt(testCloud, july2026)))}
 
-	return newGenerator(shape, identifiers, noiseIdentifiers(seed, testCloud, july2026),
+	g := newGenerator(shape, identifiers, noiseIdentifiers(seed, testCloud, july2026),
 		july2026, july2026.AddDate(0, 1, 0), testCloud)
+	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
+	g.copyIDs = copyIdentifiers(seed, testCloud, july2026)
+	return g
 }
 
 // TestEverySeedRendersTheWholeCatalogue is the drift guard of the catalogue. A
@@ -156,7 +163,7 @@ func buildWorld(t *testing.T, seed uint64) *generator {
 // short of one type, whichever seed an operator picks, so every seed is held
 // against the whole list rather than one month against most of it.
 func TestEverySeedRendersTheWholeCatalogue(t *testing.T) {
-	const want = 63
+	const want = 67
 	if len(noiseTypes) != want {
 		t.Fatalf("the catalogue names %d types, want %d: the list is what the member sets and the "+
 			"sequences below are held against", len(noiseTypes), want)
@@ -333,6 +340,8 @@ func TestExchangeForNamesEveryService(t *testing.T) {
 		{"keypair.import.end", "nova"},
 		{"compute.instance.exists", "nova"},
 		{"volume.attach.start", "openstack"},
+		{"snapshot.create.start", "openstack"},
+		{"backup.delete.end", "openstack"},
 		{"network.create.end", "neutron"},
 		{"subnet.delete.start", "neutron"},
 		{"router.interface.create", "neutron"},
