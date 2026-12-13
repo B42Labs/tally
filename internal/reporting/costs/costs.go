@@ -1,12 +1,13 @@
 // Package costs is the Reporting API's read-only seam over the engine
-// database: the billing periods, the runs and the rated cost of one run. Roadmap
+// database: the billing periods, the runs and the rated cost of one run, and
+// the cost snapshots of the running month the cost gauges read. Roadmap
 // decision D1 has the engine read the reporting database directly, and this is
 // the mirror of it: tally-reporting opens the engine database rather than
 // holding a copy of what the engine billed. Nothing in this package writes:
 // queries.sql holds SELECTs alone, and the connection is meant to be
-// tally_reporting, a member of tally_reporting_reader, which engine migration 4
-// grants SELECT on seven tables and nothing else, so the database refuses a
-// write as well.
+// tally_reporting, a member of tally_reporting_reader, which engine migrations
+// 4 and 6 grant SELECT on nine tables and nothing else, so the database refuses
+// a write as well.
 //
 // Every amount comes from the engine's own code. A document is the bytes
 // export.RenderStatement renders, a settlement the bytes export.KickbacksJSON
@@ -29,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,6 +66,11 @@ var ErrDocumentNotFound = errors.New("the run billed no project under this cloud
 type Store struct {
 	pool *pgxpool.Pool
 	q    *sqlcgen.Queries
+
+	// toDate is the view the last successful ToDate read, nil where there is
+	// none; toDateMu guards it.
+	toDateMu sync.Mutex
+	toDate   *ToDate
 }
 
 // New parses dbURL and prepares a pool of at most maxConns connections for it.
