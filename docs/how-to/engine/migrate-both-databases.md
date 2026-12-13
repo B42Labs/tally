@@ -90,6 +90,7 @@ an operator runs by hand for a rollback or a repair.
    applied migration 3
    applied migration 4
    applied migration 5
+   applied migration 6
    ```
 
 3. Create or update the console's login role. Write a password into a file only
@@ -113,7 +114,7 @@ an operator runs by hand for a rollback or a repair.
    The role is a member of `tally_console_reader`, which engine migration 3
    creates. The subcommand refuses a database below the chain's head before it
    creates anything, with
-   `the database is on schema version 3, this build needs 5: run tally-engine migrate`
+   `the database is on schema version 3, this build needs 6: run tally-engine migrate`
    on a database at version 3.
 
 4. Create or update the Reporting API's login role the same way, with a
@@ -131,7 +132,9 @@ an operator runs by hand for a rollback or a repair.
    Later runs print `updated the login role tally_reporting`, and the password
    follows the rules of the console's. The role is a member of
    `tally_reporting_reader`, which engine migration 4 creates and grants
-   `SELECT` on the seven tables a run's rated cost is read from. Keep the file:
+   `SELECT` on the seven tables a run's rated cost is read from. Migration 6
+   grants it `SELECT` on the two tables the cost of the running month is read
+   from, `cost_snapshots` and `cost_snapshot_totals`. Keep the file:
    the Reporting API's `TALLY_REPORTING_ENGINE_DB_URL` carries the same
    password, as the
    [Reporting API settings](/reference/configuration/tally-reporting) page
@@ -163,7 +166,26 @@ an operator runs by hand for a rollback or a repair.
 
 A rollback runs the `Down` direction of every migration above the target, and
 those directions drop what their `Up` created. `tally-engine migrate-down-to 1`
-first runs the down of `migrations/engine/0005_correction_deltas_page_index.sql`,
+first runs the down of `migrations/engine/0006_cost_snapshots.sql`, which is
+`DROP TABLE` of `cost_snapshot_totals` and `cost_snapshots`: the cost of the
+running month so far and the snapshots of the last 40 UTC midnights. The
+`migrate` that follows re-creates both empty, and a tick rates only today's
+midnight and the current interval, so the past midnights are never rated
+again and `TallyProjectCostAnomaly` has no trend until five days of midnights
+have accrued. The block in step 2 restores `cost_snapshots` and then
+`cost_snapshot_totals` from the dump taken first: in that order because the
+totals reference the snapshots, and before the CronJob resumes, so no tick has
+stored a snapshot that collides with a dumped one. The archive puts the totals
+first, and the foreign key would refuse every one of them, so the two `grep`
+calls write a list file that names the snapshots first, and `pg_restore -L`
+loads the tables in the order of that file. `--single-transaction` commits both
+tables at once. The Reporting API reads them while the block runs and keeps
+what it read of the newest snapshot until a tick stores a newer one, so a
+snapshot it read before its totals arrived would report no cost for any project
+until then. A restore that fails rolls both tables back to empty, and a dump
+without either table makes its `grep` exit 1, which stops the block before the
+restore. The rollback then runs the down of
+`migrations/engine/0005_correction_deltas_page_index.sql`,
 which drops the index the Reporting API pages a correction's deltas through, and
 then the downs of `migrations/engine/0004_reporting_reader_role.sql` and
 `migrations/engine/0003_console_reader_role.sql`, which revoke the grants of
@@ -198,7 +220,8 @@ says the rows are gone. The dump taken first is what they come back from.
    ran the command in. Nothing below removes the file.
 
 2. Suspend the hourly `tally-engine` CronJob, wait out a tick that is already
-   running, roll the chain back, apply it again and put the schedule back.
+   running, roll the chain back, apply it again, restore the cost snapshots and
+   put the schedule back.
    `suspend` keeps the controller from creating Jobs and does nothing to a Job
    it already created, and `.status.active` names the Jobs the controller still
    counts as running:
@@ -223,6 +246,13 @@ says the rows are gone. The dump taken first is what they come back from.
      done
      tally-engine migrate-down-to 1 --yes
      tally-engine migrate
+     pg_restore -l engine-pre-rollback.dump \
+       | grep ' TABLE DATA public cost_snapshots ' > cost-snapshots.list
+     pg_restore -l engine-pre-rollback.dump \
+       | grep ' TABLE DATA public cost_snapshot_totals ' >> cost-snapshots.list
+     pg_restore --data-only --single-transaction -L cost-snapshots.list \
+       -d 'postgres://tally@db.internal:5432/tally_engine?sslmode=require' \
+       engine-pre-rollback.dump
      kubectl -n tally patch cronjob tally-engine -p '{"spec":{"suspend":false}}'
    )
    ```
@@ -230,6 +260,7 @@ says the rows are gone. The dump taken first is what they come back from.
    ```text
    cronjob.batch/tally-engine patched
    a tick is still there (tally-engine-29354280); waiting at 2026-07-09T14:22:00Z
+   rolled back migration 6
    rolled back migration 5
    rolled back migration 4
    rolled back migration 3
@@ -238,6 +269,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 3
    applied migration 4
    applied migration 5
+   applied migration 6
    cronjob.batch/tally-engine patched
    ```
 
@@ -413,6 +445,8 @@ says the rows are gone. The dump taken first is what they come back from.
    migration 2 applied
    migration 3 applied
    migration 4 applied
+   migration 5 applied
+   migration 6 applied
    ```
 
 2. A rollback prints one `rolled back migration <n>` line per migration it

@@ -104,6 +104,14 @@ type CreateCorrectionDeltasParams struct {
 	Currency      string
 }
 
+type CreateCostSnapshotTotalsParams struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+	ProjectID  string
+	Total      pgtype.Numeric
+	Currency   string
+}
+
 type CreateRatedRecordsParams struct {
 	ID            pgtype.UUID
 	RunID         pgtype.UUID
@@ -126,6 +134,57 @@ type CreateUsageRecordsParams struct {
 	ToTs         pgtype.Timestamptz
 	Seconds      int64
 	Usage        []byte
+}
+
+const deleteAllCostSnapshots = `-- name: DeleteAllCostSnapshots :execrows
+DELETE FROM cost_snapshots
+`
+
+// Removes every cost snapshot, which is what a deployment that turned the
+// rating of the running month off is left with.
+func (q *Queries) DeleteAllCostSnapshots(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAllCostSnapshots)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteExpiredCostSnapshots = `-- name: DeleteExpiredCostSnapshots :execrows
+DELETE FROM cost_snapshots
+WHERE as_of < $1
+`
+
+// Removes the snapshots that are older than any trend reads.
+func (q *Queries) DeleteExpiredCostSnapshots(ctx context.Context, before pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredCostSnapshots, before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteSupersededCostSnapshots = `-- name: DeleteSupersededCostSnapshots :execrows
+DELETE FROM cost_snapshots
+WHERE period_from = $1
+  AND as_of < $2
+  AND extract(epoch FROM as_of)::bigint % 86400 <> 0
+`
+
+type DeleteSupersededCostSnapshotsParams struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+}
+
+// Removes the snapshots of a period that a newer one replaces. A snapshot at a
+// UTC midnight stays: the cost per day of a project is the difference between
+// two of them.
+func (q *Queries) DeleteSupersededCostSnapshots(ctx context.Context, arg DeleteSupersededCostSnapshotsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSupersededCostSnapshots, arg.PeriodFrom, arg.AsOf)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const earliestBillingPeriod = `-- name: EarliestBillingPeriod :one
@@ -314,6 +373,51 @@ func (q *Queries) HasCompleteRegularRun(ctx context.Context, periodFrom pgtype.T
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const hasCostSnapshot = `-- name: HasCostSnapshot :one
+SELECT EXISTS (
+    SELECT 1 FROM cost_snapshots
+    WHERE period_from = $1 AND as_of = $2
+)
+`
+
+type HasCostSnapshotParams struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+}
+
+// Whether the cost snapshot of a period as of an instant is stored. The tick
+// asks before it rates an instant, so a second tick within the same interval
+// rates nothing.
+func (q *Queries) HasCostSnapshot(ctx context.Context, arg HasCostSnapshotParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasCostSnapshot, arg.PeriodFrom, arg.AsOf)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const insertCostSnapshot = `-- name: InsertCostSnapshot :execrows
+INSERT INTO cost_snapshots (period_from, as_of, pricing_version)
+VALUES ($1, $2, $3)
+ON CONFLICT (period_from, as_of) DO NOTHING
+`
+
+type InsertCostSnapshotParams struct {
+	PeriodFrom     pgtype.Timestamptz
+	AsOf           pgtype.Timestamptz
+	PricingVersion string
+}
+
+// Opens a cost snapshot. A snapshot another process stored already is left as
+// it is and reports no row, which is how the caller learns that it has nothing
+// to write.
+func (q *Queries) InsertCostSnapshot(ctx context.Context, arg InsertCostSnapshotParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertCostSnapshot, arg.PeriodFrom, arg.AsOf, arg.PricingVersion)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertPricingModel = `-- name: InsertPricingModel :execrows

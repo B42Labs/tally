@@ -33,12 +33,35 @@ var wantTables = []string{
 	"adjustment_records",
 	"billing_periods",
 	"correction_deltas",
+	"cost_snapshot_totals",
+	"cost_snapshots",
 	"pricing_models",
 	"project_statements",
 	"rated_records",
 	"runs",
 	"usage_records",
 }
+
+// consoleReaderTables is what migration 0003 grants the console's reader role
+// SELECT on, sorted: every table of the schema as it stood then. The cost
+// snapshot tables of migration 0006 are the Reporting API's alone.
+var consoleReaderTables = []string{
+	"adjustment_records",
+	"billing_periods",
+	"correction_deltas",
+	"pricing_models",
+	"project_statements",
+	"rated_records",
+	"runs",
+	"usage_records",
+}
+
+// costSnapshotTables are the two tables migration 0006 creates.
+var costSnapshotTables = []string{"cost_snapshot_totals", "cost_snapshots"}
+
+// belowCostSnapshots is the version below migration 0006, the one that creates
+// the cost snapshot tables.
+const belowCostSnapshots = 5
 
 // belowConsoleReaderRole is the version below migration 0003, so a rollback to
 // it runs that migration's Down and a run up from it creates the role.
@@ -48,13 +71,15 @@ const belowConsoleReaderRole = 2
 // creates the Reporting API's reader role.
 const belowReportingReaderRole = 3
 
-// reportingReaderTables is what migration 0004 grants the Reporting API's
-// reader role SELECT on, sorted: every table of the schema but pricing_models,
-// which no operation of the API serves.
+// reportingReaderTables is what migrations 0004 and 0006 grant the Reporting
+// API's reader role SELECT on, sorted: every table of the schema but
+// pricing_models, which no operation of the API serves.
 var reportingReaderTables = []string{
 	"adjustment_records",
 	"billing_periods",
 	"correction_deltas",
+	"cost_snapshot_totals",
+	"cost_snapshots",
 	"project_statements",
 	"rated_records",
 	"runs",
@@ -89,7 +114,7 @@ func TestMigrate(t *testing.T) {
 		defer s.Close()
 
 		if tables := publicTables(t, s); !slices.Equal(tables, wantTables) {
-			t.Errorf("tables = %v, want the eight of the schema %v", tables, wantTables)
+			t.Errorf("tables = %v, want the ten of the schema %v", tables, wantTables)
 		}
 		// The role is there from the database the container was migrated with,
 		// so this chain met it already created and has to grant all the same.
@@ -131,9 +156,15 @@ func TestMigrate(t *testing.T) {
 				t.Errorf("tally_console_reader may change %s, want SELECT and nothing else", table)
 			}
 		}
+		// The console shows runs, and a cost snapshot is not one.
+		for _, table := range costSnapshotTables {
+			if consoleReaderMay(t, db.Store, table, "SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER") {
+				t.Errorf("tally_console_reader holds a privilege on %s, want none", table)
+			}
+		}
 	})
 
-	t.Run("the chain gives the Reporting API's reader role SELECT on seven tables and nothing else", func(t *testing.T) {
+	t.Run("the chain gives the Reporting API's reader role SELECT on nine tables and nothing else", func(t *testing.T) {
 		// The role the Reporting API reads through, without a login of its own:
 		// tally-engine ensure-reporting-role makes tally_reporting a member of it.
 		var canLogin bool
@@ -164,6 +195,31 @@ func TestMigrate(t *testing.T) {
 		}
 	})
 
+	t.Run("a rollback to 5 drops the cost snapshot tables", func(t *testing.T) {
+		rolledBack, err := store.MigrateDownTo(t.Context(), db.URL, belowCostSnapshots)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowCostSnapshots, err)
+		}
+		if want := []int64{6}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowCostSnapshots, rolledBack, want)
+		}
+		if tables := publicTables(t, db.Store); !slices.Equal(tables, consoleReaderTables) {
+			t.Errorf("tables after the rollback = %v, want the eight of migration 5 %v", tables, consoleReaderTables)
+		}
+
+		applied, err := store.Migrate(t.Context(), db.URL)
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		if want := []int64{6}; !slices.Equal(applied, want) {
+			t.Errorf("Migrate() = %v, want %v", applied, want)
+		}
+		if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
+			t.Errorf("tables after migrating up again = %v, want %v", tables, wantTables)
+		}
+		assertReportingReaderGrants(t, db.Store)
+	})
+
 	t.Run("a rollback below the Reporting API's reader role revokes its grants and keeps the role", func(t *testing.T) {
 		above := chainVersions[belowReportingReaderRole:]
 
@@ -185,7 +241,9 @@ func TestMigrate(t *testing.T) {
 		if !kept {
 			t.Error("the rollback dropped tally_reporting_reader, want it revoked and kept")
 		}
-		for _, table := range wantTables {
+		// The tables of migration 0003's schema, the ones that exist at this
+		// version.
+		for _, table := range consoleReaderTables {
 			if roleMay(t, db.Store, store.ReportingReaderRole, table, "SELECT") {
 				t.Errorf("tally_reporting_reader still reads %s after the rollback, want the grant revoked", table)
 			}
@@ -226,7 +284,7 @@ func TestMigrate(t *testing.T) {
 		if !kept {
 			t.Error("the rollback dropped tally_console_reader, want it revoked and kept")
 		}
-		for _, table := range wantTables {
+		for _, table := range consoleReaderTables {
 			if consoleReaderMay(t, db.Store, table, "SELECT") {
 				t.Errorf("tally_console_reader still reads %s after the rollback, want the grant revoked", table)
 			}
@@ -433,6 +491,52 @@ func TestMigrateDownWithoutTheReportingReaderRole(t *testing.T) {
 	if _, err := store.MigrateDownTo(t.Context(), db.URL, belowReportingReaderRole); err != nil {
 		t.Fatalf("MigrateDownTo(%d) error = %v, want the rollback to tolerate the role that is gone",
 			belowReportingReaderRole, err)
+	}
+}
+
+// TestMigrateUpWithoutTheReportingReaderRole covers the guard of 0006's
+// grant: on a server where someone dropped tally_reporting_reader by hand, the
+// migration still creates the cost snapshot tables and grants them to nobody.
+//
+// Roles are server-wide, so the drop reaches every database of the server. It
+// runs in a container of its own for that reason.
+func TestMigrateUpWithoutTheReportingReaderRole(t *testing.T) {
+	db := storetest.NewDB(t)
+
+	if _, err := store.MigrateDownTo(t.Context(), db.URL, belowCostSnapshots); err != nil {
+		t.Fatalf("MigrateDownTo(%d): %v", belowCostSnapshots, err)
+	}
+	for _, stmt := range []string{
+		"DROP OWNED BY tally_reporting_reader",
+		"DROP ROLE tally_reporting_reader",
+	} {
+		if _, err := db.Store.Pool().Exec(t.Context(), stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	applied, err := store.Migrate(t.Context(), db.URL)
+	if err != nil {
+		t.Fatalf("Migrate() error = %v, want the grant skipped for the role that is gone", err)
+	}
+	if want := []int64{6}; !slices.Equal(applied, want) {
+		t.Errorf("Migrate() = %v, want %v", applied, want)
+	}
+	if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
+		t.Errorf("tables = %v, want %v", tables, wantTables)
+	}
+
+	// The owner's own privileges are listed as well, so only another grantee
+	// is a grant.
+	var granted int
+	if err := db.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM information_schema.table_privileges
+		 WHERE table_schema = 'public' AND table_name = ANY($1::text[])
+		   AND grantee <> current_user`, costSnapshotTables).Scan(&granted); err != nil {
+		t.Fatalf("querying information_schema.table_privileges: %v", err)
+	}
+	if granted != 0 {
+		t.Errorf("the cost snapshot tables carry %d grants, want none", granted)
 	}
 }
 
@@ -804,11 +908,11 @@ func publicTables(t *testing.T, s *store.Store) []string {
 }
 
 // assertConsoleReaderGrants checks that tally_console_reader may read every
-// table of the schema.
+// table migration 0003 grants it.
 func assertConsoleReaderGrants(t *testing.T, s *store.Store) {
 	t.Helper()
 
-	for _, table := range wantTables {
+	for _, table := range consoleReaderTables {
 		if !consoleReaderMay(t, s, table, "SELECT") {
 			t.Errorf("tally_console_reader holds no SELECT on %s, want every table of the chain granted", table)
 		}
@@ -824,7 +928,7 @@ func consoleReaderMay(t *testing.T, s *store.Store, table, privileges string) bo
 }
 
 // assertReportingReaderGrants checks that tally_reporting_reader may read every
-// table migration 0004 grants it.
+// table migrations 0004 and 0006 grant it.
 func assertReportingReaderGrants(t *testing.T, s *store.Store) {
 	t.Helper()
 

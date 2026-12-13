@@ -99,6 +99,44 @@ func (q *Queries) CreateCorrectionDeltas(ctx context.Context, arg []CreateCorrec
 	return q.db.CopyFrom(ctx, []string{"correction_deltas"}, []string{"id", "run_id", "corrects_run_id", "cloud", "platform", "resource_type", "resource_id", "project_id", "dimension", "old_amount", "new_amount", "delta", "currency"}, &iteratorForCreateCorrectionDeltas{rows: arg})
 }
 
+// iteratorForCreateCostSnapshotTotals implements pgx.CopyFromSource.
+type iteratorForCreateCostSnapshotTotals struct {
+	rows                 []CreateCostSnapshotTotalsParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForCreateCostSnapshotTotals) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForCreateCostSnapshotTotals) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].PeriodFrom,
+		r.rows[0].AsOf,
+		r.rows[0].ProjectID,
+		r.rows[0].Total,
+		r.rows[0].Currency,
+	}, nil
+}
+
+func (r iteratorForCreateCostSnapshotTotals) Err() error {
+	return nil
+}
+
+// The statement totals of one cost snapshot, over the COPY protocol like the
+// record writes of a run.
+func (q *Queries) CreateCostSnapshotTotals(ctx context.Context, arg []CreateCostSnapshotTotalsParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"cost_snapshot_totals"}, []string{"period_from", "as_of", "project_id", "total", "currency"}, &iteratorForCreateCostSnapshotTotals{rows: arg})
+}
+
 // iteratorForCreateRatedRecords implements pgx.CopyFromSource.
 type iteratorForCreateRatedRecords struct {
 	rows                 []CreateRatedRecordsParams
