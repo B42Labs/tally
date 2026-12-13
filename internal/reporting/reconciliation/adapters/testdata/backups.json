@@ -1,0 +1,42 @@
+{
+  "backups": [
+    {
+      "id": "6d4a2f18-9e3b-4c75-a061-3b8e5d7f9c20",
+      "name": "web-01-data-weekly",
+      "description": null,
+      "status": "available",
+      "size": 100,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "snapshot_id": null,
+      "is_incremental": false,
+      "has_dependent_backups": true,
+      "availability_zone": "nova",
+      "container": "backups",
+      "object_count": 0,
+      "fail_reason": null,
+      "data_timestamp": "2026-06-21T01:00:00.000000",
+      "created_at": "2026-06-21T01:00:00.000000",
+      "updated_at": "2026-06-21T01:42:37.000000",
+      "os-backup-project-attr:project_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34"
+    },
+    {
+      "id": "a8c5e3d1-7b26-4f94-8e0a-5d2c9b6f1e43",
+      "name": "web-01-data-daily",
+      "description": null,
+      "status": "available",
+      "size": 100,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "snapshot_id": null,
+      "is_incremental": true,
+      "has_dependent_backups": false,
+      "availability_zone": "nova",
+      "container": "backups",
+      "object_count": 0,
+      "fail_reason": null,
+      "data_timestamp": "2026-06-22T01:00:00.000000",
+      "created_at": "2026-06-22T01:00:00.000000",
+      "updated_at": "2026-06-22T01:06:51.000000",
+      "os-backup-project-attr:project_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34"
+    }
+  ]
+}

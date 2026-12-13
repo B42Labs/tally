@@ -1,0 +1,61 @@
+{
+  "backups": [
+    {
+      "id": "6f40a185-3d72-4ec9-8b5b-9c8e4dbf6f3a",
+      "name": "backup-available",
+      "description": null,
+      "status": "available",
+      "size": 10,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "snapshot_id": null,
+      "is_incremental": false,
+      "has_dependent_backups": false,
+      "availability_zone": "nova",
+      "container": "backups",
+      "object_count": 0,
+      "fail_reason": null,
+      "data_timestamp": "2026-06-22T08:00:00.000000",
+      "created_at": "2026-06-22T08:00:00.000000",
+      "updated_at": null,
+      "os-backup-project-attr:project_id": ""
+    },
+    {
+      "id": "7051b296-4e83-4fda-9c6c-ad9f5ec0704b",
+      "name": "backup-available",
+      "description": null,
+      "status": "available",
+      "size": 10,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "snapshot_id": null,
+      "is_incremental": true,
+      "has_dependent_backups": false,
+      "availability_zone": "nova",
+      "container": "backups",
+      "object_count": 0,
+      "fail_reason": null,
+      "data_timestamp": "2026-06-23T08:00:00.000000",
+      "created_at": "2026-06-23T08:00:00.000000",
+      "updated_at": null,
+      "os-backup-project-attr:project_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1"
+    },
+    {
+      "id": "8162c3a7-5f94-40eb-8d7d-be0a6fd1815c",
+      "name": "backup-available",
+      "description": null,
+      "status": "available",
+      "size": 10,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "snapshot_id": null,
+      "is_incremental": false,
+      "has_dependent_backups": false,
+      "availability_zone": "nova",
+      "container": "backups",
+      "object_count": 0,
+      "fail_reason": null,
+      "data_timestamp": "2026-06-24T08:00:00.000000",
+      "created_at": "2026-06-24T08:00:00.000000",
+      "updated_at": null,
+      "os-backup-project-attr:project_id": ""
+    }
+  ]
+}

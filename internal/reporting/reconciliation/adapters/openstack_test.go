@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -53,6 +54,8 @@ const (
 	flavorsPath        = "/compute/v2.1/flavors/detail"
 	volumesPath        = "/volume/v3/volumes/detail"
 	volumeTypesPath    = "/volume/v3/types"
+	snapshotsPath      = "/volume/v3/snapshots/detail"
+	backupsPath        = "/volume/v3/backups/detail"
 	floatingIPsPath    = "/network/v2.0/floatingips"
 	imagesPath         = "/image/v2/images"
 	loadBalancersPath  = "/load-balancer/v2.0/lbaas/loadbalancers"
@@ -136,11 +139,12 @@ func keystoneToken(t *testing.T, serverURL string, missing, roles []string) []by
 
 // request is one call the cloud answered, as much of it as a test holds the
 // adapter to: which listing was asked for, what was asked of it, and the
-// compute microversion it was asked at.
+// compute and the block storage microversion it was asked at.
 type request struct {
-	path         string
-	query        url.Values
-	microversion string
+	path                string
+	query               url.Values
+	computeMicroversion string
+	volumeMicroversion  string
 }
 
 // listing is one registered set of recorded pages together with the requests it
@@ -203,9 +207,10 @@ func newCloud(t *testing.T, missing ...string) *cloud {
 	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		seen := request{
-			path:         r.URL.Path,
-			query:        r.URL.Query(),
-			microversion: r.Header.Get("X-OpenStack-Nova-API-Version"),
+			path:                r.URL.Path,
+			query:               r.URL.Query(),
+			computeMicroversion: r.Header.Get("X-OpenStack-Nova-API-Version"),
+			volumeMicroversion:  r.Header.Get("X-OpenStack-Volume-API-Version"),
 		}
 		c.seen = append(c.seen, seen)
 		cancelRun := c.cancelRun != nil && c.cancelOn(seen)
@@ -783,12 +788,15 @@ func TestOpenStackReportsTheResourceTypesItEnumerates(t *testing.T) {
 		{
 			name: "octavia is left out by default",
 			cfg:  map[string]any{"os_cloud": testCloud},
-			want: []string{"floating_ip", "image", "instance", "volume"},
+			want: []string{"floating_ip", "image", "instance", "volume", "volume_backup", "volume_snapshot"},
 		},
 		{
 			name: "octavia is enumerated on request",
 			cfg:  map[string]any{"os_cloud": testCloud, "include_octavia": true},
-			want: []string{"floating_ip", "image", "instance", "loadbalancer", "volume"},
+			want: []string{
+				"floating_ip", "image", "instance", "loadbalancer", "volume", "volume_backup",
+				"volume_snapshot",
+			},
 		},
 	}
 
@@ -1118,9 +1126,9 @@ func TestOpenStackAsksNovaForTheFlavorItEmbeds(t *testing.T) {
 			len(requests), serversPath)
 	}
 	for i, seen := range requests {
-		if seen.microversion != "2.47" {
+		if seen.computeMicroversion != "2.47" {
 			t.Errorf("page %d was asked for at microversion %q, want %q",
-				i+1, seen.microversion, "2.47")
+				i+1, seen.computeMicroversion, "2.47")
 		}
 	}
 	if len(observed) != 3 {
@@ -1154,9 +1162,9 @@ func TestOpenStackListsAtNovasOwnMicroversionWhenItSpeaksNoNewerOne(t *testing.T
 	if len(requests) != 1 {
 		t.Fatalf("the cloud answered %d requests for %s, want 1", len(requests), serversPath)
 	}
-	if requests[0].microversion != "" {
+	if requests[0].computeMicroversion != "" {
 		t.Errorf("the listing was asked for at microversion %q, want nova's default",
-			requests[0].microversion)
+			requests[0].computeMicroversion)
 	}
 	// The flavor cache is what resolves a server that carries its flavor by id,
 	// so the instances are still observed with the sizes they are billed for.
@@ -1702,6 +1710,306 @@ func TestOpenStackReportsAVolumeInTransitionByItsStatus(t *testing.T) {
 	}
 }
 
+func TestOpenStackObservesEveryProjectsSnapshots(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, snapshotsPath, "snapshots.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	requests := cloud.requestsTo(snapshotsPath)
+	if len(requests) != 1 {
+		t.Fatalf("the cloud answered %d requests for %s, want 1", len(requests), snapshotsPath)
+	}
+	if got := requests[0].query.Get("all_tenants"); got != "true" {
+		t.Errorf("the listing asked for all_tenants=%q, want %q", got, "true")
+	}
+	// The detail listing names the project at every microversion, so the
+	// snapshot listing asks for none.
+	if got := requests[0].volumeMicroversion; got != "" {
+		t.Errorf("the listing asked for block storage microversion %q, want none", got)
+	}
+
+	// The size is the size of the volume when the snapshot was taken, and
+	// cinder's status is booked as it reads, so a snapshot that failed is
+	// observed in the state error. A snapshot never updated changed when it was
+	// created.
+	assertObserved(t, snapshotsOf(observed),
+		`type=volume_snapshot id=2e7c9a41-5d38-4b6f-8a12-9c4e7f0b3d25 `+
+			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=available `+
+			`size={"size_gb":100} created=2026-06-20T10:30:00Z UTC deleted=none `+
+			`changed=2026-06-20T10:30:12Z UTC transitional=false`,
+		`type=volume_snapshot id=9b1f3e60-2c47-4d8a-b5e9-0f6a8d2c4e71 `+
+			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=error `+
+			`size={"size_gb":25} created=2026-06-12T07:45:09Z UTC deleted=none `+
+			`changed=2026-06-12T07:45:09Z UTC transitional=false`)
+}
+
+func TestOpenStackObservesEveryProjectsBackups(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, backupsPath, "backups.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	requests := cloud.requestsTo(backupsPath)
+	if len(requests) != 1 {
+		t.Fatalf("the cloud answered %d requests for %s, want 1", len(requests), backupsPath)
+	}
+	if got := requests[0].query.Get("all_tenants"); got != "true" {
+		t.Errorf("the listing asked for all_tenants=%q, want %q", got, "true")
+	}
+	// Cinder names a backup's project from 3.18 on and leaves it out below.
+	if got := requests[0].volumeMicroversion; got != "3.18" {
+		t.Errorf("the listing asked for block storage microversion %q, want %q", got, "3.18")
+	}
+	// The pin belongs to the backup client alone: the volume listing reads the
+	// project at every microversion and asks for none.
+	for _, other := range append(cloud.requestsTo(volumesPath), cloud.requestsTo(snapshotsPath)...) {
+		if other.volumeMicroversion != "" {
+			t.Errorf("the request for %s asked for block storage microversion %q, want none",
+				other.path, other.volumeMicroversion)
+		}
+	}
+
+	// A backup's size is the size of its volume whether it is full or
+	// incremental, and the type says which of the two it is.
+	assertObserved(t, backupsOf(observed),
+		`type=volume_backup id=6d4a2f18-9e3b-4c75-a061-3b8e5d7f9c20 `+
+			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=available `+
+			`size={"size_gb":100,"type":"full"} created=2026-06-21T01:00:00Z UTC deleted=none `+
+			`changed=2026-06-21T01:42:37Z UTC transitional=false`,
+		`type=volume_backup id=a8c5e3d1-7b26-4f94-8e0a-5d2c9b6f1e43 `+
+			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=available `+
+			`size={"size_gb":100,"type":"incremental"} created=2026-06-22T01:00:00Z UTC deleted=none `+
+			`changed=2026-06-22T01:06:51Z UTC transitional=false`)
+}
+
+func TestOpenStackReportsASnapshotInTransitionByItsStatus(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, snapshotsPath, "snapshots_transitional.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	// Six of cinder's snapshot statuses are an operation in flight. A status a
+	// snapshot rests in, the two error statuses included, is not.
+	want := map[string]bool{
+		"creating": true, "deleting": true, "updating": true, "unmanaging": true,
+		"backing-up": true, "restoring": true,
+		"available": false, "error": false, "error_deleting": false,
+	}
+	if got := transitionalByStatus(snapshotsOf(observed)); !maps.Equal(got, want) {
+		t.Errorf("transitional by status = %v, want %v", got, want)
+	}
+}
+
+func TestOpenStackReportsABackupInTransitionByItsStatus(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, backupsPath, "backups_transitional.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	// Three of cinder's backup statuses are an operation in flight.
+	want := map[string]bool{
+		"creating": true, "deleting": true, "restoring": true,
+		"available": false, "error": false, "error_deleting": false,
+	}
+	if got := transitionalByStatus(backupsOf(observed)); !maps.Equal(got, want) {
+		t.Errorf("transitional by status = %v, want %v", got, want)
+	}
+}
+
+func TestOpenStackFailsACopyTypeOnceForCopiesWithoutAProject(t *testing.T) {
+	tests := []struct {
+		resourceType string
+		path         string
+		fixture      string
+		// first is the first copy of the listing cinder names no project for,
+		// and owned the one between the two ownerless ones.
+		first, owned string
+		message      string
+	}{
+		{
+			resourceType: "volume_snapshot",
+			path:         snapshotsPath,
+			fixture:      "snapshots_projectless.json",
+			first:        "3c1d7e52-0a4f-4b96-9e28-6f5b1a8d3c07",
+			owned:        "4d2e8f63-1b50-4ca7-8f39-7a6c2b9e4d18",
+			message:      "cinder reports the snapshot 3c1d7e52-0a4f-4b96-9e28-6f5b1a8d3c07 without a project",
+		},
+		{
+			resourceType: "volume_backup",
+			path:         backupsPath,
+			fixture:      "backups_projectless.json",
+			first:        "6f40a185-3d72-4ec9-8b5b-9c8e4dbf6f3a",
+			owned:        "7051b296-4e83-4fda-9c6c-ad9f5ec0704b",
+			message:      "cinder reports the backup 6f40a185-3d72-4ec9-8b5b-9c8e4dbf6f3a without a project",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.resourceType, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serve(t, tt.path, tt.fixture)
+			cloud.serve(t, loadBalancersPath, "loadbalancers.json")
+			writeCloudsYAML(t, cloud.URL)
+
+			observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+				map[string]any{"os_cloud": testCloud, "include_octavia": true}, nil, time.Now().UTC()))
+
+			// One reason however many copies cinder names no project for, so the
+			// type's rows stay out of the missed-delete pass and a later type's
+			// reason still reaches the run's stats.
+			if len(errs) != 1 {
+				t.Fatalf("ListResources() yielded %d errors (%v), want 1", len(errs), errs)
+			}
+			failed := enumerationErrorsOf(errs, tt.resourceType)
+			if len(failed) != 1 {
+				t.Fatalf("ListResources() error = %q, want an EnumerationError for %s", errs[0], tt.resourceType)
+			}
+			if want := "enumerating " + tt.resourceType + ": " + tt.message; errs[0].Error() != want {
+				t.Errorf("ListResources() error = %q, want %q", errs[0], want)
+			}
+
+			// The walk goes on past the first ownerless copy: the owned one after
+			// it is observed, and neither ownerless one is.
+			var copies []string
+			balancers := 0
+			for _, resource := range observed {
+				switch resource.ResourceType {
+				case tt.resourceType:
+					copies = append(copies, resource.ResourceID)
+					if resource.ProjectID == "" {
+						t.Errorf("%s %s is observed without a project, want it passed over",
+							tt.resourceType, resource.ResourceID)
+					}
+				case "loadbalancer":
+					balancers++
+				}
+			}
+			if want := []string{tt.owned}; !slices.Equal(copies, want) {
+				t.Errorf("observed %s = %v, want %v", tt.resourceType, copies, want)
+			}
+			// The type after the copies is still enumerated.
+			if balancers == 0 {
+				t.Error("ListResources() observed no load balancer, want the types after the copies enumerated")
+			}
+		})
+	}
+}
+
+func TestOpenStackKeepsTheOtherTypesWhenCinderRefusesTheBackupListing(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+	}{
+		// What cinder answers a microversion it cannot speak, 3.18 among them.
+		{name: "a microversion cinder cannot speak", code: http.StatusNotAcceptable},
+		{name: "a credential cinder does not accept", code: http.StatusUnauthorized},
+		{name: "a cinder that is down", code: http.StatusServiceUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serve(t, serversPath, "servers_page1.json", "servers_page2.json")
+			cloud.serve(t, volumesPath, "volumes.json")
+			cloud.serve(t, snapshotsPath, "snapshots.json")
+			cloud.serve(t, loadBalancersPath, "loadbalancers.json")
+			cloud.mux.HandleFunc("GET "+backupsPath, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.code)
+				_, _ = fmt.Fprintf(w, `{"error": {"code": %d, "message": "refused"}}`, tt.code)
+			})
+			writeCloudsYAML(t, cloud.URL)
+
+			observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+				map[string]any{"os_cloud": testCloud, "include_octavia": true}, nil, time.Now().UTC()))
+
+			if len(errs) != 1 {
+				t.Fatalf("ListResources() yielded %d errors (%v), want 1", len(errs), errs)
+			}
+			if failed := enumerationErrorsOf(errs, "volume_backup"); len(failed) != 1 {
+				t.Fatalf("ListResources() error = %q, want an EnumerationError for volume_backup", errs[0])
+			}
+			if !strings.Contains(errs[0].Error(), strconv.Itoa(tt.code)) {
+				t.Errorf("ListResources() error = %q, want it to name what cinder answered, %d",
+					errs[0], tt.code)
+			}
+			if tt.code != http.StatusUnauthorized {
+				var codeErr gophercloud.ErrUnexpectedResponseCode
+				if !errors.As(errs[0], &codeErr) {
+					t.Fatalf("ListResources() error = %q, want it to unwrap to cinder's response code", errs[0])
+				}
+				if codeErr.Actual != tt.code {
+					t.Errorf("the reported response code = %d, want %d", codeErr.Actual, tt.code)
+				}
+			}
+
+			// Every other type is observed, the load balancers listed after the
+			// backups included, and no backup is.
+			seen := map[string]int{}
+			for _, resource := range observed {
+				seen[resource.ResourceType]++
+			}
+			for _, resourceType := range []string{"instance", "volume", "volume_snapshot", "loadbalancer"} {
+				if seen[resourceType] == 0 {
+					t.Errorf("ListResources() observed no %s, want the types cinder's refusal does not touch", resourceType)
+				}
+			}
+			if seen["volume_backup"] != 0 {
+				t.Errorf("ListResources() observed %d backups, want none of a refused listing", seen["volume_backup"])
+			}
+		})
+	}
+}
+
+// snapshotsOf and backupsOf are the observations of one copy type alone, in the
+// order the stream yielded them.
+func snapshotsOf(observed []reconciliation.ObservedResource) []reconciliation.ObservedResource {
+	return ofType(observed, "volume_snapshot")
+}
+
+func backupsOf(observed []reconciliation.ObservedResource) []reconciliation.ObservedResource {
+	return ofType(observed, "volume_backup")
+}
+
+func ofType(observed []reconciliation.ObservedResource, resourceType string) []reconciliation.ObservedResource {
+	var of []reconciliation.ObservedResource
+	for _, resource := range observed {
+		if resource.ResourceType == resourceType {
+			of = append(of, resource)
+		}
+	}
+	return of
+}
+
+// transitionalByStatus says for every status the observations carry whether
+// it was reported as transitional.
+func transitionalByStatus(observed []reconciliation.ObservedResource) map[string]bool {
+	got := map[string]bool{}
+	for _, resource := range observed {
+		got[resource.State] = resource.Transitional
+	}
+	return got
+}
+
 func TestOpenStackObservesEveryProjectsFloatingIPs(t *testing.T) {
 	cloud := newCloud(t)
 	cloud.serve(t, floatingIPsPath, "floatingips.json")
@@ -2212,6 +2520,8 @@ func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) 
 	cloud.serve(t, volumesPath, "volumes.json")
 	cloud.serve(t, floatingIPsPath, "floatingips.json")
 	cloud.serve(t, imagesPath, "images.json")
+	cloud.serve(t, snapshotsPath, "snapshots.json")
+	cloud.serve(t, backupsPath, "backups.json")
 	cloud.serve(t, loadBalancersPath, "loadbalancers.json")
 	writeCloudsYAML(t, cloud.URL)
 
@@ -2240,7 +2550,9 @@ func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) 
 	}
 	// A type the cloud answered nothing for would pass the loop above without
 	// being held to anything.
-	for _, resourceType := range []string{"instance", "volume", "floating_ip", "image", "loadbalancer"} {
+	for _, resourceType := range []string{
+		"instance", "volume", "floating_ip", "image", "volume_snapshot", "volume_backup", "loadbalancer",
+	} {
 		if seenTypes[resourceType] == 0 {
 			t.Errorf("ListResources() observed no %s, want the recorded ones", resourceType)
 		}
@@ -2254,6 +2566,8 @@ func TestOpenStackObservesNothingOfAnEmptyCloud(t *testing.T) {
 		volumesPath:       "volumes_empty.json",
 		floatingIPsPath:   "floatingips_empty.json",
 		imagesPath:        "images_empty.json",
+		snapshotsPath:     "snapshots_empty.json",
+		backupsPath:       "backups_empty.json",
 		loadBalancersPath: "loadbalancers_empty.json",
 	}
 	for path, fixture := range listings {
@@ -2745,6 +3059,39 @@ func TestOpenStackEndsTheStreamWhenTheRunIsCancelled(t *testing.T) {
 		if requests := cloud.requestsTo(volumesPath); len(requests) != 0 {
 			t.Errorf("the cloud answered %d requests for %s, want none after the run ended",
 				len(requests), volumesPath)
+		}
+	})
+
+	t.Run("the cancellation reaches the snapshot listing", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		cloud := newCloud(t)
+		cloud.serve(t, snapshotsPath, "snapshots.json")
+		cloud.serve(t, backupsPath, "backups.json")
+		cloud.serve(t, loadBalancersPath, "loadbalancers.json")
+		cloud.cancelDuring(cancel, func(seen request) bool { return seen.path == snapshotsPath })
+		writeCloudsYAML(t, cloud.URL)
+
+		observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(ctx,
+			map[string]any{"os_cloud": testCloud, "include_octavia": true}, nil, time.Now().UTC()))
+
+		assertRunEnded(t, errs)
+		if want := "the run ended while enumerating volume_snapshot: context canceled"; errs[0].Error() != want {
+			t.Errorf("ListResources() error = %q, want %q", errs[0], want)
+		}
+		for _, resource := range observed {
+			if resource.ResourceType == "volume_snapshot" || resource.ResourceType == "volume_backup" {
+				t.Errorf("ListResources() observed %s %s, want no copy of a run that ended",
+					resource.ResourceType, resource.ResourceID)
+			}
+		}
+		// No type after the snapshots is attempted.
+		for _, path := range []string{backupsPath, loadBalancersPath} {
+			if requests := cloud.requestsTo(path); len(requests) != 0 {
+				t.Errorf("the cloud answered %d requests for %s, want none after the run ended",
+					len(requests), path)
+			}
 		}
 	})
 

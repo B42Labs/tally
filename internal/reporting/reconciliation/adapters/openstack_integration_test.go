@@ -2,9 +2,11 @@ package adapters_test
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,6 +63,46 @@ var (
 		"vcpus": 4.0, "ram_gb": 8.0, "disk_gb": 80.0, "flavor": "m1.large", "image_id": recordedImage,
 	}
 )
+
+// The sizes the recorded snapshots and backups are stored with. A snapshot is
+// the size of its volume when it was taken, and a backup the size of its volume
+// whether it is full or incremental.
+var (
+	snapshotOf100 = map[string]any{"size_gb": 100.0}
+	snapshotOf25  = map[string]any{"size_gb": 25.0}
+	fullBackup    = map[string]any{"size_gb": 100.0, "type": "full"}
+	incrBackup    = map[string]any{"size_gb": 100.0, "type": "incremental"}
+)
+
+// The recorded snapshots and backups, by the ids snapshots.json and
+// backups.json hold.
+const (
+	webSnapshot     = "2e7c9a41-5d38-4b6f-8a12-9c4e7f0b3d25"
+	scratchSnapshot = "9b1f3e60-2c47-4d8a-b5e9-0f6a8d2c4e71"
+	weeklyBackup    = "6d4a2f18-9e3b-4c75-a061-3b8e5d7f9c20"
+	dailyBackup     = "a8c5e3d1-7b26-4f94-8e0a-5d2c9b6f1e43"
+)
+
+// copiesCreated is the corrections a first run over snapshots.json and
+// backups.json books, each dated at the created_at cinder reports.
+var copiesCreated = []correction{
+	{
+		resourceType: "volume_backup", resourceID: weeklyBackup,
+		projectID: projectA, at: "2026-06-21T01:00:00Z", state: "available", size: fullBackup,
+	},
+	{
+		resourceType: "volume_backup", resourceID: dailyBackup,
+		projectID: projectA, at: "2026-06-22T01:00:00Z", state: "available", size: incrBackup,
+	},
+	{
+		resourceType: "volume_snapshot", resourceID: webSnapshot,
+		projectID: projectA, at: "2026-06-20T10:30:00Z", state: "available", size: snapshotOf100,
+	},
+	{
+		resourceType: "volume_snapshot", resourceID: scratchSnapshot,
+		projectID: projectB, at: "2026-06-12T07:45:09Z", state: "error", size: snapshotOf25,
+	},
+}
 
 // recordedImage is the image every recorded server names.
 const recordedImage = "0b1c2d3e4f50461783940516273849ab"
@@ -434,6 +476,154 @@ func TestOpenStackSync(t *testing.T) {
 			size:      map[string]any{"size_gb": 1.0, "name": "centos-stream-9-retired"},
 			createdAt: "2026-05-04T10:00:00Z",
 		}})
+	})
+
+	t.Run("creates the snapshots and the backups the projection does not hold", func(t *testing.T) {
+		const cloud = "os-openstack-copies"
+		openstack := newCloud(t)
+		openstack.serve(t, snapshotsPath, "snapshots.json")
+		openstack.serve(t, backupsPath, "backups.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud, map[string]any{"os_cloud": testCloud})
+
+		res := mustSync(t, syncer, cloud)
+
+		// The strict pipeline measures every size against the schemas migration
+		// 0013 seeds, so a clean run is what says both pairs reached this
+		// database. A snapshot cinder holds in error is booked in that state, for
+		// a price list to bill at zero.
+		assertStats(t, res.Stats, tally(4, 0, 0))
+		assertRun(t, db, res, statusCompleted)
+		assertCorrections(t, db, cloud, "sync.create", copiesCreated)
+	})
+
+	t.Run("deletes the backups the listing no longer names", func(t *testing.T) {
+		const cloud = "os-openstack-backups-gone"
+		openstack := newCloud(t)
+		openstack.serve(t, snapshotsPath, "snapshots.json")
+		openstack.serve(t, backupsPath, "backups.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud, map[string]any{"os_cloud": testCloud})
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(4, 0, 0))
+
+		// Cinder lists no backup any more and names no deletion: an empty
+		// listing is a complete one, so the absence pass books both deletes at
+		// the poll and leaves the snapshots, which cinder still lists, alone.
+		openstack.reload(t, snapshotsPath, "snapshots.json")
+		openstack.reload(t, backupsPath, "backups_empty.json")
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(0, 0, 2))
+		assertRun(t, db, res, statusCompleted)
+		assertCorrections(t, db, cloud, "sync.delete", []correction{
+			{resourceType: "volume_backup", resourceID: weeklyBackup, projectID: projectA, at: rfc(pollTime)},
+			{resourceType: "volume_backup", resourceID: dailyBackup, projectID: projectA, at: rfc(pollTime)},
+		})
+	})
+
+	t.Run("keeps every backup when cinder refuses the backup listing", func(t *testing.T) {
+		const cloud = "os-openstack-backups-refused"
+		openstack := newCloud(t)
+		openstack.serve(t, snapshotsPath, "snapshots.json")
+		// The backup listing answers the first run and refuses the second, the
+		// way a cinder that went down between two syncs does.
+		var refused atomic.Bool
+		backups := openstack.fixture(t, "backups.json")
+		openstack.mux.HandleFunc("GET "+backupsPath, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if refused.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error": {"code": 503, "message": "unavailable"}}`))
+				return
+			}
+			_, _ = w.Write(backups)
+		})
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud, map[string]any{"os_cloud": testCloud})
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(4, 0, 0))
+
+		refused.Store(true)
+		openstack.reload(t, snapshotsPath, "snapshots_empty.json")
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting the listing it could not read")
+		}
+		if res.Stats.Created != 0 || res.Stats.Updated != 0 || res.Stats.Deleted != 2 {
+			t.Errorf("stats = %+v, want the two snapshots cinder no longer lists deleted", res.Stats)
+		}
+		if len(res.Stats.Errors) != 1 || !strings.Contains(res.Stats.Errors[0], "enumerating volume_backup") {
+			t.Errorf("stats errors = %v, want one naming the backup listing that failed", res.Stats.Errors)
+		}
+		assertRun(t, db, res, statusFailed)
+		assertCorrections(t, db, cloud, "sync.delete", []correction{
+			{resourceType: "volume_snapshot", resourceID: webSnapshot, projectID: projectA, at: rfc(pollTime)},
+			{resourceType: "volume_snapshot", resourceID: scratchSnapshot, projectID: projectB, at: rfc(pollTime)},
+		})
+		assertRows(t, db, cloud, []projectionRow{
+			{
+				resourceType: "volume_backup", resourceID: weeklyBackup, projectID: projectA,
+				state: "available", size: fullBackup, createdAt: "2026-06-21T01:00:00Z",
+			},
+			{
+				resourceType: "volume_backup", resourceID: dailyBackup, projectID: projectA,
+				state: "available", size: incrBackup, createdAt: "2026-06-22T01:00:00Z",
+			},
+			{
+				resourceType: "volume_snapshot", resourceID: webSnapshot, projectID: projectA,
+				state: "deleted", size: snapshotOf100, createdAt: "2026-06-20T10:30:00Z",
+				deletedAt: rfc(pollTime),
+			},
+			{
+				resourceType: "volume_snapshot", resourceID: scratchSnapshot, projectID: projectB,
+				state: "deleted", size: snapshotOf25, createdAt: "2026-06-12T07:45:09Z",
+				deletedAt: rfc(pollTime),
+			},
+		})
+	})
+
+	t.Run("keeps every snapshot when cinder names one without a project", func(t *testing.T) {
+		const cloud = "os-openstack-snapshots-ownerless"
+		openstack := newCloud(t)
+		openstack.serve(t, snapshotsPath, "snapshots.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud, map[string]any{"os_cloud": testCloud})
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(2, 0, 0))
+
+		// The next listing holds an owned snapshot between two ownerless ones and
+		// neither of the snapshots the first run booked. The type is incomplete,
+		// so neither of them is deleted, while the owned one is still created.
+		openstack.reload(t, snapshotsPath, "snapshots_projectless.json")
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting the snapshot without a project")
+		}
+		if res.Stats.Created != 1 || res.Stats.Updated != 0 || res.Stats.Deleted != 0 {
+			t.Errorf("stats = %+v, want the owned snapshot created and nothing deleted", res.Stats)
+		}
+		const reason = "enumerating volume_snapshot: cinder reports the snapshot " +
+			"3c1d7e52-0a4f-4b96-9e28-6f5b1a8d3c07 without a project"
+		if len(res.Stats.Errors) != 1 || res.Stats.Errors[0] != reason {
+			t.Errorf("stats errors = %v, want [%s]", res.Stats.Errors, reason)
+		}
+		assertRun(t, db, res, statusFailed)
+		assertCorrections(t, db, cloud, "sync.delete", nil)
+		assertCorrections(t, db, cloud, "sync.create", []correction{
+			{
+				resourceType: "volume_snapshot", resourceID: webSnapshot,
+				projectID: projectA, at: "2026-06-20T10:30:00Z", state: "available", size: snapshotOf100,
+			},
+			{
+				resourceType: "volume_snapshot", resourceID: "4d2e8f63-1b50-4ca7-8f39-7a6c2b9e4d18",
+				projectID: projectB, at: "2026-06-23T08:00:00Z", state: "available",
+				size: map[string]any{"size_gb": 10.0},
+			},
+			{
+				resourceType: "volume_snapshot", resourceID: scratchSnapshot,
+				projectID: projectB, at: "2026-06-12T07:45:09Z", state: "error", size: snapshotOf25,
+			},
+		})
 	})
 
 	t.Run("creates a load balancer the seeded schema accepts", func(t *testing.T) {
