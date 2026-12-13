@@ -49,6 +49,9 @@ so a lower-case `info` is refused.
 | `TALLY_REPORTING_SYNC_SETTLE_S` | integer | `60` | no | SyncSettleSeconds is how long before a sync run a change must lie for the run to correct it. A run books no correction for a resource the platform changed, or the projection recorded an event for, within this many seconds before the run: the notification of that change may still be on its way. The next run books the correction if the difference is still there. 0 turns the window off. A resource the platform reports as in transition is deferred whatever this is set to. Keep it below the interval the sync is scheduled at. |
 | `TALLY_METRICS_ENABLED` | boolean | `true` | no | MetricsEnabled exposes the instrumentation: false makes GET /metrics answer 404 and stops the gauge refresher. The instruments still exist and keep counting either way, so turning the flag back on costs nothing and loses only the samples of the window it was off. The variable has no REPORTING infix because roadmap section 8 lists it among the common variables every service reads. |
 | `TALLY_REPORTING_METRICS_REFRESH_S` | integer | `60` | no | MetricsRefreshSeconds is the interval on which the tally_current_resources gauge is re-derived from the projection. |
+| `TALLY_REPORTING_COST_ANOMALY_FACTOR` | number | `2` | no | CostAnomalyFactor is how many times the mean cost per day of the recent days the last full UTC day of a project has to cost for the alert rule TallyProjectCostAnomaly to fire. A project whose cost_alerts metadata carries an anomaly_factor uses that one instead. It must be above 1 and at most 100, the bounds the metadata member has. |
+| `TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST` | number | `1` | no | CostAnomalyMinDailyCost is the cost of the last full UTC day below which TallyProjectCostAnomaly stays quiet, in the currency the billing period is rated in. It keeps a project that costs almost nothing from alerting each time that small amount doubles. 0 lets every day count. It must be a finite number that is not negative. |
+| `TALLY_REPORTING_COST_ALERT_MAX_PROJECTS` | integer | `2000` | no | CostAlertMaxProjects bounds how many projects the cost per day, trend and anomaly factor gauges carry. Above it the projects whose last full day cost the most are kept, and tally_cost_projects_dropped counts the rest. The bound keeps the series count of /metrics apart from the number of projects a cloud bills. It must be positive. |
 <!-- refdoc:end settings -->
 
 ## What is checked
@@ -64,6 +67,12 @@ then checks:
 - `TALLY_REPORTING_METRICS_REFRESH_S` is positive.
 - `TALLY_REPORTING_SYNC_BUDGET_S` is positive and at most 86400.
 - `TALLY_REPORTING_SYNC_SETTLE_S` is not negative and at most 3600.
+- `TALLY_REPORTING_COST_ANOMALY_FACTOR` is above 1 and at most 100, the bounds
+  of the `anomaly_factor` a project's
+  [cost alerts](/reference/formats/cost-alerts) carry.
+- `TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST` is a finite number and not
+  negative.
+- `TALLY_REPORTING_COST_ALERT_MAX_PROJECTS` is positive.
 - `TALLY_REPORTING_ATTRIBUTING_RELATION_TYPES` carries no empty entry. The
   variable set to the empty string is the empty list, which turns the cycle
   guard off; an empty entry anywhere else is a stray comma and is refused.

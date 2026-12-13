@@ -13,11 +13,13 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"slices"
 
 	"github.com/caarlos0/env/v11"
 
+	"github.com/b42labs/tally/internal/core/costalert"
 	"github.com/b42labs/tally/internal/core/envsecret"
 	"github.com/b42labs/tally/internal/core/project"
 )
@@ -43,6 +45,9 @@ const (
 	envSyncSettle         = "TALLY_REPORTING_SYNC_SETTLE_S"
 	envMetricsEnabled     = "TALLY_METRICS_ENABLED"
 	envMetricsRefresh     = "TALLY_REPORTING_METRICS_REFRESH_S"
+	envAnomalyFactor      = "TALLY_REPORTING_COST_ANOMALY_FACTOR"
+	envAnomalyMinDaily    = "TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST"
+	envCostAlertMax       = "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -70,6 +75,9 @@ var EnvNames = []string{
 	envSyncSettle,
 	envMetricsEnabled,
 	envMetricsRefresh,
+	envAnomalyFactor,
+	envAnomalyMinDaily,
+	envCostAlertMax,
 }
 
 // The accepted values of TALLY_REPORTING_AUTH_MODE.
@@ -194,6 +202,24 @@ type Config struct {
 	// MetricsRefreshSeconds is the interval on which the tally_current_resources
 	// gauge is re-derived from the projection.
 	MetricsRefreshSeconds int `env:"TALLY_REPORTING_METRICS_REFRESH_S" envDefault:"60"`
+	// CostAnomalyFactor is how many times the mean cost per day of the recent
+	// days the last full UTC day of a project has to cost for the alert rule
+	// TallyProjectCostAnomaly to fire. A project whose cost_alerts metadata
+	// carries an anomaly_factor uses that one instead. It must be above 1 and at
+	// most 100, the bounds the metadata member has.
+	CostAnomalyFactor float64 `env:"TALLY_REPORTING_COST_ANOMALY_FACTOR" envDefault:"2"`
+	// CostAnomalyMinDailyCost is the cost of the last full UTC day below which
+	// TallyProjectCostAnomaly stays quiet, in the currency the billing period is
+	// rated in. It keeps a project that costs almost nothing from alerting each
+	// time that small amount doubles. 0 lets every day count. It must be a
+	// finite number that is not negative.
+	CostAnomalyMinDailyCost float64 `env:"TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST" envDefault:"1"`
+	// CostAlertMaxProjects bounds how many projects the cost per day, trend and
+	// anomaly factor gauges carry. Above it the projects whose last full day
+	// cost the most are kept, and tally_cost_projects_dropped counts the rest.
+	// The bound keeps the series count of /metrics apart from the number of
+	// projects a cloud bills. It must be positive.
+	CostAlertMaxProjects int `env:"TALLY_REPORTING_COST_ALERT_MAX_PROJECTS" envDefault:"2000"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -236,6 +262,21 @@ func Load() (Config, error) {
 	}
 	if cfg.MetricsRefreshSeconds <= 0 {
 		return Config{}, fmt.Errorf("%s: %d must be positive", envMetricsRefresh, cfg.MetricsRefreshSeconds)
+	}
+	// The bounds of the factor are those of the anomaly_factor member a project
+	// carries. The negated test also refuses NaN, which compares false.
+	if !(cfg.CostAnomalyFactor > costalert.MinAnomalyFactor && cfg.CostAnomalyFactor <= costalert.MaxAnomalyFactor) {
+		return Config{}, fmt.Errorf("%s: %g must be above %g and at most %g", envAnomalyFactor,
+			cfg.CostAnomalyFactor, costalert.MinAnomalyFactor, costalert.MaxAnomalyFactor)
+	}
+	if math.IsNaN(cfg.CostAnomalyMinDailyCost) || math.IsInf(cfg.CostAnomalyMinDailyCost, 0) {
+		return Config{}, fmt.Errorf("%s: %g must be a finite number", envAnomalyMinDaily, cfg.CostAnomalyMinDailyCost)
+	}
+	if cfg.CostAnomalyMinDailyCost < 0 {
+		return Config{}, fmt.Errorf("%s: %g must not be negative", envAnomalyMinDaily, cfg.CostAnomalyMinDailyCost)
+	}
+	if cfg.CostAlertMaxProjects <= 0 {
+		return Config{}, fmt.Errorf("%s: %d must be positive", envCostAlertMax, cfg.CostAlertMaxProjects)
 	}
 	// A zero budget is a deadline that has already passed, so every run would
 	// end before it lists anything.
