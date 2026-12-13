@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	enginestore "github.com/b42labs/tally/internal/engine/store"
+	enginestoretest "github.com/b42labs/tally/internal/engine/store/storetest"
 	"github.com/b42labs/tally/internal/reporting/config"
+	reportingstoretest "github.com/b42labs/tally/internal/reporting/store/storetest"
 )
 
 // startupTimeout is how long a test waits for the server to answer its first
@@ -254,9 +257,10 @@ func TestRunRefusesToStart(t *testing.T) {
 
 // TestRunServesNoRatedCostWithoutTheEngineDatabase holds a deployment that
 // names no engine database to what the contract promises it: the process
-// starts, says once that it serves no rated cost, and answers each of the nine
-// rated cost operations 404. Authentication is off, because the token lookup
-// would otherwise fail first on the unreachable reporting database.
+// starts, says once that it serves no rated cost, answers each of the nine
+// rated cost operations 404, and exports no cost gauge. Authentication is off,
+// because the token lookup would otherwise fail first on the unreachable
+// reporting database.
 func TestRunServesNoRatedCostWithoutTheEngineDatabase(t *testing.T) {
 	const notServed = "rated cost is not served: TALLY_REPORTING_ENGINE_DB_URL is unset"
 
@@ -265,7 +269,7 @@ func TestRunServesNoRatedCostWithoutTheEngineDatabase(t *testing.T) {
 	env := serverEnv(port)
 	env["TALLY_LOG_LEVEL"] = "INFO"
 	env["TALLY_REPORTING_AUTH_MODE"] = "disabled"
-	env["TALLY_METRICS_ENABLED"] = "false"
+	env["TALLY_METRICS_ENABLED"] = "true"
 	setEnv(t, env)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -293,6 +297,18 @@ func TestRunServesNoRatedCostWithoutTheEngineDatabase(t *testing.T) {
 		}
 	}
 
+	// The cost refresher needs the engine database, so none runs, and the
+	// cost gauges carry no series.
+	body, status := get(t, fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200", status)
+	}
+	for line := range strings.SplitSeq(body, "\n") {
+		if strings.HasPrefix(line, "tally_project_") || strings.HasPrefix(line, "tally_cost_") {
+			t.Errorf("GET /metrics carries %q, want no cost series without the engine database", line)
+		}
+	}
+
 	cancel()
 	select {
 	case err := <-done:
@@ -313,11 +329,18 @@ func TestRunServesNoRatedCostWithoutTheEngineDatabase(t *testing.T) {
 }
 
 // TestRunServesRatedCostWithTheEngineDatabase holds a deployment that names an
-// engine database to reading rated cost through it. The URL points at a port
-// nothing listens on: the pool connects lazily, so the process starts, and a
-// rated cost operation answers the 500 of an engine database that is down
-// rather than the 404 of a deployment that serves no rated cost.
+// engine database to reading rated cost through it, and to exporting the cost
+// gauges once the engine stored a cost snapshot.
 func TestRunServesRatedCostWithTheEngineDatabase(t *testing.T) {
+	t.Run("answers the 500 of an engine database that is down", testRatedCostOfADownEngineDatabase)
+	t.Run("exports the cost gauges once a snapshot is stored", testCostGaugesOfAStoredSnapshot)
+}
+
+// testRatedCostOfADownEngineDatabase points the engine URL at a port nothing
+// listens on: the pool connects lazily, so the process starts, and a rated
+// cost operation answers the 500 of an engine database that is down rather
+// than the 404 of a deployment that serves no rated cost.
+func testRatedCostOfADownEngineDatabase(t *testing.T) {
 	stdout := captureStdout(t)
 	port := freePort(t)
 	env := serverEnv(port)
@@ -357,6 +380,66 @@ func TestRunServesRatedCostWithTheEngineDatabase(t *testing.T) {
 	}
 }
 
+// testCostGaugesOfAStoredSnapshot runs the server over a reporting and an
+// engine database that both answer, stores a cost snapshot after it started,
+// and waits for the cost refresher to export the instant the snapshot rates up
+// to.
+func testCostGaugesOfAStoredSnapshot(t *testing.T) {
+	const password = "cost-gauges-password"
+	reporting := reportingstoretest.NewDB(t)
+	engine := enginestoretest.NewDB(t)
+	if _, err := engine.Store.EnsureReportingRole(t.Context(), password); err != nil {
+		t.Fatalf("creating the Reporting API's login role: %v", err)
+	}
+
+	captureStdout(t)
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_REPORTING_AUTH_MODE"] = "disabled"
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_REPORTING_ENGINE_DB_URL"] = enginestoretest.URLAs(t, engine.URL, enginestore.ReportingRole, password)
+	env["TALLY_METRICS_ENABLED"] = "true"
+	env["TALLY_REPORTING_METRICS_REFRESH_S"] = "1"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	asOf := time.Date(2026, 6, 10, 15, 0, 0, 0, time.UTC)
+	if _, err := engine.Store.Pool().Exec(t.Context(),
+		`INSERT INTO cost_snapshots (period_from, as_of, pricing_version) VALUES ($1, $2, '2026-06')`,
+		time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC), asOf); err != nil {
+		t.Fatalf("storing a cost snapshot: %v", err)
+	}
+
+	const gauge = "tally_cost_to_date_as_of_timestamp_seconds"
+	url := fmt.Sprintf("http://127.0.0.1:%d/metrics", port)
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		body, status := get(t, url)
+		if status == http.StatusOK && sampleOf(body, gauge) == float64(asOf.Unix()) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /metrics = %d without %s at %d 15s after the snapshot was stored:\n%s",
+				status, gauge, asOf.Unix(), body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+		}
+	case <-time.After(shutdownTimeout / 2):
+		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
+	}
+}
+
 // TestEnvExampleListsEveryVariable keeps the example file complete: a variable
 // the server reads but nobody documents is one an operator finds out about from
 // a failure.
@@ -371,6 +454,21 @@ func TestEnvExampleListsEveryVariable(t *testing.T) {
 			t.Errorf(".env.example does not mention %s", name)
 		}
 	}
+}
+
+// sampleOf is the value of a label-free series in an exposition, and -1 where
+// the exposition carries none.
+func sampleOf(exposition, name string) float64 {
+	for line := range strings.SplitSeq(exposition, "\n") {
+		value, ok := strings.CutPrefix(line, name+" ")
+		if !ok {
+			continue
+		}
+		if parsed, err := strconv.ParseFloat(value, 64); err == nil {
+			return parsed
+		}
+	}
+	return -1
 }
 
 // assertRunFails checks that run refuses this configuration before it listens,

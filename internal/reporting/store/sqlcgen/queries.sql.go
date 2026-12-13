@@ -1498,6 +1498,52 @@ func (q *Queries) ListMemberProjectsInWindow(ctx context.Context, arg ListMember
 	return items, nil
 }
 
+const listMembersOfTargetsValidAt = `-- name: ListMembersOfTargetsValidAt :many
+SELECT DISTINCT r.target_id, p.cloud, p.external_id
+FROM project_relations r
+JOIN projects p ON p.id = r.source_id
+WHERE r.target_id = ANY($1::uuid[])
+  AND r.relation_type IN ('member_of', 'managed_by')
+  AND r.valid_from <= $2
+  AND (r.valid_to IS NULL OR r.valid_to > $2)
+ORDER BY r.target_id, p.cloud, p.external_id
+`
+
+type ListMembersOfTargetsValidAtParams struct {
+	TargetIds []uuid.UUID
+	At        pgtype.Timestamptz
+}
+
+type ListMembersOfTargetsValidAtRow struct {
+	TargetID   uuid.UUID
+	Cloud      string
+	ExternalID string
+}
+
+// The members of a set of virtual projects at one instant: the sources of the
+// member_of and managed_by relations that point at them and are valid then.
+// idx_relations_target serves the read. A project related twice to one target
+// is one member.
+func (q *Queries) ListMembersOfTargetsValidAt(ctx context.Context, arg ListMembersOfTargetsValidAtParams) ([]ListMembersOfTargetsValidAtRow, error) {
+	rows, err := q.db.Query(ctx, listMembersOfTargetsValidAt, arg.TargetIds, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMembersOfTargetsValidAtRow
+	for rows.Next() {
+		var i ListMembersOfTargetsValidAtRow
+		if err := rows.Scan(&i.TargetID, &i.Cloud, &i.ExternalID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnersInstanceFoldEvents = `-- name: ListOwnersInstanceFoldEvents :many
 SELECT e.event_id, e.timestamp, e.received_at, e.event_type, e.platform, e.cloud,
        e.resource_type, e.resource_id, e.project_id, e.source,
@@ -1837,6 +1883,50 @@ func (q *Queries) ListProjectsOfCloud(ctx context.Context, cloud string) ([]Proj
 			&i.Name,
 			&i.Metadata,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectsWithCostAlerts = `-- name: ListProjectsWithCostAlerts :many
+SELECT id, platform, cloud, external_id, metadata
+FROM projects
+WHERE metadata ? 'cost_alerts'
+ORDER BY cloud, external_id
+`
+
+type ListProjectsWithCostAlertsRow struct {
+	ID         uuid.UUID
+	Platform   string
+	Cloud      string
+	ExternalID string
+	Metadata   []byte
+}
+
+// The projects whose metadata carries the cost_alerts member, which the cost
+// gauges read their budgets and anomaly factors from. No index serves the
+// operator; the registry is small, and the read runs once per refresh.
+func (q *Queries) ListProjectsWithCostAlerts(ctx context.Context) ([]ListProjectsWithCostAlertsRow, error) {
+	rows, err := q.db.Query(ctx, listProjectsWithCostAlerts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectsWithCostAlertsRow
+	for rows.Next() {
+		var i ListProjectsWithCostAlertsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Platform,
+			&i.Cloud,
+			&i.ExternalID,
+			&i.Metadata,
 		); err != nil {
 			return nil, err
 		}
