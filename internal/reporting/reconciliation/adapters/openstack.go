@@ -31,6 +31,8 @@ import (
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack"
+	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/backups"
+	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/snapshots"
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumetypes"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/flavors"
@@ -169,6 +171,8 @@ func (a *openStack) services(cfg openStackConfig, since *time.Time, at time.Time
 		{resourceType: "volume", newClient: openstack.NewBlockStorageV3, list: listVolumes},
 		{resourceType: "floating_ip", newClient: openstack.NewNetworkV2, list: listFloatingIPs},
 		{resourceType: "image", newClient: openstack.NewImageV2, list: listImages},
+		{resourceType: "volume_snapshot", newClient: openstack.NewBlockStorageV3, list: listSnapshots},
+		{resourceType: "volume_backup", newClient: newBackupClient, list: listBackups},
 	}
 	if cfg.includeOctavia {
 		list = append(list, service{
@@ -456,13 +460,16 @@ func authenticate(ctx context.Context, parsed openStackConfig,
 }
 
 // probeAdminScope sends the one listing a cloud refuses a lesser account
-// outright, before any of the four that would narrow silently.
+// outright, before any of the six that would narrow silently.
 //
-// Only one of the five listings says so itself: nova answers an account without
-// the reach with a 403 on all_tenants. Cinder takes the flag and ignores it for
-// an account that is not admin, and floating IP addresses, images and load
-// balancers carry no such flag — cinder, neutron, glance and octavia narrow the
-// listing to the caller's own project and answer 200. That answer is
+// Only one of the seven listings says so itself: nova answers an account
+// without the reach with a 403 on all_tenants. Cinder takes the flag and ignores
+// it for an account that is not admin, on its volume listing and on its
+// snapshot and backup listings alike
+// (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/api.py#L135),
+// and floating IP addresses, images and load balancers carry no such flag —
+// cinder, neutron, glance and octavia narrow the listing to the caller's own
+// project and answer 200. That answer is
 // indistinguishable from a complete one, so the missed-delete pass books a
 // delete correction for every projection row of every other project, the
 // endpoint reports a completed run, and no later run with a restored account
@@ -474,7 +481,7 @@ func authenticate(ctx context.Context, parsed openStackConfig,
 // here: whatever the role is called, an account that holds it is answered and
 // one that does not is refused. A name in adapter_config could establish
 // neither — it would only say which name to compare against, so a name that
-// happens to be in the token would pass the check while the four silent
+// happens to be in the token would pass the check while the six silent
 // listings still narrowed, and the run would wipe every other project's rows
 // with nothing to say it had.
 func probeAdminScope(ctx context.Context, provider *gophercloud.ProviderClient,
@@ -706,7 +713,7 @@ func (a *openStack) listDeletedInstances(ctx context.Context, client *gopherclou
 	floor := at.Add(-maxDeletedWindow)
 
 	// A cloud that has not completed a run in a week would otherwise ask nova
-	// for a week of churn, inside the same budget the five live listings share,
+	// for a week of churn, inside the same budget the seven live listings share,
 	// and time out before it can complete and move the bound. The window would
 	// then be longer on every following run: a ratchet with no way back, and one
 	// nothing but a hand-written sync_runs row recovers from.
@@ -852,6 +859,114 @@ func listVolumes(ctx context.Context, client *gophercloud.ServiceClient, out *ob
 		})
 }
 
+// transitionalSnapshotStatuses are the statuses cinder holds a snapshot in
+// while an operation on it is in flight, and transitionalBackupStatuses the ones
+// it holds a backup in
+// (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/objects/fields.py#L25-L35,
+// https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/objects/fields.py#L113-L126).
+// The others are statuses a copy rests in, error and error_deleting among them.
+var (
+	transitionalSnapshotStatuses = map[string]bool{
+		"creating":   true,
+		"deleting":   true,
+		"updating":   true,
+		"unmanaging": true,
+		"backing-up": true,
+		"restoring":  true,
+	}
+	transitionalBackupStatuses = map[string]bool{
+		"creating":  true,
+		"deleting":  true,
+		"restoring": true,
+	}
+)
+
+// listSnapshots observes every project's volume snapshots. The owner is
+// os-extended-snapshot-attributes:project_id, which only the detail listing
+// carries.
+//
+// A snapshot cinder names no project for is not observed, the way an ownerless
+// image is not (listImages): the first one fails the type, so the missed-delete
+// pass leaves its rows alone, and the walk goes on to the end of the listing. A
+// policy that narrows who may read the project attribute is what produces one,
+// and booking it to an empty project would bill nobody.
+func listSnapshots(ctx context.Context, client *gophercloud.ServiceClient, out *observer) bool {
+	var reported bool
+	return enumerate(ctx, out, snapshots.ListDetail(client, snapshots.ListOpts{AllTenants: true}),
+		snapshots.ExtractSnapshots, func(snapshot snapshots.Snapshot) bool {
+			if snapshot.ProjectID == "" {
+				if reported {
+					return true
+				}
+				reported = true
+				return out.fail(ctx,
+					fmt.Errorf("cinder reports the snapshot %s without a project", snapshot.ID))
+			}
+			return out.observe(reconciliation.ObservedResource{
+				ResourceID: snapshot.ID,
+				ProjectID:  snapshot.ProjectID,
+				// Cinder's status is booked as it reads, as for a volume, so a
+				// snapshot that failed is observed in the state error.
+				State:        snapshot.Status,
+				Size:         map[string]any{"size_gb": quantity(int64(snapshot.Size))},
+				CreatedAt:    timestamp(snapshot.CreatedAt),
+				Transitional: transitionalSnapshotStatuses[snapshot.Status],
+				ChangedAt:    changedAt(snapshot.UpdatedAt, snapshot.CreatedAt),
+			})
+		})
+}
+
+// backupProjectMicroversion is the block storage microversion from which cinder
+// reports a backup's owner as os-backup-project-attr:project_id
+// (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/api/v3/backups.py#L84-L101).
+// A cinder that cannot speak it refuses the request, which leaves as an
+// EnumerationError for volume_backup alone.
+const backupProjectMicroversion = "3.18"
+
+// newBackupClient builds the block storage client the backup listing is read
+// through, pinned to the microversion that names a backup's project.
+func newBackupClient(provider *gophercloud.ProviderClient,
+	endpoint gophercloud.EndpointOpts,
+) (*gophercloud.ServiceClient, error) {
+	client, err := openstack.NewBlockStorageV3(provider, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("building the block storage client for backups: %w", err)
+	}
+	client.Microversion = backupProjectMicroversion
+	return client, nil
+}
+
+// listBackups observes every project's volume backups. A backup is full or
+// incremental, and the size names which, the way the collector books it
+// (mapping.go, backupSize). The ownerless rule of listSnapshots applies.
+func listBackups(ctx context.Context, client *gophercloud.ServiceClient, out *observer) bool {
+	var reported bool
+	return enumerate(ctx, out, backups.ListDetail(client, backups.ListDetailOpts{AllTenants: true}),
+		backups.ExtractBackups, func(backup backups.Backup) bool {
+			if backup.ProjectID == "" {
+				if reported {
+					return true
+				}
+				reported = true
+				return out.fail(ctx,
+					fmt.Errorf("cinder reports the backup %s without a project", backup.ID))
+			}
+			kind := "full"
+			if backup.IsIncremental {
+				kind = "incremental"
+			}
+			return out.observe(reconciliation.ObservedResource{
+				ResourceID:   backup.ID,
+				ProjectID:    backup.ProjectID,
+				State:        backup.Status,
+				Size:         map[string]any{"size_gb": quantity(int64(backup.Size)), "type": kind},
+				CreatedAt:    timestamp(backup.CreatedAt),
+				Transitional: transitionalBackupStatuses[backup.Status],
+				ChangedAt:    changedAt(backup.UpdatedAt, backup.CreatedAt),
+			})
+		})
+}
+
 // listFloatingIPs observes every project's floating IP addresses.
 func listFloatingIPs(ctx context.Context, client *gophercloud.ServiceClient, out *observer) bool {
 	return enumerate(ctx, out, floatingips.List(client, nil),
@@ -936,9 +1051,8 @@ func listImages(ctx context.Context, client *gophercloud.ServiceClient, out *obs
 		//
 		// Only the first of them is reported. A glance holding a hundred would
 		// otherwise fill the whole of Stats.Errors with copies of one reason: the
-		// cap is 100 (reconciliation.maxRecordedErrors), image is the fourth of the
-		// five resource types a run enumerates, and whatever the fifth failed with
-		// would never reach the row an operator reads.
+		// cap is 100 (reconciliation.maxRecordedErrors), and whatever a later type
+		// failed with would never reach the row an operator reads.
 		//
 		// The listing still walks to its end. Holding the type back stops the
 		// deletes and nothing else — the diff still books a create or an update

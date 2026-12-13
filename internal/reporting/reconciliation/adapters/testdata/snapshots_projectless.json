@@ -1,0 +1,43 @@
+{
+  "snapshots": [
+    {
+      "id": "3c1d7e52-0a4f-4b96-9e28-6f5b1a8d3c07",
+      "name": "snap-available",
+      "description": null,
+      "status": "available",
+      "size": 10,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "created_at": "2026-06-22T08:00:00.000000",
+      "updated_at": null,
+      "metadata": {},
+      "os-extended-snapshot-attributes:project_id": "",
+      "os-extended-snapshot-attributes:progress": "0%"
+    },
+    {
+      "id": "4d2e8f63-1b50-4ca7-8f39-7a6c2b9e4d18",
+      "name": "snap-available",
+      "description": null,
+      "status": "available",
+      "size": 10,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "created_at": "2026-06-23T08:00:00.000000",
+      "updated_at": null,
+      "metadata": {},
+      "os-extended-snapshot-attributes:project_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "os-extended-snapshot-attributes:progress": "0%"
+    },
+    {
+      "id": "5e3f9074-2c61-4db8-9a4a-8b7d3cae5e29",
+      "name": "snap-available",
+      "description": null,
+      "status": "available",
+      "size": 10,
+      "volume_id": "5b8c2d17-6e94-4a30-b7f1-2c8d5e0a9b64",
+      "created_at": "2026-06-24T08:00:00.000000",
+      "updated_at": null,
+      "metadata": {},
+      "os-extended-snapshot-attributes:project_id": "",
+      "os-extended-snapshot-attributes:progress": "0%"
+    }
+  ]
+}
