@@ -192,7 +192,7 @@ this way is in [alerting design](/explanation/alerting-design).
    `TallyScrapeJobMissing` stays silent because the jobs the dev overlay's
    `scrape-rules.yaml` names, `reporting-api` and `otel-collector`, resolve to
    targets, and `TallyExporterServiceSilent` needs an exporter target that
-   answers a scrape, which is the target that is down. The remaining seven
+   answers a scrape, which is the target that is down. The remaining eleven
    read `tally_` series the store does not carry yet, and an expression over
    nothing returns nothing. `TallyRecordedSeriesMissing` is quiet for a
    different reason: its `absent()` clause is true here, and the
