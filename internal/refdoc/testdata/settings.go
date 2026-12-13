@@ -19,6 +19,8 @@ type Config struct {
 	BufferMaxEvents int64 `env:"TALLY_TEST_BUFFER_MAX_EVENTS" envDefault:"1000000"`
 	// MetricsEnabled exposes the instrumentation.
 	MetricsEnabled bool `env:"TALLY_TEST_METRICS_ENABLED" envDefault:"true"`
+	// AnomalyFactor is how far a day may rise above its trend.
+	AnomalyFactor float64 `env:"TALLY_TEST_ANOMALY_FACTOR" envDefault:"2.5"`
 	// Clouds are the clouds the process reconciles.
 	Clouds []string `env:"TALLY_TEST_CLOUDS" envSeparator:"," envDefault:"one,two"`
 	// resolved is filled after the environment is read, so no variable names it.
@@ -35,5 +37,6 @@ var EnvNames = []string{
 	"TALLY_TEST_DB_MAX_CONNS",
 	"TALLY_TEST_BUFFER_MAX_EVENTS",
 	"TALLY_TEST_METRICS_ENABLED",
+	"TALLY_TEST_ANOMALY_FACTOR",
 	"TALLY_TEST_CLOUDS",
 }

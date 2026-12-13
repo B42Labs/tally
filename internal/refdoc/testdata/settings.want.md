@@ -6,4 +6,5 @@
 | `TALLY_TEST_DB_MAX_CONNS` | integer | `10` | no | DBMaxConns bounds the connection pool. |
 | `TALLY_TEST_BUFFER_MAX_EVENTS` | integer | `1000000` | no | BufferMaxEvents bounds what the buffer holds before it refuses writes. |
 | `TALLY_TEST_METRICS_ENABLED` | boolean | `true` | no | MetricsEnabled exposes the instrumentation. |
+| `TALLY_TEST_ANOMALY_FACTOR` | number | `2.5` | no | AnomalyFactor is how far a day may rise above its trend. |
 | `TALLY_TEST_CLOUDS` | list, comma-separated | `one,two` | no | Clouds are the clouds the process reconciles. |

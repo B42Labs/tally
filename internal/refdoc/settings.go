@@ -19,6 +19,7 @@ var settingsTypes = map[string]bool{
 	"int":      true,
 	"int32":    true,
 	"int64":    true,
+	"float64":  true,
 	"[]string": true,
 }
 

@@ -39,6 +39,7 @@ func TestSettingsRendersTheDefaultsAndTheSecret(t *testing.T) {
 		// A secret: no default, and a *_FILE companion the list holds.
 		"| `TALLY_TEST_DB_URL` | string | none | yes (`TALLY_TEST_DB_URL_FILE`) |",
 		"| `TALLY_TEST_CLOUDS` | list, comma-separated | `one,two` | no |",
+		"| `TALLY_TEST_ANOMALY_FACTOR` | number | `2.5` | no |",
 	}
 	for _, row := range rows {
 		if !strings.Contains(got, row) {
@@ -79,8 +80,8 @@ func TestSettingsRejectsWhatItCannotRender(t *testing.T) {
 			want: "refdoc: Config.Port has no doc comment",
 		},
 		"unsupported type": {
-			src:  "package p\n\ntype Config struct {\n\t// Ratio is a share.\n\tRatio float64 `env:\"TALLY_TEST_RATIO\"`\n}\n",
-			want: "refdoc: Config.Ratio: unsupported type float64",
+			src:  "package p\n\ntype Config struct {\n\t// Ratio is a share.\n\tRatio float32 `env:\"TALLY_TEST_RATIO\"`\n}\n",
+			want: "refdoc: Config.Ratio: unsupported type float32",
 		},
 	}
 
