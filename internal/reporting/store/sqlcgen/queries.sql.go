@@ -2315,6 +2315,92 @@ func (q *Queries) ListSizeNames(ctx context.Context, arg ListSizeNamesParams) ([
 	return items, nil
 }
 
+const listUnattachedVolumes = `-- name: ListUnattachedVolumes :many
+SELECT cloud, project_id, resource_id, state, size, state_since
+FROM current_resources
+WHERE platform = $1
+  AND resource_type = $2
+  AND state <> $3
+  AND state <> 'deleted'
+  AND state_since <= $4::timestamptz
+  AND ($5::text IS NULL OR cloud = $5)
+  AND ($6::text IS NULL OR project_id = $6)
+  AND ($7::text IS NULL
+       OR (cloud, resource_type, resource_id) > ($7::text,
+                                                 $2::text,
+                                                 $8::text))
+ORDER BY cloud, resource_type, resource_id
+LIMIT $9
+`
+
+type ListUnattachedVolumesParams struct {
+	Platform         string
+	ResourceType     string
+	AttachedState    string
+	UnattachedBefore pgtype.Timestamptz
+	Cloud            pgtype.Text
+	ProjectID        pgtype.Text
+	CursorCloud      pgtype.Text
+	CursorResourceID pgtype.Text
+	PageSize         int32
+}
+
+type ListUnattachedVolumesRow struct {
+	Cloud      string
+	ProjectID  string
+	ResourceID string
+	State      string
+	Size       []byte
+	StateSince pgtype.Timestamptz
+}
+
+// The volumes nobody uses, a page at a time: the rows of one platform and
+// resource type whose state is neither the attached one nor deleted and has
+// held since unattached_before or earlier. A NULL state_since fails the bound,
+// so a row the background pass has not filled is left out. The three names come
+// from internal/reporting/unattached, the one place that knows them.
+// The resource type is fixed, so ordering by the primary key orders the page by
+// cloud and resource id, and the cursor compares all three key columns: only a
+// row comparison over consecutive columns of an index is a bound of its scan,
+// and this one starts a page at the cursor rather than at the cloud's first row.
+// Every cursor bound is cast, for the reason the events cursor above names.
+func (q *Queries) ListUnattachedVolumes(ctx context.Context, arg ListUnattachedVolumesParams) ([]ListUnattachedVolumesRow, error) {
+	rows, err := q.db.Query(ctx, listUnattachedVolumes,
+		arg.Platform,
+		arg.ResourceType,
+		arg.AttachedState,
+		arg.UnattachedBefore,
+		arg.Cloud,
+		arg.ProjectID,
+		arg.CursorCloud,
+		arg.CursorResourceID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnattachedVolumesRow
+	for rows.Next() {
+		var i ListUnattachedVolumesRow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.ProjectID,
+			&i.ResourceID,
+			&i.State,
+			&i.Size,
+			&i.StateSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAttributingRelations = `-- name: LockAttributingRelations :exec
 SELECT pg_advisory_xact_lock(hashtextextended('project_relations:attributing', 0))
 `
