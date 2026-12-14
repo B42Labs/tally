@@ -2,8 +2,9 @@
 // the file set the ConfigMap ships, that every file parses, the fixed uids and
 // titles, the datasource each query target names, the template variables the
 // expressions read, the quota gauges' reading of an unlimited quota, the
-// deleted filter of the two Fleet Overview count panels, and the drift note.
-// Grafana loads these files at startup
+// deleted filter of the two Fleet Overview count panels, the drift note, and
+// the links of the two Unattached Volumes tables. Grafana loads these files at
+// startup
 // and reports a broken one only in its own log, so without this test a
 // truncated file or a renamed datasource reaches a cluster before anyone sees
 // it. The test reads the files from disk and needs no Grafana and no cluster.
@@ -43,6 +44,7 @@ var dashboards = map[string]struct {
 	"project-drilldown.json":    {uid: "tally-project-drilldown", variables: []string{"project_id", "api_base"}},
 	"ingestion-health.json":     {uid: "tally-ingestion-health"},
 	"reconciliation-drift.json": {uid: "tally-reconciliation-drift"},
+	"unattached-volumes.json":   {uid: "tally-unattached-volumes", variables: []string{"api_base"}},
 }
 
 // dashboard is the part of the Grafana model this test asserts over. Every
@@ -78,6 +80,8 @@ type panel struct {
 	FieldConfig struct {
 		Defaults struct {
 			Mappings []valueMapping `json:"mappings"`
+			// Links are the data links a table row or a point carries.
+			Links []dataLink `json:"links"`
 		} `json:"defaults"`
 	} `json:"fieldConfig"`
 }
@@ -88,6 +92,11 @@ type target struct {
 	Datasource struct {
 		UID string `json:"uid"`
 	} `json:"datasource"`
+}
+
+// dataLink is one data link of a panel's field config.
+type dataLink struct {
+	URL string `json:"url"`
 }
 
 // valueMapping is one mapping of a panel's field config. Its options stay raw,
@@ -351,6 +360,29 @@ func TestReconciliationDrift(t *testing.T) {
 		for _, want := range []string{"investigate before period finalization", refreshed} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the text panel of reconciliation-drift.json carries no %q:\n%s", want, text)
+			}
+		}
+	})
+}
+
+func TestUnattachedVolumes(t *testing.T) {
+	t.Run("links both project tables to the volumes of the row's project", func(t *testing.T) {
+		// The dashboard carries sums per project alone, so the link is the way
+		// from a row to the volumes behind it. A link that drops the cloud or
+		// the project lists the volumes of every project instead.
+		const link = "${api_base}/api/v1/reports/unattached-volumes" +
+			"?cloud=${__data.fields.cloud}&project_id=${__data.fields.project_id}"
+
+		panels := flatten(load(t, "unattached-volumes.json").Panels)
+		for _, title := range []string{"Projects by unattached capacity", "Projects by rated cost"} {
+			i := slices.IndexFunc(panels, func(p panel) bool { return p.Title == title })
+			if i < 0 {
+				t.Errorf("unattached-volumes.json carries no %s panel", title)
+				continue
+			}
+			links := panels[i].FieldConfig.Defaults.Links
+			if !slices.ContainsFunc(links, func(l dataLink) bool { return l.URL == link }) {
+				t.Errorf("%s links to %v, want %s", title, links, link)
 			}
 		}
 	})
