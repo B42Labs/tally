@@ -253,6 +253,15 @@ kept until a newer one of its month replaces it, except the snapshots at a UTC
 midnight, which are kept for 40 days because the trend of a project's cost per
 day is read from them.
 
+Beside the totals, a snapshot stores one row per live resource of the types
+`TALLY_ENGINE_TO_DATE_RESOURCE_TYPES` names, `volume` by default: the state the
+resource is in at the instant, the instant that state began within the month,
+and the sum of its rated amounts from then on. The unattached-volume report of
+the Reporting API reads them. Only the newest snapshot of a month keeps its
+rows, so storing a snapshot deletes the rows of the older ones of its month,
+and the snapshot that rates last month to its end keeps them. The empty string
+stores no rows.
+
 Each instant costs a metering pass the size of a run of the running month, so a
 tick runs at most two passes more than the walk does. A larger
 `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS` rates fewer instants a day.

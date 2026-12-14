@@ -111,6 +111,16 @@ month to its end, taken at midnight on the first of the next one, can
 therefore total less than the month's run by what arrived during the grace
 window.
 
+A snapshot also stores, for each live volume, what its current state has cost
+in the month so far: the state, the instant it began, and the sum of the rated
+amounts from then on. The unattached-volume report of the Reporting API reads
+these rows, because the rated cost of one resource otherwise exists only in a
+finished run. Only the newest snapshot of a month keeps them, so the closing
+snapshot of last month keeps its rows until it expires after 40 days; once the
+month's run exists, the report reads that month from the run instead.
+`TALLY_ENGINE_TO_DATE_RESOURCE_TYPES` names the resource types that get rows,
+`volume` by default.
+
 ## Exports
 
 An export reads a completed or a finalized run and nothing else: the superseded,

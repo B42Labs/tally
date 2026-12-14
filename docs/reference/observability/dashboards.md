@@ -1,13 +1,13 @@
 ---
 title: Grafana dashboards
-description: The four provisioned Grafana dashboards, their uids, variables and every panel with the expression it reads.
+description: The five provisioned Grafana dashboards, their uids, variables and every panel with the expression it reads.
 quadrant: reference
 audience: operator
 ---
 
 # Grafana dashboards
 
-Grafana provisions four dashboard files from
+Grafana provisions five dashboard files from
 [`deploy/kubernetes/base/grafana/dashboards`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/dashboards),
 which reach the pod through a generated ConfigMap. The provider in
 [`provisioning/dashboards/tally.yaml`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/provisioning/dashboards/tally.yaml)
@@ -26,7 +26,8 @@ pins the file set the ConfigMap ships, that every file parses, the uids and the
 titles, the datasource uid on every query target, the variables the expressions
 read, the refresh of the `project_id` list, the `unlimited` reading of the quota
 gauges, the `state!="deleted"` filter of the two Fleet Overview count panels,
-and the drift note of the reconciliation dashboard.
+the drift note of the reconciliation dashboard, and the link of the two
+Unattached Volumes tables.
 
 ## Dashboards
 
@@ -143,6 +144,7 @@ through one scrape job or push.
 | The OpenStack collector's `tally_collector_*` series | `openstack-collector` | Ingestion Health: Collector buffer depth, Oldest buffered event age. |
 | The database exporter's `openstack_*` series | `openstack-db-exporter`, or the simulator on a dev cluster | Fleet Overview: Projects (OpenStack), Top 10 projects by instance count. Project Drilldown: Resources by type, Volume capacity, Quota usage. The `project_id` variable. |
 | The store's own `up` series | every scrape job | Ingestion Health: Scrape health. |
+| The Reporting API's `tally_unattached_volume*` series | `reporting-api` | Unattached Volumes: every panel. Rated cost since unattached and Projects by rated cost need `TALLY_REPORTING_ENGINE_DB_URL` as well, and stay empty without it. |
 
 A deployment that runs notifications and reconciliation without the database
 exporter has every panel of the third row empty and an empty `project_id` list.
@@ -166,6 +168,13 @@ link of `Recent lifecycle activity` is built from it: it opens
 it to the hostname the overlay publishes the Reporting API under, with the port
 where the Gateway is not on 443; on the dev overlay that is
 `https://api.tally.127-0-0-1.nip.io:8443`.
+
+`unattached-volumes.json` carries `api_base` too, with the same default. The
+data link of each row of `Projects by unattached capacity` and
+`Projects by rated cost` is built from it and opens
+`GET /api/v1/reports/unattached-volumes` for the row's cloud and project. That
+route takes a `read_all` token, so a browser that follows the link without one
+is answered 401.
 
 ## See also
 

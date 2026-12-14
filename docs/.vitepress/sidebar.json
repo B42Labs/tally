@@ -90,7 +90,8 @@
             { "text": "Install the Grafana dashboards", "link": "/how-to/observability/install-the-grafana-dashboards" },
             { "text": "Fill the dashboards on a dev cluster", "link": "/how-to/observability/fill-the-dashboards" },
             { "text": "Deploy alerting and route notifications", "link": "/how-to/observability/deploy-alerting" },
-            { "text": "Alert on the cost of a project", "link": "/how-to/observability/alert-on-project-cost" }
+            { "text": "Alert on the cost of a project", "link": "/how-to/observability/alert-on-project-cost" },
+            { "text": "Report unattached volumes", "link": "/how-to/observability/report-unattached-volumes" }
           ]
         },
         {

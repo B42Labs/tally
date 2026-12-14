@@ -96,17 +96,22 @@ Tally sit together.
   points the store's two OpenStack scrape jobs at the exporters of one
   deployment, and takes Ceilometer to the store through a Pushgateway.
 - [Install the Grafana dashboards](/how-to/observability/install-the-grafana-dashboards)
-  publishes Grafana and the four provisioned dashboards on a cluster, and
+  publishes Grafana and the five provisioned dashboards on a cluster, and
   checks that the hostname answers and the dashboards render.
 - [Fill the dashboards on a dev cluster](/how-to/observability/fill-the-dashboards)
   pushes real events and synthetic exporter series into a dev cluster until
-  every panel of all four dashboards carries a value.
+  every panel of the four dashboards it names carries a value. The fifth is
+  filled by the guide below.
 - [Deploy alerting and route notifications](/how-to/observability/deploy-alerting)
   brings up vmalert and Alertmanager with a deployment's own external URLs, and
   names the receiver an alert is handed to.
 - [Alert on the cost of a project](/how-to/observability/alert-on-project-cost)
   gives a project a monthly budget with warning shares and a factor for its
   cost anomaly rule, and checks the series and the rules that read them.
+- [Report unattached volumes](/how-to/observability/report-unattached-volumes)
+  lists the OpenStack volumes that stay unattached for longer than a threshold,
+  with what they were rated since, sums them per project and fills the
+  `Tally / Unattached Volumes` dashboard.
 
 ### Simulator
 
