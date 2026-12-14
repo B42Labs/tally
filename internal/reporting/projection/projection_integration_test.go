@@ -1,6 +1,7 @@
 package projection_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +11,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/projection"
+	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
 	"github.com/b42labs/tally/internal/reporting/store/storetest"
 )
@@ -538,6 +541,483 @@ func TestRebuild(t *testing.T) {
 	})
 }
 
+func TestStateSince(t *testing.T) {
+	db := storetest.NewDB(t)
+
+	attachTime := createTime.Add(time.Hour)
+	detachTime := createTime.Add(2 * time.Hour)
+	recreateTime := createTime.Add(3 * time.Hour)
+
+	// step is one event of a history, which the test writes for two keys: one
+	// folded event by event through Apply, one recorded and folded through
+	// Replay.
+	type step struct {
+		eventType string
+		at        time.Time
+		payload   event.PayloadEnvelope
+		projectID string
+	}
+	transfer := step{"volume.update", attachTime, payloadOf("available", nil), projectB}
+
+	for _, tc := range []struct {
+		name    string
+		history []step
+		want    time.Time
+	}{
+		{
+			name:    "a create starts the state",
+			history: []step{{"volume.create", createTime, payloadOf("available", sizeGB(10)), ""}},
+			want:    createTime,
+		},
+		{
+			name: "a detach restarts it",
+			history: []step{
+				{"volume.create", createTime, payloadOf("available", sizeGB(10)), ""},
+				{"volume.attach", attachTime, payloadOf("in-use", nil), ""},
+				{"volume.detach", detachTime, payloadOf("available", nil), ""},
+			},
+			want: detachTime,
+		},
+		{
+			name: "a resize inside the state keeps it",
+			history: []step{
+				{"volume.create", createTime, payloadOf("available", sizeGB(10)), ""},
+				{"volume.resize", attachTime, payloadOf("available", sizeGB(20)), ""},
+			},
+			want: createTime,
+		},
+		{
+			name: "a transfer inside the state keeps it",
+			history: []step{
+				{"volume.create", createTime, payloadOf("available", sizeGB(10)), ""},
+				transfer,
+			},
+			want: createTime,
+		},
+		{
+			name: "a delete starts the deleted state",
+			history: []step{
+				{"volume.create", createTime, payloadOf("available", sizeGB(10)), ""},
+				{"volume.delete", detachTime, event.PayloadEnvelope{}, ""},
+			},
+			want: detachTime,
+		},
+		{
+			name: "a create after a delete restarts it",
+			history: []step{
+				{"volume.create", createTime, payloadOf("available", sizeGB(10)), ""},
+				{"volume.delete", detachTime, event.PayloadEnvelope{}, ""},
+				{"volume.create", recreateTime, payloadOf("available", sizeGB(10)), ""},
+			},
+			want: recreateTime,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := strings.ReplaceAll(tc.name, " ", "-")
+			applied := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-applied-" + name}
+			replayed := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-replayed-" + name}
+
+			for i, st := range tc.history {
+				for _, key := range []projection.Key{applied, replayed} {
+					e := resourceEvent(key, fmt.Sprintf("%s-%d", key.ResourceID, i), st.eventType, st.at, st.payload)
+					if st.projectID != "" {
+						e.ProjectID = st.projectID
+					}
+					if key == applied {
+						ingest(t, db, key, e)
+					} else {
+						record(t, db, e)
+					}
+				}
+			}
+			replay(t, db, replayed)
+
+			assertTime(t, "state_since through Apply", stateSince(t, db, applied), &tc.want)
+			assertTime(t, "state_since through Replay", stateSince(t, db, replayed), &tc.want)
+		})
+	}
+
+	t.Run("replays a change at the instant the state began", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		m := metrics.New(reg)
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-same-instant"}
+
+		meteredIngest(t, db, key, resourceEvent(key, "vol-same-instant-create", "volume.create",
+			createTime, payloadOf("available", sizeGB(10))), m)
+		meteredIngest(t, db, key, resourceEvent(key, "vol-same-instant-attach", "volume.attach",
+			attachTime, payloadOf("in-use", nil)), m)
+		assertReplays(t, reg, map[string]float64{})
+
+		// The attach is undone at its own instant, so the timeline drops the
+		// in-use interval and the volume has been available since its create,
+		// which the incremental fold cannot see.
+		meteredIngest(t, db, key, resourceEvent(key, "vol-same-instant-detach", "volume.detach",
+			attachTime, payloadOf("available", nil)), m)
+
+		assertTime(t, "state_since", stateSince(t, db, key), &createTime)
+		assertReplays(t, reg, map[string]float64{cloud: 1})
+	})
+
+	t.Run("replays a row without a state_since", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-without-state-since"}
+
+		ingest(t, db, key, resourceEvent(key, "vol-without-state-since-create", "volume.create",
+			createTime, payloadOf("available", sizeGB(10))))
+		forgetStateSince(t, db, key)
+
+		meteredIngest(t, db, key, resourceEvent(key, "vol-without-state-since-resize", "volume.resize",
+			attachTime, payloadOf("available", sizeGB(20))), metrics.New(reg))
+
+		assertTime(t, "state_since", stateSince(t, db, key), &createTime)
+		assertReplays(t, reg, map[string]float64{cloud: 1})
+	})
+
+	t.Run("leaves state_since alone for an empty batch", func(t *testing.T) {
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-empty-batch"}
+
+		ingest(t, db, key, resourceEvent(key, "vol-empty-batch-create", "volume.create",
+			createTime, payloadOf("available", sizeGB(10))))
+		if err := db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
+			return projection.Apply(t.Context(), tx, key, nil, nil)
+		}); err != nil {
+			t.Fatalf("Apply() error = %v, want nil", err)
+		}
+
+		assertTime(t, "state_since", stateSince(t, db, key), &createTime)
+	})
+
+	t.Run("takes the last instant of a history on one instant", func(t *testing.T) {
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-one-instant"}
+
+		record(t, db, resourceEvent(key, "vol-one-instant-first", "volume.update",
+			detachTime, payloadOf("available", sizeGB(10))))
+		record(t, db, resourceEvent(key, "vol-one-instant-second", "volume.attach",
+			detachTime, payloadOf("in-use", nil)))
+		replay(t, db, key)
+
+		assertTime(t, "state_since", stateSince(t, db, key), &detachTime)
+	})
+
+	t.Run("leaves a history on one instant folded through Apply to the next pass", func(t *testing.T) {
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-one-instant-applied"}
+
+		ingest(t, db, key, resourceEvent(key, "vol-one-instant-applied-first", "volume.update",
+			detachTime, payloadOf("available", sizeGB(10))))
+		ingest(t, db, key, resourceEvent(key, "vol-one-instant-applied-second", "volume.attach",
+			detachTime, payloadOf("in-use", nil)))
+		// The replay the second event sends Apply to writes a new state with the
+		// instant the row already held, which the guard of migration 0014 cannot
+		// tell from a writer that leaves the column alone.
+		assertTime(t, "state_since after Apply", stateSince(t, db, key), nil)
+
+		if _, _, err := projection.FillStateSince(t.Context(), db.Store, nil); err != nil {
+			t.Fatalf("FillStateSince() error = %v, want nil", err)
+		}
+		assertTime(t, "state_since after the pass", stateSince(t, db, key), &detachTime)
+	})
+}
+
+func TestFillStateSince(t *testing.T) {
+	db := storetest.NewDB(t)
+
+	keys := make([]projection.Key, 3)
+	for i := range keys {
+		keys[i] = projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: fmt.Sprintf("vol-fill-%d", i)}
+		ingest(t, db, keys[i], resourceEvent(keys[i], keys[i].ResourceID+"-create", "volume.create",
+			createTime, payloadOf("available", sizeGB(10))))
+		ingest(t, db, keys[i], resourceEvent(keys[i], keys[i].ResourceID+"-attach", "volume.attach",
+			resizeTime, payloadOf("in-use", nil)))
+	}
+
+	t.Run("replays every row without a state_since", func(t *testing.T) {
+		for _, key := range keys {
+			forgetStateSince(t, db, key)
+		}
+
+		replayed, left, err := projection.FillStateSince(t.Context(), db.Store, nil)
+		if err != nil {
+			t.Fatalf("FillStateSince() error = %v, want nil", err)
+		}
+		if replayed != 3 || left != 0 {
+			t.Errorf("FillStateSince() = %d, %d, want 3 replayed and 0 left", replayed, left)
+		}
+		for _, key := range keys {
+			assertTime(t, "state_since of "+key.ResourceID, stateSince(t, db, key), &resizeTime)
+		}
+	})
+
+	t.Run("replays nothing when every row has one", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+
+		replayed, left, err := projection.FillStateSince(t.Context(), db.Store, metrics.New(reg))
+		if err != nil {
+			t.Fatalf("FillStateSince() error = %v, want nil", err)
+		}
+		if replayed != 0 || left != 0 {
+			t.Errorf("FillStateSince() = %d, %d, want 0 and 0", replayed, left)
+		}
+		assertReplays(t, reg, map[string]float64{})
+	})
+
+	t.Run("replays a key once when two passes list it", func(t *testing.T) {
+		for _, key := range keys {
+			forgetStateSince(t, db, key)
+		}
+		// The first key's lock is held until both passes wait for it, so both
+		// have listed every key before either replays one.
+		hold, err := db.Store.Pool().Begin(t.Context())
+		if err != nil {
+			t.Fatalf("opening the transaction that holds the lock: %v", err)
+		}
+		t.Cleanup(func() { _ = hold.Rollback(context.WithoutCancel(t.Context())) })
+		if err := sqlcgen.New(hold).LockResource(t.Context(), sqlcgen.LockResourceParams{
+			Column1: keys[0].Cloud, Column2: keys[0].ResourceType, Column3: keys[0].ResourceID,
+		}); err != nil {
+			t.Fatalf("locking %s: %v", keys[0].ResourceID, err)
+		}
+
+		reg := prometheus.NewRegistry()
+		m := metrics.New(reg)
+		type pass struct {
+			replayed int
+			err      error
+		}
+		passes := make(chan pass, 2)
+		for range 2 {
+			go func() {
+				replayed, _, err := projection.FillStateSince(t.Context(), db.Store, m)
+				passes <- pass{replayed, err}
+			}()
+		}
+		waitForLockWaiters(t, db, 2)
+		if err := hold.Rollback(t.Context()); err != nil {
+			t.Fatalf("releasing the lock: %v", err)
+		}
+
+		replayed := 0
+		for range 2 {
+			select {
+			case p := <-passes:
+				if p.err != nil {
+					t.Errorf("FillStateSince() error = %v, want nil", p.err)
+				}
+				replayed += p.replayed
+			case <-time.After(time.Minute):
+				t.Fatal("FillStateSince() did not return within a minute")
+			}
+		}
+		if replayed != len(keys) {
+			t.Errorf("keys the two passes replayed = %d, want each of the %d once", replayed, len(keys))
+		}
+		assertReplays(t, reg, map[string]float64{cloud: float64(len(keys))})
+		for _, key := range keys {
+			assertTime(t, "state_since of "+key.ResourceID, stateSince(t, db, key), &resizeTime)
+		}
+	})
+
+	t.Run("goes on past a key whose replay fails", func(t *testing.T) {
+		broken := make([]projection.Key, 3)
+		for i := range broken {
+			broken[i] = projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: fmt.Sprintf("vol-broken-%d", i)}
+			ingest(t, db, broken[i], resourceEvent(broken[i], broken[i].ResourceID+"-create", "volume.create",
+				createTime, payloadOf("available", sizeGB(10))))
+			forgetStateSince(t, db, broken[i])
+		}
+		// The middle key's history gains an event whose state is not a string,
+		// which Replay cannot decode. The three keys share one batch.
+		bad := broken[1]
+		if _, err := db.Store.Pool().Exec(t.Context(),
+			`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+			                     resource_type, resource_id, project_id, payload)
+			 VALUES ($1, $2, 'volume.update', $3, $4, $5, $6, $7, '{"state": 5}')`,
+			bad.ResourceID+"-undecodable", resizeTime, platform, bad.Cloud, bad.ResourceType, bad.ResourceID,
+			projectA); err != nil {
+			t.Fatalf("seeding the undecodable event: %v", err)
+		}
+		// The key stays NULL for good, so it goes once the case is done and
+		// leaves the count of the cases after it alone.
+		t.Cleanup(func() {
+			ctx := context.WithoutCancel(t.Context())
+			for _, table := range []string{"events", "current_resources"} {
+				if _, err := db.Store.Pool().Exec(ctx,
+					`DELETE FROM `+table+` WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3`,
+					bad.Cloud, bad.ResourceType, bad.ResourceID); err != nil {
+					t.Errorf("deleting %s from %s: %v", bad.ResourceID, table, err)
+				}
+			}
+		})
+
+		replayed, left, err := projection.FillStateSince(t.Context(), db.Store, nil)
+		const prefix = "filling the state_since of " + cloud + ":volume:vol-broken-1: "
+		if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+			t.Errorf("FillStateSince() error = %v, want one starting with %q", err, prefix)
+		}
+		if replayed != 2 || left != 1 {
+			t.Errorf("FillStateSince() = %d, %d, want 2 replayed and the 1 that failed left", replayed, left)
+		}
+		assertTime(t, "state_since of "+broken[0].ResourceID, stateSince(t, db, broken[0]), &createTime)
+		assertTime(t, "state_since of "+bad.ResourceID, stateSince(t, db, bad), nil)
+		assertTime(t, "state_since of "+broken[2].ResourceID, stateSince(t, db, broken[2]), &createTime)
+	})
+
+	t.Run("pages past the first thousand rows", func(t *testing.T) {
+		// One more key than a page holds, written straight into both tables:
+		// the pass has to resume after the first page to reach the last one.
+		const paged = "os-projection-paged"
+		if _, err := db.Store.Pool().Exec(t.Context(),
+			`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+			                     resource_type, resource_id, project_id, payload)
+			 SELECT 'paged-' || n, $1, 'volume.create', $2, $3, 'volume', 'vol-paged-' || n,
+			        $4, '{"state": "available"}'
+			 FROM generate_series(1, 1001) n`,
+			createTime, platform, paged, projectA); err != nil {
+			t.Fatalf("seeding the events: %v", err)
+		}
+		if _, err := db.Store.Pool().Exec(t.Context(),
+			`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id,
+			                                state, last_event_type, last_event_at, first_event_at)
+			 SELECT $1, $2, 'volume', 'vol-paged-' || n, $3, 'available', 'volume.create', $4, $4
+			 FROM generate_series(1, 1001) n`,
+			paged, platform, projectA, createTime); err != nil {
+			t.Fatalf("seeding the projection rows: %v", err)
+		}
+
+		replayed, left, err := projection.FillStateSince(t.Context(), db.Store, nil)
+		if err != nil {
+			t.Fatalf("FillStateSince() error = %v, want nil", err)
+		}
+		if replayed != 1001 || left != 0 {
+			t.Errorf("FillStateSince() = %d, %d, want 1001 replayed and 0 left", replayed, left)
+		}
+	})
+
+	t.Run("ends the pass at a row whose history is gone", func(t *testing.T) {
+		gone := keys[0]
+		forgetStateSince(t, db, gone)
+		if _, err := db.Store.Pool().Exec(t.Context(),
+			`DELETE FROM events WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3`,
+			gone.Cloud, gone.ResourceType, gone.ResourceID); err != nil {
+			t.Fatalf("deleting the history of %s: %v", gone.ResourceID, err)
+		}
+
+		_, left, err := projection.FillStateSince(t.Context(), db.Store, nil)
+		if err != nil {
+			t.Fatalf("FillStateSince() error = %v, want nil", err)
+		}
+		if left != 1 {
+			t.Errorf("FillStateSince() left = %d, want the 1 row without a history", left)
+		}
+		assertTime(t, "state_since of "+gone.ResourceID, stateSince(t, db, gone), nil)
+	})
+
+	t.Run("names the list when the database fails", func(t *testing.T) {
+		closed, err := store.New(t.Context(), db.URL, 1)
+		if err != nil {
+			t.Fatalf("store.New() error = %v, want nil", err)
+		}
+		closed.Close()
+
+		_, _, err = projection.FillStateSince(t.Context(), closed, nil)
+		const prefix = "listing the resources without a state_since: "
+		if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+			t.Fatalf("FillStateSince() error = %v, want one starting with %q", err, prefix)
+		}
+		if errors.Unwrap(err) == nil {
+			t.Errorf("FillStateSince() error = %v, want it to wrap the pool's error", err)
+		}
+	})
+}
+
+// TestFillStateSinceOnAReadOnlyDatabase holds a pass to ending at the first
+// batch the database refuses key by key, the way a database that turned
+// read-only after a failover refuses every write while the rows still list.
+func TestFillStateSinceOnAReadOnlyDatabase(t *testing.T) {
+	db := storetest.NewDB(t)
+	// One and a half batches of rows without a state_since, each with a history
+	// Replay can fold.
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+		                     resource_type, resource_id, project_id, payload)
+		 SELECT 'read-only-' || n, $1, 'volume.create', $2, $3, 'volume', 'vol-read-only-' || n,
+		        $4, '{"state": "available"}'
+		 FROM generate_series(1, 150) n`,
+		createTime, platform, cloud, projectA); err != nil {
+		t.Fatalf("seeding the events: %v", err)
+	}
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id,
+		                                state, last_event_type, last_event_at, first_event_at)
+		 SELECT $1, $2, 'volume', 'vol-read-only-' || n, $3, 'available', 'volume.create', $4, $4
+		 FROM generate_series(1, 150) n`,
+		cloud, platform, projectA, createTime); err != nil {
+		t.Fatalf("seeding the projection rows: %v", err)
+	}
+	readOnly, err := store.New(t.Context(), db.URL+"&default_transaction_read_only=on", 1)
+	if err != nil {
+		t.Fatalf("store.New() error = %v, want nil", err)
+	}
+	t.Cleanup(readOnly.Close)
+
+	replayed, left, err := projection.FillStateSince(t.Context(), readOnly, nil)
+	const prefix = "every key of a batch of 100 failed on its own: "
+	if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Fatalf("FillStateSince() error = %v, want one starting with %q", err, prefix)
+	}
+	if named := strings.Count(err.Error(), "filling the state_since of "); named != 20 {
+		t.Errorf("keys the error names = %d, want the first 20", named)
+	}
+	if !strings.Contains(err.Error(), "80 more keys failed") {
+		t.Errorf("FillStateSince() error = %v, want it to count the other 80 keys of the batch", err)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "25006" {
+		t.Errorf("FillStateSince() error = %v, want it to wrap the PgError 25006 of a read-only transaction", err)
+	}
+	if replayed != 0 || left != 0 {
+		t.Errorf("FillStateSince() = %d, %d, want 0 replayed and no count of the rows left", replayed, left)
+	}
+}
+
+// TestFillStateSincePastABatchOfUndecodableHistories holds a pass to going on
+// past a batch whose every key fails on its own history: those are the rows a
+// pass leaves NULL, and the database refuses none of the writes.
+func TestFillStateSincePastABatchOfUndecodableHistories(t *testing.T) {
+	db := storetest.NewDB(t)
+	// A whole batch of keys whose one event has a state that is not a string,
+	// which Replay cannot decode, and after them one key it can fold.
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+		                     resource_type, resource_id, project_id, payload)
+		 SELECT 'undecodable-' || n, $1::timestamptz, 'volume.create', $2, $3, 'volume', 'vol-undecodable-' || n,
+		        $4, '{"state": 5}'::jsonb
+		 FROM generate_series(1, 100) n
+		 UNION ALL
+		 SELECT 'valid', $1::timestamptz, 'volume.create', $2, $3, 'volume', 'vol-valid', $4, '{"state": "available"}'`,
+		createTime, platform, cloud, projectA); err != nil {
+		t.Fatalf("seeding the events: %v", err)
+	}
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id,
+		                                state, last_event_type, last_event_at, first_event_at)
+		 SELECT cloud, platform, resource_type, resource_id, project_id, 'available', event_type,
+		        timestamp, timestamp
+		 FROM events`); err != nil {
+		t.Fatalf("seeding the projection rows: %v", err)
+	}
+
+	replayed, left, err := projection.FillStateSince(t.Context(), db.Store, nil)
+	const prefix = "filling the state_since of " + cloud + ":volume:vol-undecodable-"
+	if err == nil || !strings.HasPrefix(err.Error(), prefix) {
+		t.Errorf("FillStateSince() error = %v, want one starting with %q", err, prefix)
+	}
+	if replayed != 1 || left != 100 {
+		t.Errorf("FillStateSince() = %d, %d, want 1 replayed and the 100 that failed left", replayed, left)
+	}
+	valid := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-valid"}
+	assertTime(t, "state_since of "+valid.ResourceID, stateSince(t, db, valid), &createTime)
+}
+
 // resourceEvent builds one event of key. It reports the project the fixtures
 // start from; a test that hands the resource on overwrites the project id.
 func resourceEvent(key projection.Key, id, eventType string, ts time.Time, payload event.PayloadEnvelope) event.Event {
@@ -756,6 +1236,59 @@ func readRow(t *testing.T, db storetest.DB, key projection.Key) (projectionRow, 
 		t.Fatalf("reading the projection row of %s: %v", key.ResourceID, err)
 	}
 	return row, true
+}
+
+// stateSince reads the state_since column of key's row.
+func stateSince(t *testing.T, db storetest.DB, key projection.Key) pgtype.Timestamptz {
+	t.Helper()
+
+	var since pgtype.Timestamptz
+	if err := db.Store.Pool().QueryRow(t.Context(),
+		`SELECT state_since FROM current_resources
+		 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3`,
+		key.Cloud, key.ResourceType, key.ResourceID,
+	).Scan(&since); err != nil {
+		t.Fatalf("reading the state_since of %s: %v", key.ResourceID, err)
+	}
+	return since
+}
+
+// waitForLockWaiters waits until n requests for an advisory lock of the test's
+// database are queued behind a holder, and fails the test after half a minute.
+func waitForLockWaiters(t *testing.T, db storetest.DB, n int) {
+	t.Helper()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var waiting int
+		if err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FROM pg_locks
+			 WHERE locktype = 'advisory' AND NOT granted
+			   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+		).Scan(&waiting); err != nil {
+			t.Fatalf("counting the advisory lock waiters: %v", err)
+		}
+		if waiting >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("advisory lock waiters = %d after 30s, want %d", waiting, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// forgetStateSince sets the state_since of key's row to NULL, which is what a
+// row written before migration 0014 carries.
+func forgetStateSince(t *testing.T, db storetest.DB, key projection.Key) {
+	t.Helper()
+
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`UPDATE current_resources SET state_since = NULL
+		 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3`,
+		key.Cloud, key.ResourceType, key.ResourceID); err != nil {
+		t.Fatalf("emptying the state_since of %s: %v", key.ResourceID, err)
+	}
 }
 
 // assertRow fails the test for every column of key's row that w does not

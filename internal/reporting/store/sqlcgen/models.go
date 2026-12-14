@@ -43,6 +43,7 @@ type CurrentResource struct {
 	LastEventAt   pgtype.Timestamptz
 	LastPayload   []byte
 	FirstEventAt  pgtype.Timestamptz
+	StateSince    pgtype.Timestamptz
 }
 
 type Event struct {

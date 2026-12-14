@@ -429,6 +429,19 @@ func (q *Queries) CountProjectResourcesByType(ctx context.Context, arg CountProj
 	return items, nil
 }
 
+const countResourcesWithoutStateSince = `-- name: CountResourcesWithoutStateSince :one
+SELECT count(*) FROM current_resources WHERE state_since IS NULL
+`
+
+// How many projection rows a pass of projection.FillStateSince left without a
+// state_since.
+func (q *Queries) CountResourcesWithoutStateSince(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countResourcesWithoutStateSince)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAPIToken = `-- name: CreateAPIToken :one
 INSERT INTO api_tokens (token_hash, role, project_ids, description)
 VALUES ($1, $2, $3, $4)
@@ -537,7 +550,7 @@ func (q *Queries) GetAPITokenForUpdate(ctx context.Context, id uuid.UUID) (ApiTo
 const getCurrentResource = `-- name: GetCurrentResource :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at
+       first_event_at, state_since
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3
 `
@@ -567,6 +580,7 @@ func (q *Queries) GetCurrentResource(ctx context.Context, arg GetCurrentResource
 		&i.LastEventAt,
 		&i.LastPayload,
 		&i.FirstEventAt,
+		&i.StateSince,
 	)
 	return i, err
 }
@@ -574,7 +588,7 @@ func (q *Queries) GetCurrentResource(ctx context.Context, arg GetCurrentResource
 const getCurrentResourceForUpdate = `-- name: GetCurrentResourceForUpdate :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at
+       first_event_at, state_since
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3
 FOR UPDATE
@@ -603,6 +617,7 @@ func (q *Queries) GetCurrentResourceForUpdate(ctx context.Context, arg GetCurren
 		&i.LastEventAt,
 		&i.LastPayload,
 		&i.FirstEventAt,
+		&i.StateSince,
 	)
 	return i, err
 }
@@ -1114,7 +1129,7 @@ func (q *Queries) ListActiveAttributingRelations(ctx context.Context, arg ListAc
 const listCurrentResources = `-- name: ListCurrentResources :many
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at
+       first_event_at, state_since
 FROM current_resources
 WHERE ($1::text IS NULL OR cloud = $1)
   AND ($2::text IS NULL OR platform = $2)
@@ -1190,6 +1205,7 @@ func (q *Queries) ListCurrentResources(ctx context.Context, arg ListCurrentResou
 			&i.LastEventAt,
 			&i.LastPayload,
 			&i.FirstEventAt,
+			&i.StateSince,
 		); err != nil {
 			return nil, err
 		}
@@ -2173,6 +2189,61 @@ func (q *Queries) ListResourceKeys(ctx context.Context, arg ListResourceKeysPara
 	return items, nil
 }
 
+const listResourceKeysWithoutStateSince = `-- name: ListResourceKeysWithoutStateSince :many
+SELECT cloud, resource_type, resource_id
+FROM current_resources
+WHERE state_since IS NULL
+  AND ($1::text IS NULL
+       OR (cloud, resource_type, resource_id) > ($1::text,
+                                                 $2::text,
+                                                 $3::text))
+ORDER BY cloud, resource_type, resource_id
+LIMIT $4
+`
+
+type ListResourceKeysWithoutStateSinceParams struct {
+	CursorCloud        pgtype.Text
+	CursorResourceType pgtype.Text
+	CursorResourceID   pgtype.Text
+	PageSize           int32
+}
+
+type ListResourceKeysWithoutStateSinceRow struct {
+	Cloud        string
+	ResourceType string
+	ResourceID   string
+}
+
+// The keys of the projection rows that do not say since when their state
+// holds, a page at a time from after the cursor. The background pass of
+// projection.FillStateSince replays them; the cursor is what ends a pass over
+// rows that stay NULL because their history is gone, refused or fails to
+// replay. Every bound is cast, for the reason the events cursor below names.
+func (q *Queries) ListResourceKeysWithoutStateSince(ctx context.Context, arg ListResourceKeysWithoutStateSinceParams) ([]ListResourceKeysWithoutStateSinceRow, error) {
+	rows, err := q.db.Query(ctx, listResourceKeysWithoutStateSince,
+		arg.CursorCloud,
+		arg.CursorResourceType,
+		arg.CursorResourceID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListResourceKeysWithoutStateSinceRow
+	for rows.Next() {
+		var i ListResourceKeysWithoutStateSinceRow
+		if err := rows.Scan(&i.Cloud, &i.ResourceType, &i.ResourceID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listResourceTypes = `-- name: ListResourceTypes :many
 SELECT platform, resource_type, size_schema, updated_at
 FROM resource_types
@@ -2398,8 +2469,8 @@ const upsertCurrentResource = `-- name: UpsertCurrentResource :exec
 INSERT INTO current_resources (cloud, platform, resource_type, resource_id,
                                project_id, state, size, created_at, deleted_at,
                                last_event_type, last_event_at, last_payload,
-                               first_event_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                               first_event_at, state_since)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (cloud, resource_type, resource_id) DO UPDATE
 SET platform = EXCLUDED.platform,
     project_id = EXCLUDED.project_id,
@@ -2410,7 +2481,8 @@ SET platform = EXCLUDED.platform,
     last_event_type = EXCLUDED.last_event_type,
     last_event_at = EXCLUDED.last_event_at,
     last_payload = EXCLUDED.last_payload,
-    first_event_at = EXCLUDED.first_event_at
+    first_event_at = EXCLUDED.first_event_at,
+    state_since = EXCLUDED.state_since
 `
 
 type UpsertCurrentResourceParams struct {
@@ -2427,6 +2499,7 @@ type UpsertCurrentResourceParams struct {
 	LastEventAt   pgtype.Timestamptz
 	LastPayload   []byte
 	FirstEventAt  pgtype.Timestamptz
+	StateSince    pgtype.Timestamptz
 }
 
 func (q *Queries) UpsertCurrentResource(ctx context.Context, arg UpsertCurrentResourceParams) error {
@@ -2444,6 +2517,7 @@ func (q *Queries) UpsertCurrentResource(ctx context.Context, arg UpsertCurrentRe
 		arg.LastEventAt,
 		arg.LastPayload,
 		arg.FirstEventAt,
+		arg.StateSince,
 	)
 	return err
 }

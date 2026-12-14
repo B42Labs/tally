@@ -81,7 +81,7 @@ ORDER BY platform, resource_type;
 -- name: GetCurrentResourceForUpdate :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at
+       first_event_at, state_since
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3
 FOR UPDATE;
@@ -90,8 +90,8 @@ FOR UPDATE;
 INSERT INTO current_resources (cloud, platform, resource_type, resource_id,
                                project_id, state, size, created_at, deleted_at,
                                last_event_type, last_event_at, last_payload,
-                               first_event_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                               first_event_at, state_since)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (cloud, resource_type, resource_id) DO UPDATE
 SET platform = EXCLUDED.platform,
     project_id = EXCLUDED.project_id,
@@ -102,7 +102,8 @@ SET platform = EXCLUDED.platform,
     last_event_type = EXCLUDED.last_event_type,
     last_event_at = EXCLUDED.last_event_at,
     last_payload = EXCLUDED.last_payload,
-    first_event_at = EXCLUDED.first_event_at;
+    first_event_at = EXCLUDED.first_event_at,
+    state_since = EXCLUDED.state_since;
 
 -- The history of one resource. Two callers read it: the projection replay, which
 -- folds every event there is under no scope and no bound, and the two
@@ -154,6 +155,27 @@ WHERE (sqlc.narg('cloud')::text IS NULL OR cloud = sqlc.narg('cloud'))
   AND (sqlc.narg('resource_type')::text IS NULL OR resource_type = sqlc.narg('resource_type'))
 ORDER BY cloud, resource_type, resource_id;
 
+-- The keys of the projection rows that do not say since when their state
+-- holds, a page at a time from after the cursor. The background pass of
+-- projection.FillStateSince replays them; the cursor is what ends a pass over
+-- rows that stay NULL because their history is gone, refused or fails to
+-- replay. Every bound is cast, for the reason the events cursor below names.
+-- name: ListResourceKeysWithoutStateSince :many
+SELECT cloud, resource_type, resource_id
+FROM current_resources
+WHERE state_since IS NULL
+  AND (sqlc.narg('cursor_cloud')::text IS NULL
+       OR (cloud, resource_type, resource_id) > (sqlc.narg('cursor_cloud')::text,
+                                                 sqlc.narg('cursor_resource_type')::text,
+                                                 sqlc.narg('cursor_resource_id')::text))
+ORDER BY cloud, resource_type, resource_id
+LIMIT sqlc.arg('page_size');
+
+-- How many projection rows a pass of projection.FillStateSince left without a
+-- state_since.
+-- name: CountResourcesWithoutStateSince :one
+SELECT count(*) FROM current_resources WHERE state_since IS NULL;
+
 -- name: LockResource :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text || ':' || $3::text, 0));
 
@@ -184,7 +206,7 @@ LIMIT sqlc.arg('page_size');
 -- name: ListCurrentResources :many
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at
+       first_event_at, state_since
 FROM current_resources
 WHERE (sqlc.narg('cloud')::text IS NULL OR cloud = sqlc.narg('cloud'))
   AND (sqlc.narg('platform')::text IS NULL OR platform = sqlc.narg('platform'))
@@ -224,7 +246,7 @@ LIMIT sqlc.arg('page_size');
 -- name: GetCurrentResource :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at
+       first_event_at, state_since
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3;
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/b42labs/tally/internal/reporting/store"
@@ -452,7 +453,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want nil", err)
 		}
-		if want := []int64{13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 		if tableExists(t, s, "size_names") {
@@ -487,8 +488,164 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want the rollback to tolerate the table that is gone", err)
 		}
-		if want := []int64{13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
+		}
+	})
+
+	t.Run("state_since and its guard come and go with 0014", func(t *testing.T) {
+		since := db.NewSiblingDB(t, "migrate_state_since")
+		if _, err := store.Migrate(t.Context(), since); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), since, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		// The column has no backfill, so it has to take NULL.
+		if nullable, ok := columnNullable(t, s, "current_resources", "state_since"); !ok || !nullable {
+			t.Errorf("current_resources.state_since present = %t, nullable = %t, want a nullable column", ok, nullable)
+		}
+		if !triggerExists(t, s, "trg_current_resources_state_since") {
+			t.Error("the state_since guard is missing after the chain")
+		}
+
+		rolledBack, err := store.MigrateDownTo(t.Context(), since, 13)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(13) error = %v, want nil", err)
+		}
+		if want := []int64{14}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(13) = %v, want %v", rolledBack, want)
+		}
+		if _, ok := columnNullable(t, s, "current_resources", "state_since"); ok {
+			t.Error("current_resources.state_since survived the rollback to 13")
+		}
+		if triggerExists(t, s, "trg_current_resources_state_since") {
+			t.Error("the state_since guard survived the rollback to 13")
+		}
+		var functions int
+		if err := s.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FROM pg_proc WHERE proname = 'forget_stale_state_since'`).Scan(&functions); err != nil {
+			t.Fatalf("querying pg_proc: %v", err)
+		}
+		if functions != 0 {
+			t.Error("forget_stale_state_since survived the rollback to 13")
+		}
+	})
+
+	t.Run("rows written at 13 carry no state_since", func(t *testing.T) {
+		legacy := db.NewSiblingDB(t, "migrate_state_since_legacy")
+		if _, err := store.Migrate(t.Context(), legacy); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		if _, err := store.MigrateDownTo(t.Context(), legacy, 13); err != nil {
+			t.Fatalf("MigrateDownTo(13) error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), legacy, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		// The columns version 13 has, as the upsert of that release names them.
+		if _, err := s.Pool().Exec(t.Context(),
+			`INSERT INTO current_resources
+			     (cloud, platform, resource_type, resource_id, project_id, state,
+			      last_event_type, last_event_at, first_event_at)
+			 VALUES ('os-legacy', 'openstack', 'volume', 'vol-1', 'p-1', 'available',
+			         'volume.create', now(), now()),
+			        ('os-legacy', 'openstack', 'volume', 'vol-2', 'p-1', 'deleted',
+			         'volume.delete', now(), now())`); err != nil {
+			t.Fatalf("writing rows at 13: %v", err)
+		}
+
+		applied, err := store.Migrate(t.Context(), legacy)
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		if want := []int64{14}; !slices.Equal(applied, want) {
+			t.Errorf("Migrate() = %v, want %v", applied, want)
+		}
+		var filled int
+		if err := s.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FROM current_resources WHERE state_since IS NOT NULL`).Scan(&filled); err != nil {
+			t.Fatalf("counting the rows with a state_since: %v", err)
+		}
+		if filled != 0 {
+			t.Errorf("rows with a state_since after the upgrade = %d, want none", filled)
+		}
+	})
+
+	t.Run("the guard forgets a state_since an update leaves under a new state", func(t *testing.T) {
+		guarded := db.NewSiblingDB(t, "migrate_state_since_guard")
+		if _, err := store.Migrate(t.Context(), guarded); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), guarded, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		began := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+		if _, err := s.Pool().Exec(t.Context(),
+			`INSERT INTO current_resources
+			     (cloud, platform, resource_type, resource_id, project_id, state,
+			      last_event_type, last_event_at, first_event_at, state_since)
+			 VALUES ('os-guard', 'openstack', 'volume', 'vol-1', 'p-1', 'available',
+			         'volume.create', $1, $1, $1)`, began); err != nil {
+			t.Fatalf("writing the row: %v", err)
+		}
+		readSince := func(t *testing.T) pgtype.Timestamptz {
+			t.Helper()
+
+			var since pgtype.Timestamptz
+			if err := s.Pool().QueryRow(t.Context(),
+				`SELECT state_since FROM current_resources WHERE resource_id = 'vol-1'`).Scan(&since); err != nil {
+				t.Fatalf("reading state_since: %v", err)
+			}
+			return since
+		}
+		exec := func(t *testing.T, sql string, args ...any) {
+			t.Helper()
+
+			if _, err := s.Pool().Exec(t.Context(), sql, args...); err != nil {
+				t.Fatalf("%s: %v", sql, err)
+			}
+		}
+
+		// Neither the state nor the column changes, so the instant stays.
+		exec(t, `UPDATE current_resources SET last_event_type = 'volume.resize' WHERE resource_id = 'vol-1'`)
+		if since := readSince(t); !since.Valid || !since.Time.Equal(began) {
+			t.Errorf("state_since after an update of another column = %v, want %s", since, began)
+		}
+
+		// The upsert of the previous release: it changes the state and does not
+		// name the column.
+		exec(t, `INSERT INTO current_resources
+		             (cloud, platform, resource_type, resource_id, project_id, state,
+		              last_event_type, last_event_at, first_event_at)
+		         VALUES ('os-guard', 'openstack', 'volume', 'vol-1', 'p-1', 'in-use',
+		                 'volume.attach', $1, $1)
+		         ON CONFLICT (cloud, resource_type, resource_id) DO UPDATE
+		         SET state = EXCLUDED.state, last_event_type = EXCLUDED.last_event_type`, began)
+		if since := readSince(t); since.Valid {
+			t.Errorf("state_since after an upsert that changed the state alone = %s, want NULL", since.Time)
+		}
+
+		exec(t, `UPDATE current_resources SET state_since = $1 WHERE resource_id = 'vol-1'`, began)
+		exec(t, `UPDATE current_resources SET state = 'available' WHERE resource_id = 'vol-1'`)
+		if since := readSince(t); since.Valid {
+			t.Errorf("state_since after an update that changed the state alone = %s, want NULL", since.Time)
+		}
+
+		// A writer that names the column along with the state keeps what it wrote.
+		later := began.Add(time.Hour)
+		exec(t, `UPDATE current_resources SET state = 'in-use', state_since = $1 WHERE resource_id = 'vol-1'`, later)
+		if since := readSince(t); !since.Valid || !since.Time.Equal(later) {
+			t.Errorf("state_since after an update naming it = %v, want %s", since, later)
 		}
 	})
 
@@ -922,7 +1079,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
 		}
-		if want := []int64{13}; !slices.Equal(rolledBack, want) {
+		if want := []int64{14, 13}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(12) = %v, want %v", rolledBack, want)
 		}
 		s, err := store.New(t.Context(), copies, 1)
@@ -966,7 +1123,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{13}; !slices.Equal(applied, want) {
+		if want := []int64{13, 14}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 
@@ -1327,6 +1484,38 @@ func indexExists(t *testing.T, s *store.Store, name string) bool {
 		     WHERE schemaname = 'public' AND indexname = $1
 		 )`, name).Scan(&exists); err != nil {
 		t.Fatalf("querying pg_indexes: %v", err)
+	}
+	return exists
+}
+
+// columnNullable reports whether a column of a public table takes NULL, and
+// whether the column exists at all.
+func columnNullable(t *testing.T, s *store.Store, table, column string) (nullable, ok bool) {
+	t.Helper()
+
+	var isNullable string
+	err := s.Pool().QueryRow(t.Context(),
+		`SELECT is_nullable FROM information_schema.columns
+		 WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`,
+		table, column).Scan(&isNullable)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false
+	}
+	if err != nil {
+		t.Fatalf("querying information_schema.columns: %v", err)
+	}
+	return isNullable == "YES", true
+}
+
+// triggerExists says whether the database s is opened on carries a trigger of
+// that name.
+func triggerExists(t *testing.T, s *store.Store, name string) bool {
+	t.Helper()
+
+	var exists bool
+	if err := s.Pool().QueryRow(t.Context(),
+		`SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = $1)`, name).Scan(&exists); err != nil {
+		t.Fatalf("querying pg_trigger: %v", err)
 	}
 	return exists
 }
