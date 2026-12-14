@@ -3,6 +3,7 @@ package runs_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -200,14 +201,18 @@ func TestRateToDate(t *testing.T) {
 
 		_, err := runs.RateToDate(ctx, f.engine.Store.Pool(), f.source, runs.Options{
 			PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud},
-			Counters: counters.Config{Sources: []counters.Source{egressSource}},
-			VM:       cancelingQuerier{cancel: cancel},
+			Counters:            counters.Config{Sources: []counters.Source{egressSource}},
+			VM:                  cancelingQuerier{cancel: cancel},
+			ToDateResourceTypes: []string{resourceType},
 		}, to)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("RateToDate() error = %v, want one matching context.Canceled", err)
 		}
 		if got := f.snapshotInstants(t, from); len(got) != 0 {
 			t.Errorf("the period holds snapshots as of %v, want none", got)
+		}
+		if got := f.readSnapshotResources(t, from); len(got) != 0 {
+			t.Errorf("the period holds per-resource rows %v, want none", got)
 		}
 	})
 
@@ -295,6 +300,255 @@ func TestRateToDate(t *testing.T) {
 			t.Errorf("the older period holds snapshots as of %v, want the expired one deleted", got)
 		}
 	})
+}
+
+// volumePricingDocument is pricingDocument with a price for volumes, which the
+// per-resource rows of a cost snapshot are about: a tenth of a cent per GB and
+// hour.
+const volumePricingDocument = pricingDocument + `    volume:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.001"
+`
+
+// TestRateToDateStoresStateRuns is the per-resource half of a cost snapshot:
+// what the current state run of every live volume has been rated in the
+// month, which the unattached-volume report of the Reporting API reads.
+func TestRateToDateStoresStateRuns(t *testing.T) {
+	f := newFixtureWith(t, volumePricingDocument)
+	volumes := []string{"volume"}
+
+	t.Run("stores the run of every live volume and nothing else", func(t *testing.T) {
+		from, to := month(-3)
+		const cloud = "os-todate-volumes"
+		f.seedProject(t, cloud, "proj-volumes")
+		f.seedResource(t, wholeMonth(cloud, "i-volumes", "proj-volumes", from, to, standardSize))
+		// Available, attached on the second day, detached on the fourth: the run
+		// it is in at the instant began at the detach.
+		detach := from.Add(3 * 24 * time.Hour)
+		f.seedVolume(t, cloud, "vol-live", "proj-volumes",
+			volumeEvent{"volume.create.end", from.Add(-24 * time.Hour), `{"state":"available","size":{"size_gb":100}}`},
+			volumeEvent{"volume.attach.end", from.Add(24 * time.Hour), `{"state":"in-use"}`},
+			volumeEvent{"volume.detach.end", detach, `{"state":"available"}`})
+		f.seedVolume(t, cloud, "vol-gone", "proj-volumes",
+			volumeEvent{"volume.create.end", from.Add(-24 * time.Hour), `{"state":"available","size":{"size_gb":10}}`},
+			volumeEvent{"volume.delete.end", from.Add(48 * time.Hour), ""})
+		asOf := from.Add(5 * 24 * time.Hour)
+
+		plain := runs.Options{PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud}}
+		if _, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, plain, asOf); err != nil {
+			t.Fatalf("RateToDate() without resource types error = %v, want nil", err)
+		}
+		if got := f.readSnapshotResources(t, from); len(got) != 0 {
+			t.Errorf("the snapshot without resource types holds per-resource rows %v, want none", got)
+		}
+		want := f.readSnapshotTotals(t, from, asOf)
+		f.deleteSnapshot(t, from, asOf)
+
+		withVolumes := plain
+		withVolumes.ToDateResourceTypes = volumes
+		result, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, withVolumes, asOf)
+		if err != nil {
+			t.Fatalf("RateToDate() error = %v, want nil", err)
+		}
+		if !result.Stored {
+			t.Errorf("RateToDate() = %+v, want the snapshot stored", result)
+		}
+		if got := f.readSnapshotTotals(t, from, asOf); !maps.Equal(got, want) {
+			t.Errorf("the snapshot totals are %v, want the %v of a snapshot without resource types", got, want)
+		}
+		// 48 hours of 100 GB at 0.001 an hour since the detach.
+		wantRows := []snapshotResource{{
+			asOf: asOf, resourceID: "vol-live", state: "available",
+			stateFrom: detach, amount: "4.80", currency: "EUR",
+		}}
+		if got := f.readSnapshotResources(t, from); !slices.EqualFunc(got, wantRows, snapshotResource.equal) {
+			t.Errorf("the snapshot holds per-resource rows %v, want %v", got, wantRows)
+		}
+	})
+
+	t.Run("keeps the rows of the newest snapshot of a period", func(t *testing.T) {
+		from, to := month(-4)
+		const cloud = "os-todate-newest"
+		f.seedProject(t, cloud, "proj-newest")
+		f.seedVolume(t, cloud, "vol-newest", "proj-newest",
+			volumeEvent{"volume.create.end", from.Add(-24 * time.Hour), `{"state":"available","size":{"size_gb":10}}`})
+		opts := runs.Options{PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud}, ToDateResourceTypes: volumes}
+		// A midnight first: it keeps its snapshot, but not its rows.
+		first, second := from.Add(2*24*time.Hour), from.Add(2*24*time.Hour+5*time.Hour)
+
+		for _, asOf := range []time.Time{first, second} {
+			if _, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, opts, asOf); err != nil {
+				t.Fatalf("RateToDate(%s) error = %v, want nil", asOf, err)
+			}
+		}
+
+		if got := f.snapshotInstants(t, from); !slices.EqualFunc(got, []time.Time{first, second}, time.Time.Equal) {
+			t.Errorf("the period holds snapshots as of %v, want the midnight and the newest", got)
+		}
+		// 53 hours of 10 GB since the period start, where the create lies before.
+		wantRows := []snapshotResource{{
+			asOf: second, resourceID: "vol-newest", state: "available",
+			stateFrom: from, amount: "0.53", currency: "EUR",
+		}}
+		if got := f.readSnapshotResources(t, from); !slices.EqualFunc(got, wantRows, snapshotResource.equal) {
+			t.Errorf("the period holds per-resource rows %v, want only the newest snapshot's %v", got, wantRows)
+		}
+	})
+
+	t.Run("leaves the rows of the closing snapshot to the next period", func(t *testing.T) {
+		from, to := month(-6)
+		const cloud = "os-todate-closing"
+		f.seedProject(t, cloud, "proj-closing")
+		f.seedVolume(t, cloud, "vol-closing", "proj-closing",
+			volumeEvent{"volume.create.end", from.Add(-24 * time.Hour), `{"state":"available","size":{"size_gb":10}}`})
+
+		if _, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, runs.Options{
+			PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud}, ToDateResourceTypes: volumes,
+		}, to); err != nil {
+			t.Fatalf("RateToDate(%s) error = %v, want nil", to, err)
+		}
+		next := to.AddDate(0, 1, 0)
+		if _, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, runs.Options{
+			PeriodFrom: to, PeriodTo: next, Clouds: []string{cloud}, ToDateResourceTypes: volumes,
+		}, to.Add(24*time.Hour)); err != nil {
+			t.Fatalf("RateToDate(%s) error = %v, want nil", to.Add(24*time.Hour), err)
+		}
+
+		got := f.readSnapshotResources(t, from)
+		if len(got) != 1 || !got[0].asOf.Equal(to) {
+			t.Errorf("the closed period holds per-resource rows %v, want the one of its closing snapshot", got)
+		}
+		if got := f.readSnapshotResources(t, to); len(got) != 1 {
+			t.Errorf("the next period holds per-resource rows %v, want one", got)
+		}
+	})
+
+	t.Run("writes no row for an instant another process stored", func(t *testing.T) {
+		from, to := month(-8)
+		const cloud = "os-todate-stored"
+		f.seedProject(t, cloud, "proj-stored")
+		f.seedVolume(t, cloud, "vol-stored", "proj-stored",
+			volumeEvent{"volume.create.end", from.Add(-24 * time.Hour), `{"state":"available","size":{"size_gb":10}}`})
+		asOf := from.Add(24 * time.Hour)
+		if _, err := f.engine.Store.Pool().Exec(t.Context(),
+			`INSERT INTO cost_snapshots (period_from, as_of, pricing_version) VALUES ($1, $2, 'v1')`,
+			from, asOf); err != nil {
+			t.Fatalf("storing the snapshot as another process would: %v", err)
+		}
+
+		result, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, runs.Options{
+			PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud}, ToDateResourceTypes: volumes,
+		}, asOf)
+		if err != nil {
+			t.Fatalf("RateToDate() error = %v, want nil", err)
+		}
+		if result.Stored {
+			t.Error("RateToDate() reported the snapshot stored, want it left to the other process")
+		}
+		if got := f.readSnapshotResources(t, from); len(got) != 0 {
+			t.Errorf("the period holds per-resource rows %v, want none", got)
+		}
+	})
+}
+
+// volumeEvent is one event of a volume a case seeds. An empty payload is
+// stored as NULL.
+type volumeEvent struct {
+	eventType string
+	ts        time.Time
+	payload   string
+}
+
+// seedVolume writes the projection row and the events of one volume. The row
+// is created at the first event and deleted at a delete event, which is what
+// the candidate query selects on.
+func (f fixture) seedVolume(t *testing.T, cloud, id, project string, events ...volumeEvent) {
+	t.Helper()
+
+	var deleted *time.Time
+	for _, e := range events {
+		if strings.HasPrefix(e.eventType, "volume.delete") {
+			deleted = &e.ts
+		}
+	}
+	last := events[len(events)-1]
+	if _, err := f.reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id,
+		                                state, created_at, deleted_at, last_event_type, last_event_at,
+		                                first_event_at)
+		 VALUES ($1, $2, 'volume', $3, $4, 'available', $5, $6, $7, $8, $5)`,
+		cloud, platform, id, project, events[0].ts, deleted, last.eventType, last.ts); err != nil {
+		t.Fatalf("seeding the projection row of %s: %v", id, err)
+	}
+	for i, e := range events {
+		var body any
+		if e.payload != "" {
+			body = e.payload
+		}
+		if _, err := f.reporting.Store.Pool().Exec(t.Context(),
+			`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+			                     resource_type, resource_id, project_id, payload)
+			 VALUES ($1, $2, $3, $4, $5, 'volume', $6, $7, $8::jsonb)`,
+			fmt.Sprintf("ev-%s-%d", id, i), e.ts, e.eventType, platform, cloud, id, project, body); err != nil {
+			t.Fatalf("seeding event %d of %s: %v", i, id, err)
+		}
+	}
+}
+
+// deleteSnapshot removes one cost snapshot, its totals and its rows with it.
+func (f fixture) deleteSnapshot(t *testing.T, from, asOf time.Time) {
+	t.Helper()
+
+	if _, err := f.engine.Store.Pool().Exec(t.Context(),
+		`DELETE FROM cost_snapshots WHERE period_from = $1 AND as_of = $2`, from, asOf); err != nil {
+		t.Fatalf("deleting the snapshot as of %s: %v", asOf, err)
+	}
+}
+
+// snapshotResource is one per-resource row of a cost snapshot, with the amount
+// as the text the column holds.
+type snapshotResource struct {
+	asOf       time.Time
+	resourceID string
+	state      string
+	stateFrom  time.Time
+	amount     string
+	currency   string
+}
+
+// equal compares two rows with their instants compared as instants.
+func (r snapshotResource) equal(o snapshotResource) bool {
+	return r.asOf.Equal(o.asOf) && r.resourceID == o.resourceID && r.state == o.state &&
+		r.stateFrom.Equal(o.stateFrom) && r.amount == o.amount && r.currency == o.currency
+}
+
+// readSnapshotResources is every per-resource row the snapshots of the period
+// hold, ordered by instant and resource.
+func (f fixture) readSnapshotResources(t *testing.T, from time.Time) []snapshotResource {
+	t.Helper()
+
+	rows, err := f.engine.Store.Pool().Query(t.Context(),
+		`SELECT as_of, resource_id, state, state_from, amount::text, currency
+		 FROM cost_snapshot_resources WHERE period_from = $1 ORDER BY as_of, resource_id`, from)
+	if err != nil {
+		t.Fatalf("reading the per-resource rows of %s: %v", from, err)
+	}
+	defer rows.Close()
+
+	var found []snapshotResource
+	for rows.Next() {
+		var r snapshotResource
+		if err := rows.Scan(&r.asOf, &r.resourceID, &r.state, &r.stateFrom, &r.amount, &r.currency); err != nil {
+			t.Fatalf("scanning a per-resource row of %s: %v", from, err)
+		}
+		found = append(found, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading the per-resource rows of %s: %v", from, err)
+	}
+	return found
 }
 
 // readSnapshotTotals is what one cost snapshot totals, per statement key, as
