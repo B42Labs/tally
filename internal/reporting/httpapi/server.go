@@ -14,6 +14,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
+	"github.com/b42labs/tally/internal/reporting/unattached"
 )
 
 // server implements the generated ServerInterface, which grows a method per
@@ -50,9 +51,17 @@ type server struct {
 	// operations read through. A nil value is a deployment that serves no rated
 	// cost, which those operations answer 404.
 	costs *costs.Store
+	// unattached is the report the unattached-volume operations answer from.
+	// NewRouter never leaves it nil; without an engine database it prices
+	// nothing.
+	unattached *unattached.Report
+	// unattachedMinDays is the threshold those operations apply when a request
+	// names none.
+	unattachedMinDays int
 	// now is the clock the project summary clips an open interval at, so that a
 	// window reaching into the future reports no time that has not been served
-	// yet. It comes from Options.Now, which is what pins it in a test.
+	// yet, and the one the unattached-volume report measures ages at. It comes
+	// from Options.Now, which is what pins it in a test.
 	now func() time.Time
 }
 

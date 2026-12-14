@@ -55,6 +55,14 @@ const (
 	runDeltasRoute       = runRoute + "/deltas"
 )
 
+// The chi patterns the unattached-volume report is mounted under. The sums hang
+// off the list, and each has to be the pattern the generated wiring registers,
+// letter for letter.
+const (
+	unattachedVolumesRoute        = "/api/v1/reports/unattached-volumes"
+	unattachedVolumeProjectsRoute = unattachedVolumesRoute + "/projects"
+)
+
 // newAuthDispatch builds the middleware that puts each route behind the guard
 // its class needs.
 //
@@ -132,6 +140,11 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		http.MethodGet + " " + runKickbacksRoute:    auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + runRatedRecordsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + runDeltasRoute:       auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+
+		// The unattached-volume report carries rated cost, which has no
+		// project-scoped view, so both of its routes take read_all.
+		http.MethodGet + " " + unattachedVolumesRoute:        auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + unattachedVolumeProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 
 		http.MethodGet + " /api/v1/resource-types": auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodGet + " " + resourceTypeRoute:   auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),

@@ -38,6 +38,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
+	"github.com/b42labs/tally/internal/reporting/unattached"
 )
 
 // Options configures the router.
@@ -100,6 +101,14 @@ type Options struct {
 	// billing-period operations. A nil value is a deployment that sets no
 	// TALLY_REPORTING_ENGINE_DB_URL, and those operations answer 404.
 	Costs *costs.Store
+	// Unattached is the report the unattached-volume operations answer from.
+	// When nil, NewRouter builds one over Queries and Costs, the way Logger and
+	// Now default.
+	Unattached *unattached.Report
+	// UnattachedMinDays is the threshold in days the unattached-volume
+	// operations apply when a request names none. It comes from
+	// TALLY_REPORTING_UNATTACHED_VOLUME_DAYS.
+	UnattachedMinDays int
 }
 
 // NewRouter assembles the API: the middleware stack, the request validator, and
@@ -128,6 +137,10 @@ func NewRouter(opts Options) (http.Handler, error) {
 	if syncBudget <= 0 {
 		syncBudget = defaultSyncBudget
 	}
+	report := opts.Unattached
+	if report == nil {
+		report = unattached.New(opts.Queries, opts.Costs)
+	}
 
 	r := chi.NewRouter()
 
@@ -154,19 +167,21 @@ func NewRouter(opts Options) (http.Handler, error) {
 	r.Use(newValidator(spec))
 
 	srv := &server{
-		db:               opts.DB,
-		health:           health.New(now, opts.UnhealthyThreshold),
-		store:            opts.Store,
-		queries:          opts.Queries,
-		pipeline:         opts.Pipeline,
-		attributingTypes: opts.AttributingRelationTypes,
-		syncer:           opts.Syncer,
-		syncAllowAt:      opts.SyncAllowAt,
-		syncBudget:       syncBudget,
-		metrics:          opts.Metrics,
-		metricsEnabled:   opts.MetricsEnabled,
-		costs:            opts.Costs,
-		now:              now,
+		db:                opts.DB,
+		health:            health.New(now, opts.UnhealthyThreshold),
+		store:             opts.Store,
+		queries:           opts.Queries,
+		pipeline:          opts.Pipeline,
+		attributingTypes:  opts.AttributingRelationTypes,
+		syncer:            opts.Syncer,
+		syncAllowAt:       opts.SyncAllowAt,
+		syncBudget:        syncBudget,
+		metrics:           opts.Metrics,
+		metricsEnabled:    opts.MetricsEnabled,
+		costs:             opts.Costs,
+		unattached:        report,
+		unattachedMinDays: opts.UnattachedMinDays,
+		now:               now,
 	}
 	// The dispatch middleware is handed to the generated wrapper rather than to
 	// chi, because it needs the route chi matched to know which guard applies.

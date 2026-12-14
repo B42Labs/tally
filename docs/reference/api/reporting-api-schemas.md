@@ -696,6 +696,15 @@ One kickback a partner is settled with.
 | `relation_id` | string | yes | The relation the kickback was computed from. |
 | `scope` | string | yes | What the kickback applies to. |
 
+### `StateRunAmount`
+
+A sum of base rated amounts in one currency.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `amount` | number | yes | The sum. |
+| `currency` | string | yes | The currency of `amount`. |
+
 ### `Statement`
 
 One project's statement for a regular run, the document `tally-engine export` writes as `statement-<key>.json`. The four members `base_cost`, `adjustments`, `net_cost` and `kickback_total` are there only on a statement an adjustment reached.
@@ -796,6 +805,56 @@ The tally of one sync run, which is one that finished clean.
 | `deleted` | integer | yes | How many it reported as gone. |
 | `refreshed` | integer | yes | How many it corrected only in what no platform event reports, such as the listener and pool counts of a load balancer or the name of an image, or only by size members an older collector did not book that the stored size did not hold, such as the image of an instance. Such a correction is no sign of a lost event. |
 | `updated` | integer | yes | How many it corrected the state, size, or owner of, where a platform event could have reported the difference. |
+
+### `UnattachedVolume`
+
+One volume whose state is not the attached one and has held for at least the threshold, with what the engine rated of it since.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the volume lives in. |
+| `cost_through` | string or null, `date-time` | yes | The exclusive end of what `costs` covers. It is null when not even the month the sum starts at is covered, or when no engine database is configured. |
+| `costs` | array of [StateRunAmount](#staterunamount) | yes | The base rated amounts of the volume since `state_since`, one per currency and ordered by currency. It is the empty array when nothing was rated or no engine database is configured. |
+| `project_id` | string | yes | The project that owns the volume. |
+| `resource_id` | string | yes | The volume as its cloud names it. |
+| `size_gb` | number or null | yes | The `size_gb` the volume last reported. It is null when its size carries no number under that member. |
+| `state` | string | yes | The current state of the volume, available for example. |
+| `state_since` | string, `date-time` | yes | The instant the current state began. |
+| `unattached_seconds` | integer | yes | How long the current state has held, in whole seconds: `as_of` minus `state_since`. |
+| `volume_type` | string or null | yes | The `type` the volume last reported. It is null when its size carries no string under that member. |
+
+### `UnattachedVolumeList`
+
+One page of unattached volumes.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `as_of` | string, `date-time` | yes | The instant the ages of this page are measured at. |
+| `items` | array of [UnattachedVolume](#unattachedvolume) | yes | The volumes of this page, ordered by cloud and resource id. |
+| `min_days` | integer | yes | The threshold applied: the request's `min_days`, or the deployment's setting when the request names none. |
+| `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
+
+### `UnattachedVolumeProject`
+
+What the unattached volumes of one project add up to.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the project lives in. |
+| `costs` | array of [StateRunAmount](#staterunamount) | yes | The sum of their `costs`, one per currency and ordered by currency. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `size_gb` | number | yes | The sum of their `size_gb`. A volume without one adds nothing. |
+| `volumes` | integer | yes | How many unattached volumes the project holds. |
+
+### `UnattachedVolumeProjectList`
+
+The unattached volumes summed per project.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `as_of` | string, `date-time` | yes | The instant the ages are measured at. |
+| `items` | array of [UnattachedVolumeProject](#unattachedvolumeproject) | yes | The sums, ordered by cloud and project id. |
+| `min_days` | integer | yes | The threshold applied: the request's `min_days`, or the deployment's setting when the request names none. |
 
 ### `UpdateProject`
 

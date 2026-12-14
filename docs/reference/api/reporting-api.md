@@ -290,6 +290,63 @@ Security: `apiToken`
 | `401` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
+### `GET /api/v1/reports/unattached-volumes/projects`
+
+Sum the volumes that stay unattached per project
+
+Serves what the volumes of `listUnattachedVolumes` add up to, one item per cloud and project: how many there are, their summed `size_gb`, and their costs per currency. A volume without a `size_gb` adds nothing to the size. The order is `(cloud, project_id)` ascending.
+
+The answer is not paginated, and it sums at most 10,000 volumes. A request that more volumes match is answered 422 (`urn:tally:error:result_too_large`) rather than with a short sum, and naming a cloud or a project is what narrows it.
+
+The answer carries rated cost, which has no project-scoped view, so this operation takes a `read_all` token and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Sum only the volumes of this cloud. |
+| `project_id` | `query` | no | string | Sum only the volumes of this project, named the way its cloud names it. |
+| `min_days` | `query` | no | integer, 0 to 3650 | How many days the state of a volume has held at least. Leaving it out applies the deployment's `TALLY_REPORTING_UNATTACHED_VOLUME_DAYS`, and the answer names the value applied either way. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The sums, one item per project. | [UnattachedVolumeProjectList](/reference/api/reporting-api-schemas#unattachedvolumeprojectlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/reports/unattached-volumes`
+
+List the volumes that stay unattached
+
+Serves the OpenStack volumes whose state is neither `in-use` nor deleted and has held since `as_of` minus `min_days` days or earlier, one item per volume. `state_since` is the instant the current state began, so a change between two unattached states, `available` to `error` for example, starts the count again. A volume whose `state_since` is not known yet, which is a row the background pass of `tally-reporting` has not reached since an upgrade, is left out until it is. The order is `(cloud, resource_id)` ascending.
+
+One call answers one page. `items` carries the volumes, and `next_cursor` is what the next call passes as `cursor`; a null `next_cursor` is the end of the walk.
+
+`costs` holds the base rated amounts of the volume since `state_since`, one per currency, before the discounts and kickbacks a statement applies, and `cost_through` is the instant they reach. The months are read from the engine's completed or finalized regular runs and, for a month without one, from the newest cost snapshot of that month: last month's closing snapshot or the running month's latest. The sum starts at the month of `state_since`, or at the first month the engine rated, by a run or a cost snapshot, when that is later, and the first month with neither a run nor a snapshot ends the sum. A billing period the engine recorded and no pricing model priced has no run, so it moves no start. A deployment without `TALLY_REPORTING_ENGINE_DB_URL` answers every volume with `costs: []` and `cost_through: null`.
+
+The answer carries rated cost, which has no project-scoped view, so this operation takes a `read_all` token and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Serve only the volumes of this cloud. |
+| `project_id` | `query` | no | string | Serve only the volumes of this project, named the way its cloud names it. |
+| `min_days` | `query` | no | integer, 0 to 3650 | How many days the state of a volume has held at least. Leaving it out applies the deployment's `TALLY_REPORTING_UNATTACHED_VOLUME_DAYS`, and the answer names the value applied either way. |
+| `limit` | `query` | no | integer, 1 to 1000, default `100` | How many items one page carries at most. |
+| `cursor` | `query` | no | string | The `next_cursor` of the page before this one. It is opaque: a client passes it back as it received it and reads nothing out of it. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | One page of unattached volumes. | [UnattachedVolumeList](/reference/api/reporting-api-schemas#unattachedvolumelist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
 ### `GET /api/v1/rejected-events`
 
 List the dead-lettered events
