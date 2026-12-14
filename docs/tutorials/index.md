@@ -40,7 +40,7 @@ system you built yourself, and a name for each part of it.
    import the pricing model, run the month, read the warnings, export the run
    as JSON and read one project's statement.
 4. [Watch the month in Grafana](/tutorials/watch-the-month-in-grafana): read the
-   four dashboards against the simulated cloud and the simulated month, find
+   five dashboards against the simulated cloud and the simulated month, find
    the one alert the dev stack fires by design, and take the state the next
    track continues from.
 
