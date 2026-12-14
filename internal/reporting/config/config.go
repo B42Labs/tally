@@ -48,6 +48,8 @@ const (
 	envAnomalyFactor      = "TALLY_REPORTING_COST_ANOMALY_FACTOR"
 	envAnomalyMinDaily    = "TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST"
 	envCostAlertMax       = "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS"
+	envUnattachedDays     = "TALLY_REPORTING_UNATTACHED_VOLUME_DAYS"
+	envUnattachedRefresh  = "TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -78,6 +80,8 @@ var EnvNames = []string{
 	envAnomalyFactor,
 	envAnomalyMinDaily,
 	envCostAlertMax,
+	envUnattachedDays,
+	envUnattachedRefresh,
 }
 
 // The accepted values of TALLY_REPORTING_AUTH_MODE.
@@ -95,6 +99,10 @@ const maxSyncBudgetSeconds = 86400
 // window would hold every correction of a recent change back for longer than
 // any sync schedule runs apart.
 const maxSyncSettleSeconds = 3600
+
+// maxUnattachedVolumeDays caps TALLY_REPORTING_UNATTACHED_VOLUME_DAYS at ten
+// years, the bound the min_days parameter of the Reporting API has.
+const maxUnattachedVolumeDays = 3650
 
 // logLevels maps the accepted values of TALLY_LOG_LEVEL to their slog level.
 // The match is exact: a lower-case "info" is a typo, and silently accepting it
@@ -220,6 +228,17 @@ type Config struct {
 	// The bound keeps the series count of /metrics apart from the number of
 	// projects a cloud bills. It must be positive.
 	CostAlertMaxProjects int `env:"TALLY_REPORTING_COST_ALERT_MAX_PROJECTS" envDefault:"2000"`
+	// UnattachedVolumeDays is how many days an OpenStack volume has to stay
+	// in a state other than in-use before the unattached-volume report lists
+	// it. The two report operations apply it to a request that names no
+	// min_days, and the unattached-volume gauges count under it. It must be
+	// between 0 and 3650.
+	UnattachedVolumeDays int `env:"TALLY_REPORTING_UNATTACHED_VOLUME_DAYS" envDefault:"30"`
+	// UnattachedVolumeRefreshSeconds is the interval on which the
+	// unattached-volume gauges are summed again. One refresh reads and prices
+	// every unattached volume of the fleet, so it runs less often than the
+	// count of tally_current_resources. It must be positive.
+	UnattachedVolumeRefreshSeconds int `env:"TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S" envDefault:"900"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -277,6 +296,16 @@ func Load() (Config, error) {
 	}
 	if cfg.CostAlertMaxProjects <= 0 {
 		return Config{}, fmt.Errorf("%s: %d must be positive", envCostAlertMax, cfg.CostAlertMaxProjects)
+	}
+	if cfg.UnattachedVolumeDays < 0 {
+		return Config{}, fmt.Errorf("%s: %d must not be negative", envUnattachedDays, cfg.UnattachedVolumeDays)
+	}
+	if cfg.UnattachedVolumeDays > maxUnattachedVolumeDays {
+		return Config{}, fmt.Errorf("%s: %d must be at most %d", envUnattachedDays, cfg.UnattachedVolumeDays,
+			maxUnattachedVolumeDays)
+	}
+	if cfg.UnattachedVolumeRefreshSeconds <= 0 {
+		return Config{}, fmt.Errorf("%s: %d must be positive", envUnattachedRefresh, cfg.UnattachedVolumeRefreshSeconds)
 	}
 	// A zero budget is a deadline that has already passed, so every run would
 	// end before it lists anything.

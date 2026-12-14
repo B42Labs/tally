@@ -511,6 +511,66 @@ func TestRunFillsStateSince(t *testing.T) {
 	}
 }
 
+// TestRunExportsTheUnattachedGauges holds the assembled process to serving the
+// unattached-volume report and summing it into the gauges under the threshold
+// TALLY_REPORTING_UNATTACHED_VOLUME_DAYS names, without an engine database.
+func TestRunExportsTheUnattachedGauges(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	if _, err := reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id, state,
+		                                size, last_event_type, last_event_at, first_event_at, state_since)
+		 VALUES ('os-a', 'openstack', 'volume', 'vol-idle', 'p-1', 'available', '{"size_gb": 40}',
+		         'volume.detach', $1, $1, $1)`, time.Now().AddDate(0, 0, -10)); err != nil {
+		t.Fatalf("seeding the volume: %v", err)
+	}
+
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_REPORTING_AUTH_MODE"] = "disabled"
+	env["TALLY_METRICS_ENABLED"] = "true"
+	env["TALLY_REPORTING_UNATTACHED_VOLUME_DAYS"] = "7"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	const volumes = `tally_unattached_volumes{cloud="os-a",platform="openstack",project_id="p-1"} 1`
+	url := fmt.Sprintf("http://127.0.0.1:%d/metrics", port)
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		body, status := get(t, url)
+		if status == http.StatusOK && sampleOf(body, "tally_unattached_volume_min_days") == 7 &&
+			strings.Contains(body, volumes) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /metrics = %d without the threshold 7 and %s 15s after the start:\n%s",
+				status, volumes, body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	body, status := get(t, fmt.Sprintf("http://127.0.0.1:%d/api/v1/reports/unattached-volumes", port))
+	if status != http.StatusOK || !strings.Contains(body, `"resource_id":"vol-idle"`) ||
+		!strings.Contains(body, `"min_days":7`) || !strings.Contains(body, `"costs":[]`) {
+		t.Errorf("GET /api/v1/reports/unattached-volumes = %d %s, want vol-idle at min_days 7 and no cost",
+			status, body)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+		}
+	case <-time.After(shutdownTimeout / 2):
+		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
+	}
+}
+
 // loggedPass reports whether the log carries the line of a state_since pass
 // that replayed the one row and left none.
 func loggedPass(log string) bool {

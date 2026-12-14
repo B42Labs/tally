@@ -10,6 +10,9 @@
 //
 // A background pass fills the state_since of the projection rows that carry
 // none, at start and then once an hour, whatever TALLY_METRICS_ENABLED says.
+// With metrics enabled, a second one sums the OpenStack volumes that stay
+// unattached into their gauges every TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S
+// seconds.
 //
 // SIGINT and SIGTERM begin a graceful shutdown: the server stops accepting
 // connections, in-flight requests get a bounded budget to finish, and the
@@ -42,6 +45,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/registry"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
+	"github.com/b42labs/tally/internal/reporting/unattached"
 )
 
 const (
@@ -150,6 +154,10 @@ func run(ctx context.Context) error {
 	syncer := reconciliation.New(db, pipeline, cloudsCfg, adapterRegistry, time.Now,
 		time.Duration(cfg.SyncSettleSeconds)*time.Second, m)
 
+	// One report serves the two unattached-volume operations and the gauges.
+	// Without the engine database it prices nothing.
+	report := unattached.New(queries, ratedCost)
+
 	router, err := httpapi.NewRouter(httpapi.Options{
 		Logger:                   logger,
 		DB:                       db,
@@ -167,6 +175,8 @@ func run(ctx context.Context) error {
 		Metrics:                  m,
 		MetricsEnabled:           cfg.MetricsEnabled,
 		Costs:                    ratedCost,
+		Unattached:               report,
+		UnattachedMinDays:        cfg.UnattachedVolumeDays,
 	})
 	if err != nil {
 		return fmt.Errorf("building the router: %w", err)
@@ -199,6 +209,14 @@ func run(ctx context.Context) error {
 			MinDailyCost:  cfg.CostAnomalyMinDailyCost,
 			MaxProjects:   cfg.CostAlertMaxProjects,
 		}).Run(ctx, time.Duration(cfg.MetricsRefreshSeconds)*time.Second)
+	}
+	// The unattached-volume gauges run with or without the engine database:
+	// without it they count the volumes and their size, and the cost gauge has
+	// no series.
+	if cfg.MetricsEnabled {
+		go metrics.NewUnattachedRefresher(report, m, logger, metrics.UnattachedOptions{
+			MinDays: cfg.UnattachedVolumeDays,
+		}).Run(ctx, time.Duration(cfg.UnattachedVolumeRefreshSeconds)*time.Second)
 	}
 
 	server := &http.Server{

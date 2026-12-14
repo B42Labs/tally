@@ -119,6 +119,12 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.CostAlertMaxProjects != 2000 {
 		t.Errorf("CostAlertMaxProjects = %d, want 2000", cfg.CostAlertMaxProjects)
 	}
+	if cfg.UnattachedVolumeDays != 30 {
+		t.Errorf("UnattachedVolumeDays = %d, want 30", cfg.UnattachedVolumeDays)
+	}
+	if cfg.UnattachedVolumeRefreshSeconds != 900 {
+		t.Errorf("UnattachedVolumeRefreshSeconds = %d, want 900", cfg.UnattachedVolumeRefreshSeconds)
+	}
 	if err := cfg.ValidateServer(); err != nil {
 		t.Errorf("ValidateServer() error = %v, want nil", err)
 	}
@@ -267,6 +273,65 @@ func TestLoadBoundsTheCostAlertSettings(t *testing.T) {
 		{"TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST", "Inf", "TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST: +Inf must be a finite number"},
 		{"TALLY_REPORTING_COST_ALERT_MAX_PROJECTS", "0", "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS: 0 must be positive"},
 		{"TALLY_REPORTING_COST_ALERT_MAX_PROJECTS", "-1", "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS: -1 must be positive"},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.variable+"="+tc.value, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+				tc.variable:              tc.value,
+			})
+
+			_, err := config.Load()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Load() error = %v, want it to carry %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadBoundsTheUnattachedVolumeSettings(t *testing.T) {
+	loads := []struct {
+		name, variable, value string
+		check                 func(config.Config) bool
+	}{
+		{
+			name: "a threshold of 0 loads", variable: "TALLY_REPORTING_UNATTACHED_VOLUME_DAYS", value: "0",
+			check: func(c config.Config) bool { return c.UnattachedVolumeDays == 0 },
+		},
+		{
+			name: "a threshold of 3650 loads", variable: "TALLY_REPORTING_UNATTACHED_VOLUME_DAYS", value: "3650",
+			check: func(c config.Config) bool { return c.UnattachedVolumeDays == 3650 },
+		},
+		{
+			name: "an interval of 1 loads", variable: "TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S", value: "1",
+			check: func(c config.Config) bool { return c.UnattachedVolumeRefreshSeconds == 1 },
+		},
+	}
+	for _, tc := range loads {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+				tc.variable:              tc.value,
+			})
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v, want nil", err)
+			}
+			if !tc.check(cfg) {
+				t.Errorf("Load() = %+v, want %s read as %q", cfg, tc.variable, tc.value)
+			}
+		})
+	}
+
+	refusals := []struct {
+		variable, value, want string
+	}{
+		{"TALLY_REPORTING_UNATTACHED_VOLUME_DAYS", "-1", "TALLY_REPORTING_UNATTACHED_VOLUME_DAYS: -1 must not be negative"},
+		{"TALLY_REPORTING_UNATTACHED_VOLUME_DAYS", "3651", "TALLY_REPORTING_UNATTACHED_VOLUME_DAYS: 3651 must be at most 3650"},
+		{"TALLY_REPORTING_UNATTACHED_VOLUME_DAYS", "thirty", "parsing the environment:"},
+		{"TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S", "0", "TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S: 0 must be positive"},
+		{"TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S", "-1", "TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S: -1 must be positive"},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.variable+"="+tc.value, func(t *testing.T) {

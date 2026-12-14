@@ -58,6 +58,11 @@ is answered 503. A scrape that outlives the budget of 10 seconds is cut off.
 | `tally_sync_resources_deferred_total` | counter | `cloud`, `reason` | Corrections a reconciliation run deferred to a later run, by reason. |
 | `tally_sync_resources_reconciled_total` | counter | `cloud`, `action` | Resources a reconciliation run created, updated, refreshed, or deleted. |
 | `tally_sync_runs_total` | counter | `cloud`, `status` | Reconciliation runs that finished, by status. |
+| `tally_unattached_volume_cost` | gauge | `platform`, `cloud`, `project_id`, `currency` | Base rated cost of the unattached volumes of a project since the state of each began. |
+| `tally_unattached_volume_min_days` | gauge | none | Days a volume has to stay unattached to count in the unattached-volume gauges. |
+| `tally_unattached_volume_projects_dropped` | gauge | none | Projects with unattached volumes that the series limit left out. |
+| `tally_unattached_volume_size_gb` | gauge | `platform`, `cloud`, `project_id` | Summed size_gb of the unattached volumes of a project. |
+| `tally_unattached_volumes` | gauge | `platform`, `cloud`, `project_id` | OpenStack volumes of a project that have not been attached for longer than the threshold. |
 <!-- refdoc:end reporting-api -->
 
 The instruments are declared in

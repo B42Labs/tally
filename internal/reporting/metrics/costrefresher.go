@@ -59,11 +59,11 @@ type CostRefresher struct {
 	written map[costSample]float64
 }
 
-// costSample is one series a refresh writes: the vector it belongs to and its
-// label values, n of the three used.
+// costSample is one series a refresh of CostRefresher or UnattachedRefresher
+// writes: the vector it belongs to and its label values, n of the four used.
 type costSample struct {
 	vec    *prometheus.GaugeVec
-	labels [3]string
+	labels [4]string
 	n      int
 }
 
@@ -295,16 +295,23 @@ func sample(vec *prometheus.GaugeVec, labels ...string) costSample {
 	return s
 }
 
-// apply writes next and then deletes every series the last refresh wrote that
-// next does not hold.
+// apply writes next over what the last refresh wrote, and keeps it as what
+// the next refresh writes over.
 func (r *CostRefresher) apply(next map[costSample]float64) {
+	writeSamples(r.written, next)
+	r.written = next
+}
+
+// writeSamples writes next and then deletes every series of written that next
+// does not hold. CostRefresher and UnattachedRefresher write their gauges
+// through it.
+func writeSamples(written, next map[costSample]float64) {
 	for s, value := range next {
 		s.vec.WithLabelValues(s.labels[:s.n]...).Set(value)
 	}
-	for s := range r.written {
+	for s := range written {
 		if _, ok := next[s]; !ok {
 			s.vec.DeleteLabelValues(s.labels[:s.n]...)
 		}
 	}
-	r.written = next
 }
