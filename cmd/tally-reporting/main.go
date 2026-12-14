@@ -8,6 +8,9 @@
 // serves rated cost when TALLY_REPORTING_ENGINE_DB_URL names one; it connects
 // lazily as well, and the probes do not read it.
 //
+// A background pass fills the state_since of the projection rows that carry
+// none, at start and then once an hour, whatever TALLY_METRICS_ENABLED says.
+//
 // SIGINT and SIGTERM begin a graceful shutdown: the server stops accepting
 // connections, in-flight requests get a bounded budget to finish, and the
 // process exits zero.
@@ -33,6 +36,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/httpapi"
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
+	"github.com/b42labs/tally/internal/reporting/projection"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/reconciliation/adapters"
 	"github.com/b42labs/tally/internal/reporting/registry"
@@ -60,6 +64,10 @@ const (
 	// stays under the grace period Kubernetes gives a terminating pod, so the
 	// process ends on its own terms rather than on SIGKILL.
 	shutdownTimeout = 10 * time.Second
+	// stateSinceInterval is how often the state_since pass runs after the one
+	// at start. It catches the rows a pod of the previous release wrote during a
+	// rolling upgrade and the rows the guard of migration 0014 emptied.
+	stateSinceInterval = time.Hour
 )
 
 func main() {
@@ -164,6 +172,14 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("building the router: %w", err)
 	}
 
+	// The rows written before migration 0014 get their state_since from a replay
+	// of their history. The pass writes the projection, not a gauge, so it runs
+	// with the instrumentation off as well. Every replica runs it: a replay
+	// takes the key's advisory lock and skips a row another replica filled
+	// meanwhile, so two replicas wait for each other rather than replay a key
+	// twice.
+	go fillStateSince(ctx, db, m, logger, stateSinceInterval)
+
 	// The gauge reports what the projection holds rather than what passed
 	// through it, so a reader of its own keeps it current. It runs only while
 	// the scrape route is served: with the instrumentation off the route answers
@@ -218,4 +234,30 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("shutting down: %w", err)
 	}
 	return nil
+}
+
+// fillStateSince runs a pass of projection.FillStateSince at once and then on
+// every tick of interval, until ctx is done. A pass that fails is logged and
+// tried again on the next tick, with the count of the rows left when the pass
+// got to count them; a pass that replayed nothing logs nothing.
+func fillStateSince(ctx context.Context, db *store.Store, m *metrics.Metrics, logger *slog.Logger, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		replayed, left, err := projection.FillStateSince(ctx, db, m)
+		switch {
+		case err != nil && left > 0:
+			logger.Warn("could not fill state_since", "error", err, "replayed", replayed, "left", left)
+		case err != nil:
+			logger.Warn("could not fill state_since", "error", err, "replayed", replayed)
+		case replayed > 0:
+			logger.Info("filled state_since", "replayed", replayed, "left", left)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
