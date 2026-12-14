@@ -36,6 +36,11 @@ var tallySeries = []string{
 	"tally_cost_anomaly_min_daily_cost",
 	"tally_cost_to_date_as_of_timestamp_seconds",
 	"tally_cost_projects_dropped",
+	"tally_unattached_volumes",
+	"tally_unattached_volume_size_gb",
+	"tally_unattached_volume_cost",
+	"tally_unattached_volume_min_days",
+	"tally_unattached_volume_projects_dropped",
 }
 
 func TestNilMetrics(t *testing.T) {

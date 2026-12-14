@@ -427,6 +427,14 @@ func costRefresh(t *testing.T, r *metrics.CostRefresher) {
 func costSeries(t *testing.T, reg *prometheus.Registry) map[string]float64 {
 	t.Helper()
 
+	return gaugesOf(t, reg, "tally_project_", "tally_cost_")
+}
+
+// gaugesOf reads the gauges off reg whose name starts with one of prefixes,
+// keyed by their name and labels in the exposition's order.
+func gaugesOf(t *testing.T, reg *prometheus.Registry, prefixes ...string) map[string]float64 {
+	t.Helper()
+
 	families, err := reg.Gather()
 	if err != nil {
 		t.Fatalf("gathering the registry: %v", err)
@@ -434,7 +442,7 @@ func costSeries(t *testing.T, reg *prometheus.Registry) map[string]float64 {
 	found := map[string]float64{}
 	for _, family := range families {
 		name := family.GetName()
-		if !strings.HasPrefix(name, "tally_project_") && !strings.HasPrefix(name, "tally_cost_") {
+		if !slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			continue
 		}
 		for _, metric := range family.GetMetric() {
@@ -457,7 +465,13 @@ func costSeries(t *testing.T, reg *prometheus.Registry) map[string]float64 {
 func assertCostSeries(t *testing.T, reg *prometheus.Registry, want map[string]float64) {
 	t.Helper()
 
-	got := costSeries(t, reg)
+	assertGauges(t, costSeries(t, reg), want)
+}
+
+// assertGauges fails the test unless got holds exactly the series want holds.
+func assertGauges(t *testing.T, got, want map[string]float64) {
+	t.Helper()
+
 	for _, series := range slices.Sorted(maps.Keys(want)) {
 		switch value, ok := got[series]; {
 		case !ok:

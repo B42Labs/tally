@@ -6,9 +6,15 @@
 // run left to a later one. Nine gauges more report the rated cost of the
 // running month, the budgets and the trend of the cost per day that the cost
 // alert rules compare; CostRefresher writes them from the engine's cost
-// snapshots and the registry's cost_alerts members. It registers them together
-// with the Go runtime and process collectors on a registry of its own, which
-// Handler then serves.
+// snapshots and the registry's cost_alerts members. Five gauges more report the
+// OpenStack volumes that stay unattached, per project:
+// tally_unattached_volumes, tally_unattached_volume_size_gb and
+// tally_unattached_volume_cost, with the threshold they were counted under in
+// tally_unattached_volume_min_days and the projects the series limit left out
+// in tally_unattached_volume_projects_dropped; UnattachedRefresher writes them
+// from the unattached-volume report. It registers them together with the Go
+// runtime and process collectors on a registry of its own, which Handler then
+// serves.
 //
 // Every recording method tolerates a nil receiver, so a component built without
 // metrics records nothing instead of panicking. Passing a nil *Metrics is the
@@ -79,6 +85,15 @@ type Metrics struct {
 	anomalyMinDailyCost  *prometheus.GaugeVec
 	costToDateAsOf       *prometheus.GaugeVec
 	costProjectsDropped  *prometheus.GaugeVec
+
+	// The unattached-volume gauges are written by the unattached refresher
+	// alone. The last two carry no label, and are vectors for the reason the
+	// last three cost gauges are.
+	unattachedVolumes         *prometheus.GaugeVec
+	unattachedVolumeSize      *prometheus.GaugeVec
+	unattachedVolumeCost      *prometheus.GaugeVec
+	unattachedMinDays         *prometheus.GaugeVec
+	unattachedProjectsDropped *prometheus.GaugeVec
 }
 
 // New builds the instruments and registers them on reg, along with the Go
@@ -166,6 +181,26 @@ func New(reg *prometheus.Registry) *Metrics {
 			Name: "tally_cost_projects_dropped",
 			Help: "Projects with a trend that the series limit left out of the per-day series.",
 		}, nil),
+		unattachedVolumes: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_unattached_volumes",
+			Help: "OpenStack volumes of a project that have not been attached for longer than the threshold.",
+		}, []string{"platform", "cloud", "project_id"}),
+		unattachedVolumeSize: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_unattached_volume_size_gb",
+			Help: "Summed size_gb of the unattached volumes of a project.",
+		}, []string{"platform", "cloud", "project_id"}),
+		unattachedVolumeCost: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_unattached_volume_cost",
+			Help: "Base rated cost of the unattached volumes of a project since the state of each began.",
+		}, []string{"platform", "cloud", "project_id", "currency"}),
+		unattachedMinDays: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_unattached_volume_min_days",
+			Help: "Days a volume has to stay unattached to count in the unattached-volume gauges.",
+		}, nil),
+		unattachedProjectsDropped: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_unattached_volume_projects_dropped",
+			Help: "Projects with unattached volumes that the series limit left out.",
+		}, nil),
 	}
 	// The alert rules and the Fleet Overview select state!="deleted", so the
 	// state deleted rows carry is admitted before any an event sends and is
@@ -192,6 +227,11 @@ func New(reg *prometheus.Registry) *Metrics {
 		m.anomalyMinDailyCost,
 		m.costToDateAsOf,
 		m.costProjectsDropped,
+		m.unattachedVolumes,
+		m.unattachedVolumeSize,
+		m.unattachedVolumeCost,
+		m.unattachedMinDays,
+		m.unattachedProjectsDropped,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
