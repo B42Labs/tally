@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -11,12 +13,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	enginestore "github.com/b42labs/tally/internal/engine/store"
 	enginestoretest "github.com/b42labs/tally/internal/engine/store/storetest"
 	"github.com/b42labs/tally/internal/reporting/config"
+	"github.com/b42labs/tally/internal/reporting/store"
 	reportingstoretest "github.com/b42labs/tally/internal/reporting/store/storetest"
 )
 
@@ -438,6 +442,192 @@ func testCostGaugesOfAStoredSnapshot(t *testing.T) {
 	case <-time.After(shutdownTimeout / 2):
 		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
 	}
+}
+
+// TestRunFillsStateSince holds the assembled process to filling the
+// state_since of a projection row written before migration 0014, with the
+// instrumentation off: the pass writes the projection and no gauge.
+func TestRunFillsStateSince(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	created := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	if _, err := reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+		                     resource_type, resource_id, project_id, payload)
+		 VALUES ('vol-legacy-create', $1, 'volume.create', 'openstack', 'os-legacy',
+		         'volume', 'vol-legacy', 'p-1', '{"state": "available"}')`, created); err != nil {
+		t.Fatalf("seeding the event: %v", err)
+	}
+	if _, err := reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id,
+		                                state, last_event_type, last_event_at, first_event_at)
+		 VALUES ('os-legacy', 'openstack', 'volume', 'vol-legacy', 'p-1', 'available',
+		         'volume.create', $1, $1)`, created); err != nil {
+		t.Fatalf("seeding the projection row without a state_since: %v", err)
+	}
+
+	stdout := captureStdout(t)
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_LOG_LEVEL"] = "INFO"
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_METRICS_ENABLED"] = "false"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		var filled bool
+		if err := reporting.Store.Pool().QueryRow(t.Context(),
+			`SELECT state_since IS NOT NULL FROM current_resources WHERE resource_id = 'vol-legacy'`,
+		).Scan(&filled); err != nil {
+			t.Fatalf("reading the state_since: %v", err)
+		}
+		logged, err := os.ReadFile(stdout.Name())
+		if err != nil {
+			t.Fatalf("reading the captured log: %v", err)
+		}
+		if filled && loggedPass(string(logged)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state_since filled = %t 15s after the start, want the row filled and the pass logged:\n%s",
+				filled, logged)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+		}
+	case <-time.After(shutdownTimeout / 2):
+		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
+	}
+}
+
+// loggedPass reports whether the log carries the line of a state_since pass
+// that replayed the one row and left none.
+func loggedPass(log string) bool {
+	for line := range strings.SplitSeq(log, "\n") {
+		if strings.Contains(line, `"msg":"filled state_since"`) &&
+			strings.Contains(line, `"replayed":1,"left":0`) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestFillStateSinceRetriesAFailedPass holds the state_since loop to logging a
+// pass that fails, running the next one on the next tick, and returning once
+// its context is done. Every pass fails on a store whose pool is closed.
+func TestFillStateSinceRetriesAFailedPass(t *testing.T) {
+	closed, err := store.New(t.Context(), "postgres://tally@127.0.0.1:1/tally_reporting", 1)
+	if err != nil {
+		t.Fatalf("store.New() error = %v, want nil", err)
+	}
+	closed.Close()
+
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		fillStateSince(ctx, closed, nil, slog.New(slog.NewJSONHandler(logs, nil)), 10*time.Millisecond)
+		close(done)
+	}()
+
+	const failed = `"level":"WARN","msg":"could not fill state_since"`
+	for deadline := time.Now().Add(5 * time.Second); strings.Count(logs.String(), failed) < 2; {
+		if time.Now().After(deadline) {
+			t.Fatalf("failed passes logged 5s after the start = %d, want 2:\n%s",
+				strings.Count(logs.String(), failed), logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fillStateSince() did not return within 5s of the cancellation")
+	}
+}
+
+// TestFillStateSinceLogsTheRowsLeftOfAFailedKey holds the state_since loop to
+// logging how many rows are left on a pass that fails on one key whose history
+// cannot be decoded. That row keeps no state_since, so every pass from then on
+// logs the warning, and the warning is the only line that carries the count.
+func TestFillStateSinceLogsTheRowsLeftOfAFailedKey(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	created := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	// The second event's state is not a string, which Replay cannot decode.
+	if _, err := reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+		                     resource_type, resource_id, project_id, payload)
+		 VALUES ('vol-broken-create', $1, 'volume.create', 'openstack', 'os-legacy',
+		         'volume', 'vol-broken', 'p-1', '{"state": "available"}'),
+		        ('vol-broken-update', $2, 'volume.update', 'openstack', 'os-legacy',
+		         'volume', 'vol-broken', 'p-1', '{"state": 5}')`, created, created.Add(time.Hour)); err != nil {
+		t.Fatalf("seeding the events: %v", err)
+	}
+	if _, err := reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id,
+		                                state, last_event_type, last_event_at, first_event_at)
+		 VALUES ('os-legacy', 'openstack', 'volume', 'vol-broken', 'p-1', 'available',
+		         'volume.create', $1, $1)`, created); err != nil {
+		t.Fatalf("seeding the projection row without a state_since: %v", err)
+	}
+
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		fillStateSince(ctx, reporting.Store, nil, slog.New(slog.NewJSONHandler(logs, nil)), time.Hour)
+		close(done)
+	}()
+
+	const failed = `"level":"WARN","msg":"could not fill state_since"`
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(logs.String(), failed); {
+		if time.Now().After(deadline) {
+			t.Fatalf("no failed pass logged 30s after the start:\n%s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fillStateSince() did not return within 5s of the cancellation")
+	}
+	if !strings.Contains(logs.String(), `"replayed":0,"left":1`) {
+		t.Errorf("failed pass logged:\n%s\nwant it to carry the 1 row left", logs.String())
+	}
+}
+
+// syncBuffer is a log destination the loop on another goroutine writes to
+// while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // TestEnvExampleListsEveryVariable keeps the example file complete: a variable
