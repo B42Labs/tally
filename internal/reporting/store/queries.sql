@@ -241,6 +241,33 @@ WHERE (sqlc.narg('from_ts')::timestamptz IS NULL OR received_at >= sqlc.narg('fr
 ORDER BY received_at, id
 LIMIT sqlc.arg('page_size');
 
+-- The volumes nobody uses, a page at a time: the rows of one platform and
+-- resource type whose state is neither the attached one nor deleted and has
+-- held since unattached_before or earlier. A NULL state_since fails the bound,
+-- so a row the background pass has not filled is left out. The three names come
+-- from internal/reporting/unattached, the one place that knows them.
+-- The resource type is fixed, so ordering by the primary key orders the page by
+-- cloud and resource id, and the cursor compares all three key columns: only a
+-- row comparison over consecutive columns of an index is a bound of its scan,
+-- and this one starts a page at the cursor rather than at the cloud's first row.
+-- Every cursor bound is cast, for the reason the events cursor above names.
+-- name: ListUnattachedVolumes :many
+SELECT cloud, project_id, resource_id, state, size, state_since
+FROM current_resources
+WHERE platform = sqlc.arg('platform')
+  AND resource_type = sqlc.arg('resource_type')
+  AND state <> sqlc.arg('attached_state')
+  AND state <> 'deleted'
+  AND state_since <= sqlc.arg('unattached_before')::timestamptz
+  AND (sqlc.narg('cloud')::text IS NULL OR cloud = sqlc.narg('cloud'))
+  AND (sqlc.narg('project_id')::text IS NULL OR project_id = sqlc.narg('project_id'))
+  AND (sqlc.narg('cursor_cloud')::text IS NULL
+       OR (cloud, resource_type, resource_id) > (sqlc.narg('cursor_cloud')::text,
+                                                 sqlc.arg('resource_type')::text,
+                                                 sqlc.narg('cursor_resource_id')::text))
+ORDER BY cloud, resource_type, resource_id
+LIMIT sqlc.arg('page_size');
+
 -- The read path of one projection row. It is GetCurrentResourceForUpdate
 -- without the row lock: a read must not make a writer wait on it.
 -- name: GetCurrentResource :one
