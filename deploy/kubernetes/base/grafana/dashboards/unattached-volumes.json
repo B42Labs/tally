@@ -218,7 +218,8 @@
                 "value": null
               }
             ]
-          }
+          },
+          "decimals": 2
         },
         "overrides": []
       },
@@ -459,7 +460,8 @@
               "url": "${api_base}/api/v1/reports/unattached-volumes?cloud=${__data.fields.cloud}&project_id=${__data.fields.project_id}",
               "targetBlank": true
             }
-          ]
+          ],
+          "decimals": 2
         },
         "overrides": []
       },
