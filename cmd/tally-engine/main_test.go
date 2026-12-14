@@ -2666,14 +2666,21 @@ func (f pipelineFixture) statementTotalOf(t *testing.T, id uuid.UUID, key string
 // to do, and the rating of the running month prints one line per snapshot it
 // stored. Which instants are due depends on the clock, so the lines expected
 // are read back from the snapshots the tick stored.
+//
+// TALLY_ENGINE_TO_DATE_RESOURCE_TYPES names instances, and one instance lives
+// through every instant the tick can rate, so the newest snapshot of each
+// month holds a row for it whatever the clock says.
 func TestTickCLIRatesTheRunningMonthToDate(t *testing.T) {
 	f := newPipelineFixture(t)
 	t.Setenv("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS", "1")
+	t.Setenv("TALLY_ENGINE_TO_DATE_RESOURCE_TYPES", "instance")
 
 	current, currentTo := billingMonth(0)
 	f.seedPeriod(t, current, currentTo, "open")
 	f.seedProject(t, "os-todate", "proj-todate")
 	f.seedInstance(t, "os-todate", "i-todate", "proj-todate", current)
+	previous, _ := billingMonth(-1)
+	f.seedLiveInstance(t, "os-todate", "i-todate-live", "proj-todate", previous.Add(-24*time.Hour))
 
 	stdout, stderr, err := runCLI(t, "tick")
 	if err != nil {
@@ -2709,6 +2716,47 @@ func TestTickCLIRatesTheRunningMonthToDate(t *testing.T) {
 	}
 	if stdout != want.String() {
 		t.Errorf("stdout = %q, want %q", stdout, want.String())
+	}
+
+	var newest, withRow int
+	if err := f.engine.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*),
+		        count(*) FILTER (WHERE EXISTS (
+		            SELECT 1 FROM cost_snapshot_resources r
+		            WHERE r.period_from = s.period_from AND r.as_of = s.as_of
+		              AND r.resource_type = 'instance' AND r.resource_id = 'i-todate-live'))
+		 FROM (SELECT period_from, max(as_of) AS as_of FROM cost_snapshots GROUP BY period_from) s`,
+	).Scan(&newest, &withRow); err != nil {
+		t.Fatalf("reading the per-resource rows: %v", err)
+	}
+	if withRow != newest {
+		t.Errorf("%d of the %d newest snapshots of a month hold a row for the live instance, want all of them",
+			withRow, newest)
+	}
+}
+
+// seedLiveInstance writes the projection row and the create event of an
+// instance that is never deleted.
+func (f pipelineFixture) seedLiveInstance(t *testing.T, cloud, resourceID, projectID string, created time.Time) {
+	t.Helper()
+
+	const size = `{"vcpus":4,"ram_gb":8,"disk_gb":80,"flavor":"m1.large"}`
+	if _, err := f.reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id,
+		                                state, size, created_at, last_event_type, last_event_at,
+		                                first_event_at)
+		 VALUES ($1, 'openstack', 'instance', $2, $3, 'active', $4::jsonb, $5,
+		         'compute.instance.create.end', $5, $5)`,
+		cloud, resourceID, projectID, size, created); err != nil {
+		t.Fatalf("seeding the projection row of %s: %v", resourceID, err)
+	}
+	if _, err := f.reporting.Store.Pool().Exec(t.Context(),
+		`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+		                     resource_type, resource_id, project_id, payload)
+		 VALUES ($1, $2, 'compute.instance.create.end', 'openstack', $3, 'instance', $4, $5, $6::jsonb)`,
+		"ev-create-"+resourceID, created, cloud, resourceID, projectID,
+		`{"state":"active","size":`+size+`}`); err != nil {
+		t.Fatalf("seeding the create event of %s: %v", resourceID, err)
 	}
 }
 

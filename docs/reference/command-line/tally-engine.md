@@ -546,6 +546,8 @@ It advances every billing period whose next step is due: a period whose grace wi
 
 After the walk it rates the running month to date and stores what each statement totals as a cost snapshot, which the budget and cost anomaly alerts of the Reporting API read. It rates up to the start of today, UTC, which on the 1st closes the previous month, and up to the last multiple of TALLY_ENGINE_TO_DATE_INTERVAL_HOURS since midnight. An instant whose snapshot is stored already is skipped. A cost snapshot is not a run: it writes no run and no record, and is never finalized or exported. TALLY_ENGINE_TO_DATE_INTERVAL_HOURS=0 turns this off and deletes every stored snapshot.
 
+Beside the totals, a snapshot stores every live resource of the types TALLY_ENGINE_TO_DATE_RESOURCE_TYPES names (volume by default) with its state, the instant that state began in the month, and what its usage was rated since. Only the newest snapshot of a month keeps these rows, and the unattached-volume report of the Reporting API reads them.
+
 ```text
 tally-engine tick
 ```
