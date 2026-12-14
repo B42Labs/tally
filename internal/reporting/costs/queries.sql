@@ -122,3 +122,84 @@ FROM cost_snapshots s
 LEFT JOIN cost_snapshot_totals t ON t.period_from = s.period_from AND t.as_of = s.as_of
 WHERE s.as_of = ANY(sqlc.arg('as_of')::timestamptz[])
 ORDER BY s.as_of DESC, s.period_from DESC, t.project_id;
+
+-- The first period the engine rated, by a completed or finalized regular run,
+-- the runs ListRegularRunPeriods reads, or by a cost snapshot. A run that
+-- failed or was left running by a killed process rated nothing the walk can
+-- read, and a billing period nothing prices is recorded before the engine
+-- refuses it and has neither, so none of them moves the start. The aggregate
+-- answers over empty tables too, with one NULL row.
+-- name: EarliestRatedPeriod :one
+SELECT min(period_from)::timestamptz
+FROM (SELECT period_from FROM runs
+      WHERE kind = 'regular' AND status IN ('completed', 'finalized')
+      UNION ALL
+      SELECT period_from FROM cost_snapshots) rated;
+
+-- The run each billing period's rated cost of one resource is read from: the
+-- newest regular run that completed or was finalized, per period, among the
+-- periods that ended by now. The last condition leaves out a forecast run of
+-- the running month, which bills every live resource to the month's end.
+-- name: ListRegularRunPeriods :many
+SELECT DISTINCT ON (period_from) id, period_from, period_to
+FROM runs
+WHERE kind = 'regular'
+  AND status IN ('completed', 'finalized')
+  AND period_to <= sqlc.arg('now')::timestamptz
+ORDER BY period_from, started_at DESC, id;
+
+-- The cost snapshots that hold per-resource rows of one resource type. The
+-- engine keeps them on the newest snapshot of a period alone, which the order
+-- puts last.
+-- name: ListResourceSnapshotPeriods :many
+SELECT s.period_from, s.as_of
+FROM cost_snapshots s
+WHERE EXISTS (SELECT 1
+              FROM cost_snapshot_resources r
+              WHERE r.period_from = s.period_from
+                AND r.as_of = s.as_of
+                AND r.resource_type = sqlc.arg('resource_type'))
+ORDER BY s.period_from, s.as_of;
+
+-- What the given runs rated of each state run since it began, per state run,
+-- period and currency. The state runs arrive as parallel arrays, and ord is a
+-- state run's position in them, counted from 1. ROWS FROM is the form the
+-- multi-argument unnest expands to, which sqlc's catalog does not carry.
+-- idx_usage_resource reaches the usage records of one resource per run, and
+-- idx_rated_usage_record of engine migration 7 their rated records. A usage
+-- record starts at a state change, so the records from since on are the run's.
+-- name: SumStateRunRatedByPeriod :many
+SELECT sr.ord::bigint AS ord, ru.period_from, r.currency, sum(r.amount)::numeric AS amount
+FROM ROWS FROM (unnest(sqlc.arg('clouds')::text[]), unnest(sqlc.arg('resource_ids')::text[]),
+                unnest(sqlc.arg('since')::timestamptz[]))
+     WITH ORDINALITY AS sr(cloud, resource_id, since, ord)
+JOIN usage_records u
+  ON u.run_id = ANY(sqlc.arg('run_ids')::uuid[])
+ AND u.cloud = sr.cloud
+ AND u.resource_type = sqlc.arg('resource_type')
+ AND u.resource_id = sr.resource_id
+ AND u.from_ts >= sr.since
+JOIN rated_records r ON r.usage_record_id = u.id
+JOIN runs ru ON ru.id = u.run_id
+GROUP BY sr.ord, ru.period_from, r.currency
+ORDER BY sr.ord, ru.period_from, r.currency;
+
+-- What the given cost snapshots stored of each state run, per state run and
+-- period. A row counts only where the snapshot saw the resource in the same
+-- state and the state's run began no earlier than since, so the row is the
+-- state run's and not an older one's. The arrays are those of the query above,
+-- with the states beside them.
+-- name: ListStateRunSnapshotAmounts :many
+SELECT sr.ord::bigint AS ord, c.period_from, c.amount, c.currency
+FROM ROWS FROM (unnest(sqlc.arg('clouds')::text[]), unnest(sqlc.arg('resource_ids')::text[]),
+                unnest(sqlc.arg('states')::text[]), unnest(sqlc.arg('since')::timestamptz[]))
+     WITH ORDINALITY AS sr(cloud, resource_id, state, since, ord)
+JOIN cost_snapshot_resources c
+  ON (c.period_from, c.as_of) IN (SELECT unnest(sqlc.arg('snapshot_period_froms')::timestamptz[]),
+                                         unnest(sqlc.arg('snapshot_as_ofs')::timestamptz[]))
+ AND c.resource_type = sqlc.arg('resource_type')
+ AND c.cloud = sr.cloud
+ AND c.resource_id = sr.resource_id
+ AND c.state = sr.state
+ AND c.state_from >= sr.since
+ORDER BY sr.ord, c.period_from;

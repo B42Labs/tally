@@ -11,6 +11,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const earliestRatedPeriod = `-- name: EarliestRatedPeriod :one
+SELECT min(period_from)::timestamptz
+FROM (SELECT period_from FROM runs
+      WHERE kind = 'regular' AND status IN ('completed', 'finalized')
+      UNION ALL
+      SELECT period_from FROM cost_snapshots) rated
+`
+
+// The first period the engine rated, by a completed or finalized regular run,
+// the runs ListRegularRunPeriods reads, or by a cost snapshot. A run that
+// failed or was left running by a killed process rated nothing the walk can
+// read, and a billing period nothing prices is recorded before the engine
+// refuses it and has neither, so none of them moves the start. The aggregate
+// answers over empty tables too, with one NULL row.
+func (q *Queries) EarliestRatedPeriod(ctx context.Context) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, earliestRatedPeriod)
+	var column_1 pgtype.Timestamptz
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getExportableRun = `-- name: GetExportableRun :one
 SELECT id, period_from, period_to, kind, corrects_run_id, pricing_version,
        status, clouds, stats, started_at, completed_at
@@ -471,6 +492,155 @@ func (q *Queries) ListRatedRecordsPage(ctx context.Context, arg ListRatedRecords
 	return items, nil
 }
 
+const listRegularRunPeriods = `-- name: ListRegularRunPeriods :many
+SELECT DISTINCT ON (period_from) id, period_from, period_to
+FROM runs
+WHERE kind = 'regular'
+  AND status IN ('completed', 'finalized')
+  AND period_to <= $1::timestamptz
+ORDER BY period_from, started_at DESC, id
+`
+
+type ListRegularRunPeriodsRow struct {
+	ID         pgtype.UUID
+	PeriodFrom pgtype.Timestamptz
+	PeriodTo   pgtype.Timestamptz
+}
+
+// The run each billing period's rated cost of one resource is read from: the
+// newest regular run that completed or was finalized, per period, among the
+// periods that ended by now. The last condition leaves out a forecast run of
+// the running month, which bills every live resource to the month's end.
+func (q *Queries) ListRegularRunPeriods(ctx context.Context, now pgtype.Timestamptz) ([]ListRegularRunPeriodsRow, error) {
+	rows, err := q.db.Query(ctx, listRegularRunPeriods, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRegularRunPeriodsRow
+	for rows.Next() {
+		var i ListRegularRunPeriodsRow
+		if err := rows.Scan(&i.ID, &i.PeriodFrom, &i.PeriodTo); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listResourceSnapshotPeriods = `-- name: ListResourceSnapshotPeriods :many
+SELECT s.period_from, s.as_of
+FROM cost_snapshots s
+WHERE EXISTS (SELECT 1
+              FROM cost_snapshot_resources r
+              WHERE r.period_from = s.period_from
+                AND r.as_of = s.as_of
+                AND r.resource_type = $1)
+ORDER BY s.period_from, s.as_of
+`
+
+type ListResourceSnapshotPeriodsRow struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+}
+
+// The cost snapshots that hold per-resource rows of one resource type. The
+// engine keeps them on the newest snapshot of a period alone, which the order
+// puts last.
+func (q *Queries) ListResourceSnapshotPeriods(ctx context.Context, resourceType string) ([]ListResourceSnapshotPeriodsRow, error) {
+	rows, err := q.db.Query(ctx, listResourceSnapshotPeriods, resourceType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListResourceSnapshotPeriodsRow
+	for rows.Next() {
+		var i ListResourceSnapshotPeriodsRow
+		if err := rows.Scan(&i.PeriodFrom, &i.AsOf); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStateRunSnapshotAmounts = `-- name: ListStateRunSnapshotAmounts :many
+SELECT sr.ord::bigint AS ord, c.period_from, c.amount, c.currency
+FROM ROWS FROM (unnest($1::text[]), unnest($2::text[]),
+                unnest($3::text[]), unnest($4::timestamptz[]))
+     WITH ORDINALITY AS sr(cloud, resource_id, state, since, ord)
+JOIN cost_snapshot_resources c
+  ON (c.period_from, c.as_of) IN (SELECT unnest($5::timestamptz[]),
+                                         unnest($6::timestamptz[]))
+ AND c.resource_type = $7
+ AND c.cloud = sr.cloud
+ AND c.resource_id = sr.resource_id
+ AND c.state = sr.state
+ AND c.state_from >= sr.since
+ORDER BY sr.ord, c.period_from
+`
+
+type ListStateRunSnapshotAmountsParams struct {
+	Clouds              []string
+	ResourceIds         []string
+	States              []string
+	Since               []pgtype.Timestamptz
+	SnapshotPeriodFroms []pgtype.Timestamptz
+	SnapshotAsOfs       []pgtype.Timestamptz
+	ResourceType        string
+}
+
+type ListStateRunSnapshotAmountsRow struct {
+	Ord        int64
+	PeriodFrom pgtype.Timestamptz
+	Amount     pgtype.Numeric
+	Currency   string
+}
+
+// What the given cost snapshots stored of each state run, per state run and
+// period. A row counts only where the snapshot saw the resource in the same
+// state and the state's run began no earlier than since, so the row is the
+// state run's and not an older one's. The arrays are those of the query above,
+// with the states beside them.
+func (q *Queries) ListStateRunSnapshotAmounts(ctx context.Context, arg ListStateRunSnapshotAmountsParams) ([]ListStateRunSnapshotAmountsRow, error) {
+	rows, err := q.db.Query(ctx, listStateRunSnapshotAmounts,
+		arg.Clouds,
+		arg.ResourceIds,
+		arg.States,
+		arg.Since,
+		arg.SnapshotPeriodFroms,
+		arg.SnapshotAsOfs,
+		arg.ResourceType,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStateRunSnapshotAmountsRow
+	for rows.Next() {
+		var i ListStateRunSnapshotAmountsRow
+		if err := rows.Scan(
+			&i.Ord,
+			&i.PeriodFrom,
+			&i.Amount,
+			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStatementTotals = `-- name: ListStatementTotals :many
 SELECT project_id, total, currency
 FROM project_statements
@@ -544,6 +714,76 @@ func (q *Queries) ListStatementsPage(ctx context.Context, arg ListStatementsPage
 			&i.Document,
 			&i.Total,
 			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumStateRunRatedByPeriod = `-- name: SumStateRunRatedByPeriod :many
+SELECT sr.ord::bigint AS ord, ru.period_from, r.currency, sum(r.amount)::numeric AS amount
+FROM ROWS FROM (unnest($1::text[]), unnest($2::text[]),
+                unnest($3::timestamptz[]))
+     WITH ORDINALITY AS sr(cloud, resource_id, since, ord)
+JOIN usage_records u
+  ON u.run_id = ANY($4::uuid[])
+ AND u.cloud = sr.cloud
+ AND u.resource_type = $5
+ AND u.resource_id = sr.resource_id
+ AND u.from_ts >= sr.since
+JOIN rated_records r ON r.usage_record_id = u.id
+JOIN runs ru ON ru.id = u.run_id
+GROUP BY sr.ord, ru.period_from, r.currency
+ORDER BY sr.ord, ru.period_from, r.currency
+`
+
+type SumStateRunRatedByPeriodParams struct {
+	Clouds       []string
+	ResourceIds  []string
+	Since        []pgtype.Timestamptz
+	RunIds       []pgtype.UUID
+	ResourceType string
+}
+
+type SumStateRunRatedByPeriodRow struct {
+	Ord        int64
+	PeriodFrom pgtype.Timestamptz
+	Currency   string
+	Amount     pgtype.Numeric
+}
+
+// What the given runs rated of each state run since it began, per state run,
+// period and currency. The state runs arrive as parallel arrays, and ord is a
+// state run's position in them, counted from 1. ROWS FROM is the form the
+// multi-argument unnest expands to, which sqlc's catalog does not carry.
+// idx_usage_resource reaches the usage records of one resource per run, and
+// idx_rated_usage_record of engine migration 7 their rated records. A usage
+// record starts at a state change, so the records from since on are the run's.
+func (q *Queries) SumStateRunRatedByPeriod(ctx context.Context, arg SumStateRunRatedByPeriodParams) ([]SumStateRunRatedByPeriodRow, error) {
+	rows, err := q.db.Query(ctx, sumStateRunRatedByPeriod,
+		arg.Clouds,
+		arg.ResourceIds,
+		arg.Since,
+		arg.RunIds,
+		arg.ResourceType,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SumStateRunRatedByPeriodRow
+	for rows.Next() {
+		var i SumStateRunRatedByPeriodRow
+		if err := rows.Scan(
+			&i.Ord,
+			&i.PeriodFrom,
+			&i.Currency,
+			&i.Amount,
 		); err != nil {
 			return nil, err
 		}
