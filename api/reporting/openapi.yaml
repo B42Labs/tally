@@ -1969,6 +1969,160 @@ paths:
         "500":
           $ref: "#/components/responses/Problem"
 
+  /api/v1/reports/unattached-volumes:
+    get:
+      operationId: listUnattachedVolumes
+      summary: List the volumes that stay unattached
+      description: >-
+        Serves the OpenStack volumes whose state is neither `in-use` nor
+        deleted and has held since `as_of` minus `min_days` days or earlier,
+        one item per volume. `state_since` is the instant the current state
+        began, so a change between two unattached states, `available` to
+        `error` for example, starts the count again. A volume whose
+        `state_since` is not known yet, which is a row the background pass of
+        `tally-reporting` has not reached since an upgrade, is left out until
+        it is. The order is `(cloud, resource_id)` ascending.
+
+        One call answers one page. `items` carries the volumes, and
+        `next_cursor` is what the next call passes as `cursor`; a null
+        `next_cursor` is the end of the walk.
+
+        `costs` holds the base rated amounts of the volume since
+        `state_since`, one per currency, before the discounts and kickbacks a
+        statement applies, and `cost_through` is the instant they reach. The
+        months are read from the engine's completed or finalized regular runs
+        and, for a month without one, from the newest cost snapshot of that
+        month: last month's closing snapshot or the running month's latest.
+        The sum starts at the month of `state_since`, or at the first month
+        the engine rated, by a run or a cost snapshot, when that is later, and
+        the first month with neither a run nor a snapshot ends the sum. A
+        billing period the engine recorded and no pricing model priced has no
+        run, so it moves no start. A deployment without
+        `TALLY_REPORTING_ENGINE_DB_URL` answers every volume with `costs: []`
+        and `cost_through: null`.
+
+        The answer carries rated cost, which has no project-scoped view, so
+        this operation takes a `read_all` token and a project token is
+        answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Serve only the volumes of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Serve only the volumes of this project, named the way its cloud
+            names it.
+          schema:
+            type: string
+        - name: min_days
+          in: query
+          description: >-
+            How many days the state of a volume has held at least. Leaving it
+            out applies the deployment's
+            `TALLY_REPORTING_UNATTACHED_VOLUME_DAYS`, and the answer names the
+            value applied either way.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 3650
+        - name: limit
+          in: query
+          description: How many items one page carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of unattached volumes.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnattachedVolumeList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/reports/unattached-volumes/projects:
+    get:
+      operationId: listUnattachedVolumeProjects
+      summary: Sum the volumes that stay unattached per project
+      description: >-
+        Serves what the volumes of `listUnattachedVolumes` add up to, one item
+        per cloud and project: how many there are, their summed `size_gb`, and
+        their costs per currency. A volume without a `size_gb` adds nothing
+        to the size. The order is `(cloud, project_id)` ascending.
+
+        The answer is not paginated, and it sums at most 10,000 volumes. A
+        request that more volumes match is answered 422
+        (`urn:tally:error:result_too_large`) rather than with a short sum, and
+        naming a cloud or a project is what narrows it.
+
+        The answer carries rated cost, which has no project-scoped view, so
+        this operation takes a `read_all` token and a project token is
+        answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Sum only the volumes of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Sum only the volumes of this project, named the way its cloud names
+            it.
+          schema:
+            type: string
+        - name: min_days
+          in: query
+          description: >-
+            How many days the state of a volume has held at least. Leaving it
+            out applies the deployment's
+            `TALLY_REPORTING_UNATTACHED_VOLUME_DAYS`, and the answer names the
+            value applied either way.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 3650
+      responses:
+        "200":
+          description: The sums, one item per project.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnattachedVolumeProjectList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
   # This route is not part of the public API: the other Tally components call it
   # with the shared internal token. It is described here because the request
   # validator refuses a path the contract does not carry, so leaving it out
@@ -2094,7 +2248,7 @@ components:
         type: string
 
   parameters:
-    # The seven paginated lists declare this parameter verbatim, so it lives
+    # The eight paginated lists declare this parameter verbatim, so it lives
     # here once: the wording a caller reads about the cursor's opacity is the
     # same on every list, and it stays that way.
     Cursor:
@@ -3713,6 +3867,165 @@ components:
           description: >-
             Where the next page starts, passed back as `cursor`. It is null on
             the last page.
+
+    UnattachedVolume:
+      type: object
+      description: >-
+        One volume whose state is not the attached one and has held for at
+        least the threshold, with what the engine rated of it since.
+      required:
+        - cloud
+        - project_id
+        - resource_id
+        - state
+        - state_since
+        - unattached_seconds
+        - size_gb
+        - volume_type
+        - costs
+        - cost_through
+      properties:
+        cloud:
+          type: string
+          description: The installation the volume lives in.
+        project_id:
+          type: string
+          description: The project that owns the volume.
+        resource_id:
+          type: string
+          description: The volume as its cloud names it.
+        state:
+          type: string
+          description: The current state of the volume, available for example.
+        state_since:
+          type: string
+          format: date-time
+          description: The instant the current state began.
+        unattached_seconds:
+          type: integer
+          description: >-
+            How long the current state has held, in whole seconds: `as_of`
+            minus `state_since`.
+        size_gb:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The `size_gb` the volume last reported. It is null when its size
+            carries no number under that member.
+        volume_type:
+          type: string
+          nullable: true
+          description: >-
+            The `type` the volume last reported. It is null when its size
+            carries no string under that member.
+        costs:
+          type: array
+          description: >-
+            The base rated amounts of the volume since `state_since`, one per
+            currency and ordered by currency. It is the empty array when
+            nothing was rated or no engine database is configured.
+          items:
+            $ref: "#/components/schemas/StateRunAmount"
+        cost_through:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            The exclusive end of what `costs` covers. It is null when not even
+            the month the sum starts at is covered, or when no engine database
+            is configured.
+
+    UnattachedVolumeList:
+      type: object
+      description: One page of unattached volumes.
+      required: [items, next_cursor, min_days, as_of]
+      properties:
+        items:
+          type: array
+          description: The volumes of this page, ordered by cloud and resource id.
+          items:
+            $ref: "#/components/schemas/UnattachedVolume"
+        next_cursor:
+          type: string
+          nullable: true
+          description: >-
+            Where the next page starts, passed back as `cursor`. It is null on
+            the last page.
+        min_days:
+          type: integer
+          description: >-
+            The threshold applied: the request's `min_days`, or the
+            deployment's setting when the request names none.
+        as_of:
+          type: string
+          format: date-time
+          description: The instant the ages of this page are measured at.
+
+    UnattachedVolumeProject:
+      type: object
+      description: What the unattached volumes of one project add up to.
+      required: [cloud, project_id, volumes, size_gb, costs]
+      properties:
+        cloud:
+          type: string
+          description: The installation the project lives in.
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        volumes:
+          type: integer
+          description: How many unattached volumes the project holds.
+        size_gb:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The sum of their `size_gb`. A volume without one adds nothing.
+        costs:
+          type: array
+          description: >-
+            The sum of their `costs`, one per currency and ordered by currency.
+          items:
+            $ref: "#/components/schemas/StateRunAmount"
+
+    UnattachedVolumeProjectList:
+      type: object
+      description: The unattached volumes summed per project.
+      required: [items, min_days, as_of]
+      properties:
+        items:
+          type: array
+          description: The sums, ordered by cloud and project id.
+          items:
+            $ref: "#/components/schemas/UnattachedVolumeProject"
+        min_days:
+          type: integer
+          description: >-
+            The threshold applied: the request's `min_days`, or the
+            deployment's setting when the request names none.
+        as_of:
+          type: string
+          format: date-time
+          description: The instant the ages are measured at.
+
+    StateRunAmount:
+      type: object
+      description: A sum of base rated amounts in one currency.
+      required: [currency, amount]
+      properties:
+        currency:
+          type: string
+          description: The currency of `amount`.
+        amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The sum.
 
     Rollup:
       type: object

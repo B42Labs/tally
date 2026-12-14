@@ -244,6 +244,25 @@ func TestAuthDispatch(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("puts the unattached-volume report behind a credential", func(t *testing.T) {
+		for _, tc := range []struct{ pattern, path string }{
+			{pattern: unattachedVolumesRoute, path: "/api/v1/reports/unattached-volumes?min_days=90"},
+			{pattern: unattachedVolumeProjectsRoute, path: "/api/v1/reports/unattached-volumes/projects"},
+		} {
+			t.Run(tc.pattern, func(t *testing.T) {
+				ran := false
+				handler := dispatchOn(t, http.MethodGet, tc.pattern, &ran)
+
+				rec := serve(handler, httptest.NewRequest(http.MethodGet, tc.path, nil))
+
+				assertChallenged(t, rec)
+				if ran {
+					t.Error("the handler ran for a request carrying no credential")
+				}
+			})
+		}
+	})
 }
 
 // dispatchOn mounts the dispatch middleware on one chi route the way the
