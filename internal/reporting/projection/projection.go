@@ -270,6 +270,10 @@ func Replay(ctx context.Context, tx pgx.Tx, key Key, m *metrics.Metrics) error {
 // where the next one starts. A size or project change inside one state splits
 // an interval and keeps the run; a gap, which a delete followed by a later
 // create leaves, ends it.
+//
+// The engine's trailingStateRuns in internal/engine/runs applies the same rule
+// to the metering drafts of a cost snapshot, and the unattached-volume report
+// prices a state run only while the two agree.
 func trailingRunStart(intervals []timeline.Interval) time.Time {
 	first := len(intervals) - 1
 	for first > 0 {

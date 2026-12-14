@@ -133,6 +133,10 @@ type Options struct {
 	// VM answers the metricsql counter sources. It is nil unless
 	// Counters.HasMetricsQL() reports that any source needs it.
 	VM counters.Querier
+	// ToDateResourceTypes are the resource types RateToDate stores a row per
+	// live resource for, with what its current state run was rated. An empty
+	// list stores none. Execute and Correct do not read it.
+	ToDateResourceTypes []string
 }
 
 // Result is what one call to Execute did.

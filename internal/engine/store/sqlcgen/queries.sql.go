@@ -104,6 +104,18 @@ type CreateCorrectionDeltasParams struct {
 	Currency      string
 }
 
+type CreateCostSnapshotResourcesParams struct {
+	PeriodFrom   pgtype.Timestamptz
+	AsOf         pgtype.Timestamptz
+	ResourceType string
+	Cloud        string
+	ResourceID   string
+	State        string
+	StateFrom    pgtype.Timestamptz
+	Amount       pgtype.Numeric
+	Currency     string
+}
+
 type CreateCostSnapshotTotalsParams struct {
 	PeriodFrom pgtype.Timestamptz
 	AsOf       pgtype.Timestamptz
@@ -181,6 +193,27 @@ type DeleteSupersededCostSnapshotsParams struct {
 // two of them.
 func (q *Queries) DeleteSupersededCostSnapshots(ctx context.Context, arg DeleteSupersededCostSnapshotsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSupersededCostSnapshots, arg.PeriodFrom, arg.AsOf)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteSupersededSnapshotResources = `-- name: DeleteSupersededSnapshotResources :execrows
+DELETE FROM cost_snapshot_resources
+WHERE period_from = $1
+  AND as_of < $2
+`
+
+type DeleteSupersededSnapshotResourcesParams struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+}
+
+// Removes the per-resource amounts of every older snapshot of a period, a
+// midnight included: only the newest snapshot of a period keeps them.
+func (q *Queries) DeleteSupersededSnapshotResources(ctx context.Context, arg DeleteSupersededSnapshotResourcesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSupersededSnapshotResources, arg.PeriodFrom, arg.AsOf)
 	if err != nil {
 		return 0, err
 	}

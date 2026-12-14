@@ -55,6 +55,18 @@ type CostSnapshot struct {
 	ComputedAt     pgtype.Timestamptz
 }
 
+type CostSnapshotResource struct {
+	PeriodFrom   pgtype.Timestamptz
+	AsOf         pgtype.Timestamptz
+	ResourceType string
+	Cloud        string
+	ResourceID   string
+	State        string
+	StateFrom    pgtype.Timestamptz
+	Amount       pgtype.Numeric
+	Currency     string
+}
+
 type CostSnapshotTotal struct {
 	PeriodFrom pgtype.Timestamptz
 	AsOf       pgtype.Timestamptz

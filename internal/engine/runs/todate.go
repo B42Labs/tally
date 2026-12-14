@@ -38,6 +38,12 @@ type ToDateResult struct {
 // each statement totals as a cost snapshot: the cost of a running month so far,
 // which the budget and cost anomaly alerts of the Reporting API read.
 //
+// Beside the totals, the snapshot stores one row per live resource of the
+// types opts.ToDateResourceTypes names: the state it is in at asOf, the instant
+// that state began within the rated interval, and what its usage from then on
+// was rated. The unattached-volume report of the Reporting API reads them. An
+// empty list stores none.
+//
 // opts.PeriodFrom and opts.PeriodTo name the billing month, and asOf has to lie
 // in (PeriodFrom, PeriodTo]; any other instant is refused before anything is
 // read. The model is the one that prices the month, and the interval
@@ -50,9 +56,10 @@ type ToDateResult struct {
 // lock: none of the tables a run writes is touched, and the snapshot's own
 // write is idempotent. That write is one transaction. A snapshot another
 // process stored first under the same period and instant is left as it is and
-// reported with Stored false. Otherwise the totals are written, the older
-// snapshots of the period that do not lie on a UTC midnight are deleted, and so
-// is every snapshot older than snapshotRetention.
+// reported with Stored false. Otherwise the totals and the per-resource rows
+// are written, the per-resource rows of every older snapshot of the period are
+// deleted, the older snapshots of the period that do not lie on a UTC midnight
+// are deleted, and so is every snapshot older than snapshotRetention.
 //
 // Errors pass through as the passes return them: a period no model prices
 // wraps pricing.ErrNoModel, a resource that breaches an invariant is a
@@ -85,15 +92,17 @@ func RateToDate(
 	if err != nil {
 		return ToDateResult{}, err
 	}
-	_, built, err := rateMetered(upTo, model, metered, g, &discarded)
+	rated, built, err := rateMetered(upTo, model, metered, g, &discarded)
 	if err != nil {
 		return ToDateResult{}, err
 	}
 	if err := statements.CheckTotals(built.Statements); err != nil {
 		return ToDateResult{}, err
 	}
+	resources := trailingStateRuns(metered.Resources, rated, asOf, opts.ToDateResourceTypes)
 
-	stored, err := writeCostSnapshot(ctx, engine, opts.PeriodFrom, asOf, model.Version, built.Statements)
+	stored, err := writeCostSnapshot(ctx, engine, opts.PeriodFrom, asOf, model.Version, built.Statements,
+		resources, rated.Currency)
 	if err != nil {
 		return ToDateResult{}, err
 	}
@@ -105,14 +114,17 @@ func RateToDate(
 	}, nil
 }
 
-// writeCostSnapshot stores one cost snapshot and its totals in one
-// transaction, and reports false when the snapshot was stored already.
+// writeCostSnapshot stores one cost snapshot, its totals and its per-resource
+// rows in one transaction, and reports false when the snapshot was stored
+// already. Every resource amount is in currency.
 func writeCostSnapshot(
 	ctx context.Context,
 	engine *pgxpool.Pool,
 	periodFrom, asOf time.Time,
 	pricingVersion string,
 	sts []statements.Statement,
+	resources []stateRunAmount,
+	currency string,
 ) (bool, error) {
 	at := asOf.UTC().Format(time.RFC3339)
 	tx, err := engine.Begin(ctx)
@@ -160,6 +172,38 @@ func writeCostSnapshot(
 		if _, err := q.CreateCostSnapshotTotals(ctx, rows); err != nil {
 			return false, fmt.Errorf("writing the totals of the cost snapshot as of %s: %w", at, err)
 		}
+	}
+
+	if len(resources) > 0 {
+		rows := make([]sqlcgen.CreateCostSnapshotResourcesParams, 0, len(resources))
+		for _, r := range resources {
+			var amount pgtype.Numeric
+			if err := amount.Scan(r.Amount.StringFixed(2)); err != nil {
+				return false, fmt.Errorf("writing the cost snapshot amount of %s: %w", name(r.Resource), err)
+			}
+			rows = append(rows, sqlcgen.CreateCostSnapshotResourcesParams{
+				PeriodFrom:   timestamptz(periodFrom),
+				AsOf:         timestamptz(asOf),
+				ResourceType: r.Resource.ResourceType,
+				Cloud:        r.Resource.Cloud,
+				ResourceID:   r.Resource.ResourceID,
+				State:        r.State,
+				StateFrom:    timestamptz(r.StateFrom),
+				Amount:       amount,
+				Currency:     currency,
+			})
+		}
+		if _, err := q.CreateCostSnapshotResources(ctx, rows); err != nil {
+			return false, fmt.Errorf("writing the per-resource amounts of the cost snapshot as of %s: %w", at, err)
+		}
+	}
+	// Only the newest snapshot of a period keeps its per-resource rows, a
+	// midnight's included: no reader looks at an older one.
+	if _, err := q.DeleteSupersededSnapshotResources(ctx, sqlcgen.DeleteSupersededSnapshotResourcesParams{
+		PeriodFrom: timestamptz(periodFrom),
+		AsOf:       timestamptz(asOf),
+	}); err != nil {
+		return false, fmt.Errorf("deleting the per-resource amounts the cost snapshot as of %s replaces: %w", at, err)
 	}
 
 	if _, err := q.DeleteSupersededCostSnapshots(ctx, sqlcgen.DeleteSupersededCostSnapshotsParams{

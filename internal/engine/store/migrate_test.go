@@ -33,6 +33,7 @@ var wantTables = []string{
 	"adjustment_records",
 	"billing_periods",
 	"correction_deltas",
+	"cost_snapshot_resources",
 	"cost_snapshot_totals",
 	"cost_snapshots",
 	"pricing_models",
@@ -56,8 +57,13 @@ var consoleReaderTables = []string{
 	"usage_records",
 }
 
-// costSnapshotTables are the two tables migration 0006 creates.
-var costSnapshotTables = []string{"cost_snapshot_totals", "cost_snapshots"}
+// costSnapshotTables are the two tables migration 0006 creates and the one
+// migration 0007 creates, sorted.
+var costSnapshotTables = []string{"cost_snapshot_resources", "cost_snapshot_totals", "cost_snapshots"}
+
+// belowSnapshotResources is the version below migration 0007, the one that
+// creates the per-resource amounts of a cost snapshot.
+const belowSnapshotResources = 6
 
 // belowCostSnapshots is the version below migration 0006, the one that creates
 // the cost snapshot tables.
@@ -71,13 +77,14 @@ const belowConsoleReaderRole = 2
 // creates the Reporting API's reader role.
 const belowReportingReaderRole = 3
 
-// reportingReaderTables is what migrations 0004 and 0006 grant the Reporting
-// API's reader role SELECT on, sorted: every table of the schema but
+// reportingReaderTables is what migrations 0004, 0006 and 0007 grant the
+// Reporting API's reader role SELECT on, sorted: every table of the schema but
 // pricing_models, which no operation of the API serves.
 var reportingReaderTables = []string{
 	"adjustment_records",
 	"billing_periods",
 	"correction_deltas",
+	"cost_snapshot_resources",
 	"cost_snapshot_totals",
 	"cost_snapshots",
 	"project_statements",
@@ -114,7 +121,7 @@ func TestMigrate(t *testing.T) {
 		defer s.Close()
 
 		if tables := publicTables(t, s); !slices.Equal(tables, wantTables) {
-			t.Errorf("tables = %v, want the ten of the schema %v", tables, wantTables)
+			t.Errorf("tables = %v, want the eleven of the schema %v", tables, wantTables)
 		}
 		// The role is there from the database the container was migrated with,
 		// so this chain met it already created and has to grant all the same.
@@ -164,7 +171,7 @@ func TestMigrate(t *testing.T) {
 		}
 	})
 
-	t.Run("the chain gives the Reporting API's reader role SELECT on nine tables and nothing else", func(t *testing.T) {
+	t.Run("the chain gives the Reporting API's reader role SELECT on ten tables and nothing else", func(t *testing.T) {
 		// The role the Reporting API reads through, without a login of its own:
 		// tally-engine ensure-reporting-role makes tally_reporting a member of it.
 		var canLogin bool
@@ -200,7 +207,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowCostSnapshots, err)
 		}
-		if want := []int64{6}; !slices.Equal(rolledBack, want) {
+		if want := []int64{7, 6}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowCostSnapshots, rolledBack, want)
 		}
 		if tables := publicTables(t, db.Store); !slices.Equal(tables, consoleReaderTables) {
@@ -211,11 +218,47 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{6}; !slices.Equal(applied, want) {
+		if want := []int64{6, 7}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
 			t.Errorf("tables after migrating up again = %v, want %v", tables, wantTables)
+		}
+		assertReportingReaderGrants(t, db.Store)
+	})
+
+	t.Run("a rollback to 6 drops the per-resource amounts and their index", func(t *testing.T) {
+		const index = "idx_rated_usage_record"
+		if !indexExists(t, db.Store, index) {
+			t.Fatalf("the chain left no %s", index)
+		}
+
+		rolledBack, err := store.MigrateDownTo(t.Context(), db.URL, belowSnapshotResources)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowSnapshotResources, err)
+		}
+		if want := []int64{7}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowSnapshotResources, rolledBack, want)
+		}
+		if tables := publicTables(t, db.Store); slices.Contains(tables, "cost_snapshot_resources") {
+			t.Errorf("tables after the rollback = %v, want cost_snapshot_resources dropped", tables)
+		}
+		if indexExists(t, db.Store, index) {
+			t.Errorf("%s survived the rollback to %d", index, belowSnapshotResources)
+		}
+
+		applied, err := store.Migrate(t.Context(), db.URL)
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		if want := []int64{7}; !slices.Equal(applied, want) {
+			t.Errorf("Migrate() = %v, want %v", applied, want)
+		}
+		if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
+			t.Errorf("tables after migrating up again = %v, want %v", tables, wantTables)
+		}
+		if !indexExists(t, db.Store, index) {
+			t.Errorf("%s is missing after migrating up again", index)
 		}
 		assertReportingReaderGrants(t, db.Store)
 	})
@@ -519,7 +562,7 @@ func TestMigrateUpWithoutTheReportingReaderRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate() error = %v, want the grant skipped for the role that is gone", err)
 	}
-	if want := []int64{6}; !slices.Equal(applied, want) {
+	if want := []int64{6, 7}; !slices.Equal(applied, want) {
 		t.Errorf("Migrate() = %v, want %v", applied, want)
 	}
 	if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
@@ -663,6 +706,89 @@ func waitForTheBlockedRoleCreation(t *testing.T, pool *pgxpool.Pool, done <-chan
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("no backend waited on the other transaction within 30s, so the call did not reach the role creation")
+}
+
+// TestMigrateUpToSnapshotResourcesDuringARun holds migration 0007 to building
+// its index before it creates the table that references cost_snapshots: while
+// the build waits for a run that writes rated_records, a tick of the release
+// still running stores its cost snapshot rather than waiting for the build.
+func TestMigrateUpToSnapshotResourcesDuringARun(t *testing.T) {
+	db := storetest.NewDB(t)
+	if _, err := store.MigrateDownTo(t.Context(), db.URL, belowSnapshotResources); err != nil {
+		t.Fatalf("MigrateDownTo(%d): %v", belowSnapshotResources, err)
+	}
+
+	// The write transaction of a run, which the index build waits for.
+	run, err := db.Store.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatalf("opening the run's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = run.Rollback(context.WithoutCancel(t.Context())) })
+	if _, err := run.Exec(t.Context(), "LOCK TABLE rated_records IN ROW EXCLUSIVE MODE"); err != nil {
+		t.Fatalf("locking rated_records the way a run's write does: %v", err)
+	}
+
+	migrated := make(chan error, 1)
+	go func() {
+		_, err := store.Migrate(t.Context(), db.URL)
+		migrated <- err
+	}()
+	waitForTheBlockedIndexBuild(t, db.Store, migrated)
+
+	tick, err := db.Store.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatalf("opening the tick's transaction: %v", err)
+	}
+	if _, err := tick.Exec(t.Context(), "SET LOCAL lock_timeout = '2s'"); err != nil {
+		t.Fatalf("bounding the tick's wait: %v", err)
+	}
+	if _, err := tick.Exec(t.Context(),
+		`INSERT INTO cost_snapshots (period_from, as_of, pricing_version)
+		 VALUES ('2026-06-01T00:00:00Z', '2026-06-15T10:00:00Z', '2026-06')`); err != nil {
+		t.Errorf("storing a cost snapshot while migration 7 waits for a run: %v, want it stored", err)
+	}
+	if err := tick.Rollback(t.Context()); err != nil {
+		t.Fatalf("ending the tick's transaction: %v", err)
+	}
+
+	if err := run.Rollback(t.Context()); err != nil {
+		t.Fatalf("ending the run's transaction: %v", err)
+	}
+	select {
+	case err := <-migrated:
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil once the run ended", err)
+		}
+	case <-time.After(raceTimeout):
+		t.Fatal("Migrate() did not return after the run ended")
+	}
+}
+
+// waitForTheBlockedIndexBuild returns once the build of idx_rated_usage_record
+// waits on a lock. A migration that returned instead fails the test with its
+// error, and so does a wait of raceTimeout.
+func waitForTheBlockedIndexBuild(t *testing.T, s *store.Store, done <-chan error) {
+	t.Helper()
+
+	deadline := time.Now().Add(raceTimeout)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("the migration returned %v before it waited on the run", err)
+		default:
+		}
+		var blocked int
+		if err := s.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FROM pg_stat_activity
+			 WHERE wait_event_type = 'Lock' AND query LIKE '%CREATE INDEX idx_rated_usage_record%'`).Scan(&blocked); err != nil {
+			t.Fatalf("querying pg_stat_activity: %v", err)
+		}
+		if blocked > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the build of idx_rated_usage_record never waited on the run")
 }
 
 func TestMigrationStatus(t *testing.T) {
@@ -905,6 +1031,20 @@ func publicTables(t *testing.T, s *store.Store) []string {
 		t.Fatalf("reading the table names: %v", err)
 	}
 	return tables
+}
+
+// indexExists says whether the database s is opened on carries an index of
+// that name in the public schema.
+func indexExists(t *testing.T, s *store.Store, name string) bool {
+	t.Helper()
+
+	var exists bool
+	if err := s.Pool().QueryRow(t.Context(),
+		`SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1)`,
+		name).Scan(&exists); err != nil {
+		t.Fatalf("querying pg_indexes: %v", err)
+	}
+	return exists
 }
 
 // assertConsoleReaderGrants checks that tally_console_reader may read every

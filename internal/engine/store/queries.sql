@@ -328,6 +328,20 @@ ON CONFLICT (period_from, as_of) DO NOTHING;
 INSERT INTO cost_snapshot_totals (period_from, as_of, project_id, total, currency)
 VALUES ($1, $2, $3, $4, $5);
 
+-- What the current state run of each live resource of a listed type has been
+-- rated in one cost snapshot, over the COPY protocol like the totals.
+-- name: CreateCostSnapshotResources :copyfrom
+INSERT INTO cost_snapshot_resources (period_from, as_of, resource_type, cloud, resource_id,
+                                     state, state_from, amount, currency)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+
+-- Removes the per-resource amounts of every older snapshot of a period, a
+-- midnight included: only the newest snapshot of a period keeps them.
+-- name: DeleteSupersededSnapshotResources :execrows
+DELETE FROM cost_snapshot_resources
+WHERE period_from = sqlc.arg(period_from)
+  AND as_of < sqlc.arg(as_of);
+
 -- Removes the snapshots of a period that a newer one replaces. A snapshot at a
 -- UTC midnight stays: the cost per day of a project is the difference between
 -- two of them.
