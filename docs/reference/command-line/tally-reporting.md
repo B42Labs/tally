@@ -34,8 +34,9 @@ without restarting it.
 
 `GET /metrics` serves the Prometheus exposition, also without a credential.
 A deployment that sets `TALLY_METRICS_ENABLED` to `false` is answered 404 there,
-and neither the gauge refresher that keeps the projection counts current nor
-the one that writes the cost gauges runs.
+and none of the three gauge refreshers runs: the one that keeps the projection
+counts current, the one that writes the cost gauges, and the one that sums the
+unattached volumes.
 
 ## Startup
 
@@ -46,6 +47,14 @@ the server expects is
 [`tally-reporting-admin migrate`](/reference/command-line/tally-reporting-admin),
 so a schema change stays an operator's decision rather than a side effect of a
 pod restart.
+
+At start and then once an hour, a background pass fills `state_since` on the
+projection rows that carry none, the rows written before reporting migration
+14, by replaying their history. It runs whatever `TALLY_METRICS_ENABLED` says,
+and a pass that replayed a row logs `filled state_since` with the count it
+replayed and the count it left. A pass that fails logs
+`could not fill state_since` with its error and the count it replayed, and
+with the count it left when it got to count the rows.
 
 The clouds file `TALLY_REPORTING_CLOUDS_CONFIG` names is read once at startup
 rather than per sync run. Every configured cloud's adapter name and platform is

@@ -162,6 +162,43 @@ deployment that keeps these amounts from the network scrapes the route from
 inside the cluster only, which the base manifests do: their `HTTPRoute`
 publishes `/api/v1` alone.
 
+### Unattached-volume gauges
+
+The five `tally_unattached_` gauges sum the OpenStack volumes whose state is
+neither `in-use` nor deleted and has held for at least the threshold, per
+project. A third refresher writes them while `TALLY_METRICS_ENABLED` is `true`,
+on the interval `TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S` names, 900
+seconds by default, and it reads the same report as
+`GET /api/v1/reports/unattached-volumes`.
+
+- `tally_unattached_volumes` is how many such volumes a project holds, and
+  `tally_unattached_volume_size_gb` their summed `size_gb`. A volume whose
+  size carries no `size_gb` adds nothing to the size.
+- `tally_unattached_volume_cost` is the sum of their base rated amounts since
+  the state of each began, one series per currency, before the discounts and
+  kickbacks a statement applies. Without `TALLY_REPORTING_ENGINE_DB_URL` it
+  has no series.
+- `tally_unattached_volume_min_days` is
+  `TALLY_REPORTING_UNATTACHED_VOLUME_DAYS`, the threshold the three above are
+  counted under, 30 by default.
+- `tally_unattached_volume_projects_dropped` counts the projects the series
+  limit left out.
+
+`platform` is `openstack`. The labelled series carry at most 2,000 projects:
+above that, the projects with the most volumes are kept, ties broken by cloud
+and project id, and the rest are counted in
+`tally_unattached_volume_projects_dropped`. A `project_id` longer than 128
+characters is summed under `other`. A project whose last unattached volume is
+attached again or deleted loses its series on the next refresh.
+
+A refresh that fails, on either database, is logged as
+`could not refresh the unattached-volume gauges` and leaves every gauge as the
+last successful refresh wrote it.
+
+The route carries no credential, so the unattached capacity and its rated cost
+per project are readable by whatever can reach `/metrics`, as the cost gauges
+are.
+
 ## OpenStack collector
 
 <!-- refdoc:begin collector -->

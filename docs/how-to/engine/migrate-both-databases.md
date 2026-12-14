@@ -69,15 +69,22 @@ an operator runs by hand for a rollback or a repair.
    ```text
    applied migration 9
    applied migration 10
+   applied migration 11
+   applied migration 12
+   applied migration 13
+   applied migration 14
    ```
 
    A chain already at its head answers `nothing to apply`.
 
-   The chain goes before the image that expects it. Migration 9 takes the
+   The chain goes before the image that expects it. Migration 14 takes the
    reporting database to the version a Reporting API built from this tree
    requires, and that build's readiness check refuses a database below it, so
    rolling the image first leaves the new pods out of rotation until this
-   command has run.
+   command has run. It adds `state_since` to the projection empty, and the
+   Reporting API fills it on its first start after the upgrade, as
+   [report unattached volumes](/how-to/observability/report-unattached-volumes#wait-for-state-since)
+   shows.
 
 2. Point the engine at its own database and apply the engine chain:
 
@@ -91,6 +98,7 @@ an operator runs by hand for a rollback or a repair.
    applied migration 4
    applied migration 5
    applied migration 6
+   applied migration 7
    ```
 
 3. Create or update the console's login role. Write a password into a file only
@@ -114,7 +122,7 @@ an operator runs by hand for a rollback or a repair.
    The role is a member of `tally_console_reader`, which engine migration 3
    creates. The subcommand refuses a database below the chain's head before it
    creates anything, with
-   `the database is on schema version 3, this build needs 6: run tally-engine migrate`
+   `the database is on schema version 3, this build needs 7: run tally-engine migrate`
    on a database at version 3.
 
 4. Create or update the Reporting API's login role the same way, with a
@@ -134,7 +142,9 @@ an operator runs by hand for a rollback or a repair.
    `tally_reporting_reader`, which engine migration 4 creates and grants
    `SELECT` on the seven tables a run's rated cost is read from. Migration 6
    grants it `SELECT` on the two tables the cost of the running month is read
-   from, `cost_snapshots` and `cost_snapshot_totals`. Keep the file:
+   from, `cost_snapshots` and `cost_snapshot_totals`, and migration 7 on
+   `cost_snapshot_resources`, which the unattached-volume report reads. Keep
+   the file:
    the Reporting API's `TALLY_REPORTING_ENGINE_DB_URL` carries the same
    password, as the
    [Reporting API settings](/reference/configuration/tally-reporting) page
@@ -166,25 +176,35 @@ an operator runs by hand for a rollback or a repair.
 
 A rollback runs the `Down` direction of every migration above the target, and
 those directions drop what their `Up` created. `tally-engine migrate-down-to 1`
-first runs the down of `migrations/engine/0006_cost_snapshots.sql`, which is
+first runs the down of `migrations/engine/0007_cost_snapshot_resources.sql`,
+which drops `cost_snapshot_resources` and `idx_rated_usage_record`: what the
+current state of each volume cost in its month so far, and the index the
+Reporting API reaches the rated records of one volume through. The block in
+step 2 restores the rows from the dump. The next tick would store them again
+for the running month only: last month's closing snapshot is not rated again,
+and without its rows the cost of an unattached volume stops at the end of the
+month before until last month's run exists. It then runs the down of
+`migrations/engine/0006_cost_snapshots.sql`, which is
 `DROP TABLE` of `cost_snapshot_totals` and `cost_snapshots`: the cost of the
 running month so far and the snapshots of the last 40 UTC midnights. The
 `migrate` that follows re-creates both empty, and a tick rates only today's
 midnight and the current interval, so the past midnights are never rated
 again and `TallyProjectCostAnomaly` has no trend until five days of midnights
 have accrued. The block in step 2 restores `cost_snapshots` and then
-`cost_snapshot_totals` from the dump taken first: in that order because the
-totals reference the snapshots, and before the CronJob resumes, so no tick has
-stored a snapshot that collides with a dumped one. The archive puts the totals
-first, and the foreign key would refuse every one of them, so the two `grep`
-calls write a list file that names the snapshots first, and `pg_restore -L`
-loads the tables in the order of that file. `--single-transaction` commits both
-tables at once. The Reporting API reads them while the block runs and keeps
-what it read of the newest snapshot until a tick stores a newer one, so a
-snapshot it read before its totals arrived would report no cost for any project
-until then. A restore that fails rolls both tables back to empty, and a dump
-without either table makes its `grep` exit 1, which stops the block before the
-restore. The rollback then runs the down of
+`cost_snapshot_totals` and `cost_snapshot_resources` from the dump taken first:
+in that order because the totals and the per-resource rows reference the
+snapshots, and before the CronJob resumes, so no tick has stored a snapshot
+that collides with a dumped one. The archive puts the totals and the
+per-resource rows first, and the foreign key would refuse every one of them,
+so the three `grep` calls write a list file that names the snapshots first, and
+`pg_restore -L` loads the tables in the order of that file.
+`--single-transaction` commits the three tables at once. The Reporting API
+reads them while the block runs and keeps what it read of the newest snapshot
+until a tick stores a newer one, so a snapshot it read before its totals
+arrived would report no cost for any project until then. A restore that fails
+rolls the three tables back to empty, and a dump that lacks one of them makes
+its `grep` exit 1, which stops the block before the restore. The rollback then
+runs the down of
 `migrations/engine/0005_correction_deltas_page_index.sql`,
 which drops the index the Reporting API pages a correction's deltas through, and
 then the downs of `migrations/engine/0004_reporting_reader_role.sql` and
@@ -250,6 +270,8 @@ says the rows are gone. The dump taken first is what they come back from.
        | grep ' TABLE DATA public cost_snapshots ' > cost-snapshots.list
      pg_restore -l engine-pre-rollback.dump \
        | grep ' TABLE DATA public cost_snapshot_totals ' >> cost-snapshots.list
+     pg_restore -l engine-pre-rollback.dump \
+       | grep ' TABLE DATA public cost_snapshot_resources ' >> cost-snapshots.list
      pg_restore --data-only --single-transaction -L cost-snapshots.list \
        -d 'postgres://tally@db.internal:5432/tally_engine?sslmode=require' \
        engine-pre-rollback.dump
@@ -260,6 +282,7 @@ says the rows are gone. The dump taken first is what they come back from.
    ```text
    cronjob.batch/tally-engine patched
    a tick is still there (tally-engine-29354280); waiting at 2026-07-09T14:22:00Z
+   rolled back migration 7
    rolled back migration 6
    rolled back migration 5
    rolled back migration 4
@@ -270,6 +293,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 4
    applied migration 5
    applied migration 6
+   applied migration 7
    cronjob.batch/tally-engine patched
    ```
 
@@ -351,6 +375,7 @@ says the rows are gone. The dump taken first is what they come back from.
    cronjob.batch/tally-engine patched
    deployment.apps/reporting-api scaled
    pod/reporting-api-7d9f4c8b5c-2xk9v condition met
+   rolled back migration 14
    rolled back migration 13
    rolled back migration 12
    rolled back migration 11
@@ -359,6 +384,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 11
    applied migration 12
    applied migration 13
+   applied migration 14
    deployment.apps/reporting-api scaled
    cronjob.batch/tally-engine patched
    ```
@@ -408,10 +434,17 @@ says the rows are gone. The dump taken first is what they come back from.
    operator registered or edited. The `migrate` after it seeds the deleted ones
    again, so the block needs no step of its own for them.
 
+   The down of `migrations/reporting/0014_current_resources_state_since.sql`
+   drops `state_since` and the trigger that keeps it from going stale. The
+   `migrate` after it adds the column back empty, and the Reporting API fills
+   it again when the `trap` scales the Deployment up: the pass that runs at
+   start replays every row, and the unattached-volume report leaves a volume
+   out until the pass has reached it.
+
    The `migrate-status` check refuses a chain that is not at its head, because
    a rerun of a block that stopped would lose the names. Each down commits on
-   its own, so a down of 10 that aborts leaves 13, 12 and 11 rolled back, and
-   `migrate-down-to` reports a `partial migration error` without a
+   its own, so a down of 10 that aborts leaves 14, 13, 12 and 11 rolled back,
+   and `migrate-down-to` reports a `partial migration error` without a
    `rolled back migration` line. `size-names.dump` is then the only copy of the
    names, and a rerun would write both dumps over from the rolled-back
    database. Finish a block that stopped in `migrate-down-to` or after it by
@@ -447,14 +480,15 @@ says the rows are gone. The dump taken first is what they come back from.
    ```
 
    ```text
-   migration 12 applied
    migration 13 applied
+   migration 14 applied
    migration 1 applied
    migration 2 applied
    migration 3 applied
    migration 4 applied
    migration 5 applied
    migration 6 applied
+   migration 7 applied
    ```
 
 2. A rollback prints one `rolled back migration <n>` line per migration it
