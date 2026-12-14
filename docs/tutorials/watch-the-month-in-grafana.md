@@ -1,14 +1,14 @@
 ---
 title: Watch the month in Grafana
-description: Open the dev cluster's Grafana as an anonymous viewer, point its four dashboards at the simulated cloud and the simulated month, and find the one alert the dev stack fires by design.
+description: Open the dev cluster's Grafana as an anonymous viewer, point its five dashboards at the simulated cloud and the simulated month, and find the one alert the dev stack fires by design.
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-15 from commit 7f3bb36 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Watch the month in Grafana
 
-In this lesson you open the Grafana the cluster runs, point its four dashboards
+In this lesson you open the Grafana the cluster runs, point its five dashboards
 at the simulated cloud and at the simulated month, read what each of them
 shows, and find the one alert the dev stack fires by design in vmalert and in
 Alertmanager.
@@ -33,8 +33,10 @@ This lesson takes about 5 minutes.
   make -s ca > tally-ca.crt
   ```
 
-- The dashboards read only what lesson 2 wrote, the events and the pushed
-  series, so the engine's run of lesson 3 changes nothing on them.
+- Four of the dashboards read only what lesson 2 wrote, the events and the
+  pushed series. The fifth, `Tally / Unattached Volumes`, prices the volumes
+  from the engine's run of lesson 3, and the Reporting API sums it every 15
+  minutes, so its cost panels fill at most 15 minutes after that run.
 
 ## Open Grafana
 
@@ -69,13 +71,14 @@ This lesson takes about 5 minutes.
    [install the Grafana dashboards](/how-to/observability/install-the-grafana-dashboards)
    covers a deployment with logins.
 
-   Go to the folder `Tally`. It carries four dashboards, `Tally / Fleet
-   Overview`, `Tally / Ingestion Health`, `Tally / Project Drilldown` and
-   `Tally / Reconciliation Drift`, in the order the folder lists them, and
+   Go to the folder `Tally`. It carries five dashboards, `Tally / Fleet
+   Overview`, `Tally / Ingestion Health`, `Tally / Project Drilldown`,
+   `Tally / Reconciliation Drift` and `Tally / Unattached Volumes`, in the
+   order the folder lists them, and
    [Grafana dashboards](/reference/observability/dashboards) names every panel
    and the expression it reads.
 
-3. Read the same four through the API:
+3. Read the same five through the API:
 
    ```sh
    curl --cacert tally-ca.crt 'https://grafana.tally.127-0-0-1.nip.io:8443/api/search?type=dash-db' | jq '.[] | {folderTitle, title, uid}'
@@ -86,10 +89,11 @@ This lesson takes about 5 minutes.
    {"folderTitle":"Tally","title":"Tally / Ingestion Health","uid":"tally-ingestion-health"}
    {"folderTitle":"Tally","title":"Tally / Project Drilldown","uid":"tally-project-drilldown"}
    {"folderTitle":"Tally","title":"Tally / Reconciliation Drift","uid":"tally-reconciliation-drift"}
+   {"folderTitle":"Tally","title":"Tally / Unattached Volumes","uid":"tally-unattached-volumes"}
    ```
 
    The call carries no credential, so this is the anonymous viewer again. The
-   four titles and the four uids have to match. A 401 page in the browser or
+   five titles and the five uids have to match. A 401 page in the browser or
    here means anonymous access is off, which is not the dev overlay.
 
 ## Set the cloud and the month
@@ -117,9 +121,9 @@ This lesson takes about 5 minutes.
    Every dashboard file carries `"timezone": "utc"`, so both ranges are read in
    UTC and no time zone setting is needed.
 
-## Read the four dashboards
+## Read the five dashboards
 
-The four read one store from four angles, and each of them narrows to what the
+The five read one store from five angles, and each of them narrows to what the
 `cloud` variable is set to. What you see on them:
 
 - `Tally / Fleet Overview`, the fleet the events built. It counts the resources
@@ -139,8 +143,13 @@ The four read one store from four angles, and each of them narrows to what the
 - `Tally / Reconciliation Drift`, what a sync against the cloud's own API
   changed. It draws the resources reconciled by action, the sync errors, and
   the sync runs by status, beside a text panel on how to read the three.
+- `Tally / Unattached Volumes`, the volumes nobody uses. It counts the
+  volumes that are neither attached nor deleted and have stayed so for longer
+  than a threshold, sums their capacity and what the engine rated of them
+  since, lists the projects with the most of both, and draws the capacity over
+  time.
 
-Which panels carry a value in this lesson and which stay empty is what the four
+Which panels carry a value in this lesson and which stay empty is what the five
 steps below say, and each of them names the time range its panels need.
 
 1. `Tally / Fleet Overview`. With `Last 3 hours`, `Resources by type and state`
@@ -148,8 +157,8 @@ steps below say, and each of them names the time range its panels need.
    10 floating IPs `active`, 6 images `active`, 4 load balancers `active`,
    3 volume snapshots `available`, and 3 volume backups `available`.
    Deleted resources are left out.
-   `Resource count trend` draws the same counts as lines that jump once, when
-   the month went out, and `Clouds reporting` is 1.
+   `Resource count trend` draws the same counts as lines that climb to them
+   while the month went out, and `Clouds reporting` is 1.
 
    With the July range, `Projects (OpenStack)` is 6 and `Top 10 projects by
    instance count` lists the six tenant ids, four of them at 3 instances at the
@@ -170,7 +179,7 @@ steps below say, and each of them names the time range its panels need.
    collector of the compose stack, which the `openstack-collector` job scrapes
    by its alias on the `kind` network while the stack runs. Both carry the
    legend `os-sim tally-openstack-collector:8080`. They rose while the month
-   went out, by 89 events and about five seconds on the run, and both read 0
+   went out, by 28 events and about six seconds on the run, and both read 0
    once the outbox has drained. `Projection replays` draws nothing.
 
    `Scrape health` lists six targets. `reporting-api`, `otel-collector`,
@@ -203,6 +212,27 @@ steps below say, and each of them names the time range its panels need.
    says how to read them once one does.
    [Reconcile the simulated cloud](/how-to/simulator/reconcile-the-simulated-cloud)
    runs that loop against this same stack.
+
+5. `Tally / Unattached Volumes`. Set its `Reporting API` textbox to
+   `https://api.tally.127-0-0-1.nip.io:8443`, as on Project Drilldown.
+
+   With `Last 3 hours`, `Unattached volumes` is 15, the 15 volumes `available`
+   of Fleet Overview: each of them has held its state since a day in July,
+   further back than the 30 days `Threshold in days` shows. `Unattached
+   capacity` reads 970 GB, `Rated cost since unattached` 46.31, a sum in EUR,
+   and `Projects left out` 0. `Projects by unattached capacity` lists four
+   tenants, `005be5adeef3d87e280d03d9d57c38b4` first with 520 GB, and
+   `Projects by rated cost` lists the same four, that tenant first at 20.43.
+   `Unattached capacity trend` draws one line, `os-sim`, that ends at 970 GB.
+
+   The cost is what the run of lesson 3 rated of each volume from the instant
+   its state began, and it ends with July: no run covers August, so the sum
+   stops there. A row of either table links to
+   `https://api.tally.127-0-0-1.nip.io:8443/api/v1/reports/unattached-volumes?cloud=os-sim&project_id=005be5adeef3d87e280d03d9d57c38b4`
+   for its project, which answers 401 for the reason the link of Project
+   Drilldown does. `curl` with the token of lesson 1 lists the 12 volumes of
+   that tenant from the same URL, each with `cost_through`
+   `2026-08-01T00:00:00Z`.
 
 A panel reading `No data` where a value is named above has the wrong one of the
 two time ranges, or the `cloud` variable is not on `os-sim`, or the July range
