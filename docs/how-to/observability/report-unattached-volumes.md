@@ -124,7 +124,7 @@ the [metrics](/reference/observability/metrics#unattached-volume-gauges) page.
      ],
      "next_cursor": "WyJvcy1wcm9kLWV1MSIsIjBiOGUyYzFhLTVkM2YtNGU3YS05YzZiLTJmMWQwZThhN2I2YyJd",
      "min_days": 90,
-     "as_of": "2026-12-11T13:30:00Z"
+     "as_of": "2026-12-11T13:30:00.231791283Z"
    }
    ```
 
