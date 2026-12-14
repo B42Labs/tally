@@ -80,6 +80,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ToDateIntervalHours != 1 {
 		t.Errorf("ToDateIntervalHours = %d, want 1", cfg.ToDateIntervalHours)
 	}
+	if want := []string{"volume"}; !slices.Equal(cfg.ToDateResourceTypes, want) {
+		t.Errorf("ToDateResourceTypes = %q, want %q", cfg.ToDateResourceTypes, want)
+	}
 }
 
 func TestLoadResolvesFileSecrets(t *testing.T) {
@@ -441,6 +444,42 @@ func TestToDateIntervalHours(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestToDateResourceTypes(t *testing.T) {
+	t.Run("an explicitly empty value stores no row", func(t *testing.T) {
+		setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_RESOURCE_TYPES": ""})
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if cfg.ToDateResourceTypes == nil || len(cfg.ToDateResourceTypes) != 0 {
+			t.Errorf("ToDateResourceTypes = %#v, want the empty list", cfg.ToDateResourceTypes)
+		}
+	})
+
+	t.Run("a named list replaces the default", func(t *testing.T) {
+		setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_RESOURCE_TYPES": "volume,volume_snapshot"})
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if want := []string{"volume", "volume_snapshot"}; !slices.Equal(cfg.ToDateResourceTypes, want) {
+			t.Errorf("ToDateResourceTypes = %q, want %q", cfg.ToDateResourceTypes, want)
+		}
+	})
+
+	t.Run("a stray comma is rejected", func(t *testing.T) {
+		setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_RESOURCE_TYPES": "volume,,image"})
+
+		_, err := config.Load()
+		want := `TALLY_ENGINE_TO_DATE_RESOURCE_TYPES: "volume,,image" must not contain an empty resource type`
+		if err == nil || err.Error() != want {
+			t.Errorf("Load() error = %v, want %q", err, want)
+		}
+	})
 }
 
 func TestCounterSourcesExplicitEmpty(t *testing.T) {
