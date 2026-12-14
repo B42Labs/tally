@@ -109,6 +109,27 @@ Title `Tally / Reconciliation Drift`, uid `tally-reconciliation-drift`.
 | Sync errors | `timeseries` | `sum by (cloud) (increase(tally_sync_errors_total{cloud=~"$cloud"}[1h]))` |
 | Sync runs by status | `stat` | `sum by (cloud, status) (increase(tally_sync_runs_total{cloud=~"$cloud"}[6h]))` |
 | Drift interpretation | `text` | none |
+
+### `unattached-volumes.json`
+
+Title `Tally / Unattached Volumes`, uid `tally-unattached-volumes`.
+
+| Variable | Multi | Query |
+| --- | --- | --- |
+| `platform` | yes | `label_values(tally_current_resources, platform)` |
+| `cloud` | yes | `label_values(tally_current_resources{platform=~"$platform"}, cloud)` |
+| `api_base` | no | `https://api.tally.example.com` |
+
+| Panel | Type | Expression |
+| --- | --- | --- |
+| Unattached volumes | `stat` | `sum(tally_unattached_volumes{platform=~"$platform", cloud=~"$cloud"})` |
+| Unattached capacity | `stat` | `sum(tally_unattached_volume_size_gb{platform=~"$platform", cloud=~"$cloud"})` |
+| Rated cost since unattached | `stat` | `sum by (currency) (tally_unattached_volume_cost{platform=~"$platform", cloud=~"$cloud"})` |
+| Threshold in days | `stat` | `tally_unattached_volume_min_days` |
+| Projects left out | `stat` | `tally_unattached_volume_projects_dropped` |
+| Projects by unattached capacity | `table` | `topk(25, sum by (cloud, project_id) (tally_unattached_volume_size_gb{platform=~"$platform", cloud=~"$cloud"}))` |
+| Projects by rated cost | `table` | `topk(25, sum by (cloud, project_id, currency) (tally_unattached_volume_cost{platform=~"$platform", cloud=~"$cloud"}))` |
+| Unattached capacity trend | `timeseries` | `sum by (cloud) (tally_unattached_volume_size_gb{platform=~"$platform", cloud=~"$cloud"})` |
 <!-- refdoc:end dashboards -->
 
 ## What each panel needs
