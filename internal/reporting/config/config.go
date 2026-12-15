@@ -133,12 +133,14 @@ type Config struct {
 	DBMaxConns int32 `env:"TALLY_REPORTING_DB_MAX_CONNS" envDefault:"10"`
 	// EngineDBURL is the connection string of the engine database, as the
 	// login role tally_reporting, which may only select. It is optional: a
-	// deployment that leaves it empty serves no rated cost, and the run and
-	// billing-period operations answer 404. Supports the *_FILE convention.
+	// deployment that leaves it empty serves no rated cost and no pricing
+	// model, and the run, billing-period and pricing operations answer 404.
+	// Supports the *_FILE convention.
 	EngineDBURL string `env:"TALLY_REPORTING_ENGINE_DB_URL"`
 	// EngineDBMaxConns bounds the pool on the engine database, for the reason
 	// DBMaxConns bounds its own. It is small because every request it serves
-	// is one read of a finished run.
+	// is one read: of a finished run, of the cost snapshots, or of the pricing
+	// model that rates a period.
 	EngineDBMaxConns int32 `env:"TALLY_REPORTING_ENGINE_DB_MAX_CONNS" envDefault:"4"`
 	// AuthMode is "enforced" or "disabled". Disabled short-circuits every
 	// authentication middleware and exists for development and tests only.

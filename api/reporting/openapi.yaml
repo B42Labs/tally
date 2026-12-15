@@ -19,8 +19,8 @@ info:
     Event ingestion, resource inventory, and usage reporting for Tally.
     This document covers the health probes, event ingestion, the queries over
     events, resources, and lifecycles, the statistics derived from them, the
-    resource-type registry, the project registry, dead-letter review, and the
-    projection rebuild.
+    resource-type registry, the project registry, dead-letter review, the
+    pricing rates and price estimates, and the projection rebuild.
 
 paths:
   /healthz:
@@ -2123,6 +2123,151 @@ paths:
         "500":
           $ref: "#/components/responses/Problem"
 
+  /api/v1/pricing/rates:
+    get:
+      operationId: getPricingRates
+      summary: Read the rates of the pricing model
+      description: >-
+        Serves the rates of the pricing model that rates one billing period:
+        per platform and resource type, the price of every dimension and the
+        state and type modifiers. Platforms are ordered by name, resource types
+        by name inside a platform, dimensions in the order the model lists
+        them, and modifiers by name. `platform` and `resource_type` narrow the
+        answer by equality, and a filter nothing matches is answered
+        `resource_types: []`.
+
+        A billing period is a UTC calendar month. `at`, or the server clock
+        when the request leaves it out, is resolved to the month it falls in,
+        in UTC, and the version whose `valid_from` is at or before the start
+        of that month rates it, so a version valid from an instant inside a
+        month prices the month after. A month no stored version prices is
+        answered 404 with the detail `no pricing model is valid for this
+        period`.
+
+        Any API token reads this operation: it takes the `project` role,
+        because a price list has no project to scope it by, and every token
+        reads every platform the model prices. The model is read from the
+        engine database, through a role that may only select. A deployment
+        that does not set `TALLY_REPORTING_ENGINE_DB_URL` answers 404 with the
+        detail `this deployment serves no pricing model`, and an engine
+        database below engine migration 8 is answered 500.
+      security:
+        - apiToken: []
+      parameters:
+        - name: at
+          in: query
+          description: >-
+            An instant of the billing month whose rates to serve. Leaving it
+            out serves the month the server clock is in.
+          schema:
+            type: string
+            format: date-time
+        - name: platform
+          in: query
+          description: Serve only the resource types of this platform.
+          schema:
+            type: string
+        - name: resource_type
+          in: query
+          description: Serve only the resource types of this name.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The rates of the period.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PricingRates"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/pricing/estimates:
+    post:
+      operationId: estimatePrice
+      summary: Estimate the monthly price of one resource
+      description: >-
+        Prices one resource held in `state` and at the quantities of `usage`
+        over the whole of one billing period, 672 to 744 hours, at the rates
+        `getPricingRates` serves for that period. The answer names the period
+        in `period_from` and `period_to`. The engine's own metering and rating
+        code computes it, so the estimate is the amount a billing run rates
+        for the same resource held over the same month. It is a list price:
+        the base rated amount, before the discounts, surcharges and kickbacks
+        a statement applies.
+
+        `usage` carries the quantities the model prices, under their metric
+        names: `vcpus`, `ram_gb` and `disk_gb` for a flavor, `size_gb` and
+        `type` for a volume, nothing for a floating IP. A member no dimension
+        prices is ignored, a priced metric the usage leaves out is rated at
+        0.00 and still listed, and a counter dimension is rated from the
+        quantity the usage carries under its metric. `type` selects a type
+        modifier and `state` a state modifier, and a state or a type the model
+        names no modifier for is rated unmodified. The usage is not held to
+        the size schema registered for the resource type. Every amount is
+        rounded to two places, and `total` is the sum of the rounded amounts.
+
+        A resource type the model does not price on the platform is answered
+        422 with an error at `body.resource_type`. A usage that carries
+        `minutes` or `count`, which the engine derives, a member a dimension or
+        the type modifier reads no value from, and a negative quantity are
+        answered 422 with an error at `body.usage.<member>`.
+
+        A billing period is a UTC calendar month. `at`, or the server clock
+        when the request leaves it out, is resolved to the month it falls in,
+        in UTC, and the version whose `valid_from` is at or before the start
+        of that month rates it. A month no stored version prices is answered
+        404 with the detail `no pricing model is valid for this period`.
+
+        Any API token reads this operation: it takes the `project` role,
+        because a price list has no project to scope it by. A deployment that
+        does not set `TALLY_REPORTING_ENGINE_DB_URL` answers 404 with the
+        detail `this deployment serves no pricing model`, and an engine
+        database below engine migration 8 is answered 500.
+      security:
+        - apiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EstimateRequest"
+      responses:
+        "200":
+          description: The price of the resource over the period.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Estimate"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
   # This route is not part of the public API: the other Tally components call it
   # with the shared internal token. It is described here because the request
   # validator refuses a path the contract does not carry, so leaving it out
@@ -4099,6 +4244,236 @@ components:
         currency:
           type: string
           description: The currency of `total`.
+
+    PricingRates:
+      type: object
+      description: The rates of the pricing model that rates one billing period.
+      required: [pricing_version, valid_from, currency, period_from, period_to, resource_types]
+      properties:
+        pricing_version:
+          type: string
+          description: The version of the model, 2026-03 for example.
+        valid_from:
+          type: string
+          format: date-time
+          description: The instant the version became valid.
+        currency:
+          type: string
+          description: The currency every price of the model is quoted in.
+        period_from:
+          type: string
+          format: date-time
+          description: The inclusive start of the billing period the rates price.
+        period_to:
+          type: string
+          format: date-time
+          description: The exclusive end of that period.
+        resource_types:
+          type: array
+          description: >-
+            One entry per platform and resource type the model prices, ordered
+            by platform and then by resource type. It is the empty array when
+            the filters match none.
+          items:
+            $ref: "#/components/schemas/PricedResourceType"
+
+    PricedResourceType:
+      type: object
+      description: What one resource type of one platform costs.
+      required: [platform, resource_type, dimensions, state_modifiers, type_modifiers]
+      properties:
+        platform:
+          type: string
+          description: The platform, openstack for example.
+        resource_type:
+          type: string
+          description: The resource type, instance for example.
+        dimensions:
+          type: array
+          description: >-
+            The priced metrics, in the order the model lists them, which is the
+            order an estimate and a statement list their amounts in.
+          items:
+            $ref: "#/components/schemas/PricedDimension"
+        state_modifiers:
+          type: array
+          description: >-
+            The factors a `time_gauge` amount is multiplied by in a named
+            state, ordered by name, each at the four places a state is billed
+            at. A state the list does not name is rated unmodified. It is the
+            empty array when the model sets none.
+          items:
+            $ref: "#/components/schemas/PriceModifier"
+        type_modifiers:
+          type: array
+          description: >-
+            The factors a `time_gauge` amount is multiplied by for the `type`
+            a usage carries, ordered by name. A type the list does not name is
+            rated unmodified. It is the empty array when the model sets none.
+          items:
+            $ref: "#/components/schemas/PriceModifier"
+
+    PricedDimension:
+      type: object
+      description: >-
+        One priced metric of a resource type. A `time_gauge` dimension carries
+        `price_per_unit_hour`, a `counter` dimension `price_per_unit`.
+      required: [metric, type]
+      properties:
+        metric:
+          type: string
+          description: The usage member the dimension is rated from.
+        type:
+          type: string
+          enum: [time_gauge, counter]
+          description: >-
+            `time_gauge` is rated per unit and hour held, `counter` per unit
+            measured.
+        price_per_unit_hour:
+          type: number
+          x-go-type: money.Exact
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What one unit costs per hour, at every digit the model carries.
+        price_per_unit:
+          type: number
+          x-go-type: money.Exact
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What one unit costs, at every digit the model carries.
+
+    PriceModifier:
+      type: object
+      description: The factor one state or one type is rated at.
+      required: [name, factor]
+      properties:
+        name:
+          type: string
+          description: The state or the type, shutoff or hdd for example.
+        factor:
+          type: number
+          x-go-type: money.Exact
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The factor: a state modifier at the four places it is billed at, a
+            type modifier at every digit the model carries.
+
+    EstimateRequest:
+      type: object
+      additionalProperties: false
+      description: The resource to price over one billing period.
+      required: [platform, resource_type]
+      properties:
+        platform:
+          type: string
+          minLength: 1
+          description: The platform the resource lives on, openstack for example.
+        resource_type:
+          type: string
+          minLength: 1
+          description: The resource type, instance for example.
+        state:
+          type: string
+          description: >-
+            The state the resource holds over the period, active for example.
+            Leaving it out rates the resource unmodified by any state.
+        usage:
+          type: object
+          additionalProperties: true
+          maxProperties: 32
+          description: >-
+            The quantities the resource holds over the period, under the metric
+            names of the pricing model, and its `type` where the model sets
+            type modifiers. Leaving it out is the empty object.
+        at:
+          type: string
+          format: date-time
+          description: >-
+            An instant of the billing month to price. Leaving it out prices
+            the month the server clock is in.
+
+    Estimate:
+      type: object
+      description: What one resource costs over one billing period.
+      required:
+        - platform
+        - resource_type
+        - pricing_version
+        - currency
+        - period_from
+        - period_to
+        - state_modifier
+        - dimensions
+        - total
+      properties:
+        platform:
+          type: string
+          description: The platform of the request.
+        resource_type:
+          type: string
+          description: The resource type of the request.
+        state:
+          type: string
+          description: The state of the request, absent where it named none.
+        pricing_version:
+          type: string
+          description: The version of the model the estimate was rated with.
+        currency:
+          type: string
+          description: The currency of every amount.
+        period_from:
+          type: string
+          format: date-time
+          description: The inclusive start of the billing period priced.
+        period_to:
+          type: string
+          format: date-time
+          description: The exclusive end of that period.
+        state_modifier:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The factor the state was rated at, 1.0000 where the model names
+            none for it.
+        dimensions:
+          type: array
+          description: >-
+            One amount per priced metric, in the order the model lists them.
+          items:
+            $ref: "#/components/schemas/EstimateDimension"
+        total:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The sum of the amounts of `dimensions`.
+
+    EstimateDimension:
+      type: object
+      description: What one priced metric costs over the period.
+      required: [metric, quantity, amount]
+      properties:
+        metric:
+          type: string
+          description: The metric, vcpus for example.
+        quantity:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The quantity the amount was rated from, 0.0000 where the usage
+            carries none.
+        amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: What the metric costs, rounded to two places.
 
     # The schemas from here to the end of the rated cost describe bytes the
     # engine renders, which the API serves unchanged. Each declares the members

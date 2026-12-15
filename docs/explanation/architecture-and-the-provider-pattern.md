@@ -91,11 +91,13 @@ The arrow out of the engine database runs the other way, and it is a read as
 well. `tally-reporting` serves the rated cost of a run, its statements, credit
 notes, settlement, rated records and deltas, by reading the rows the engine
 wrote over a second connection, as the login role `tally_reporting`. That role
-is a member of `tally_reporting_reader`, which engine migration 4 grants
-`SELECT` on the seven tables a run's cost is read from and nothing else, so the
-engine stays the only writer of its database and the API holds no copy of what
-it serves. A document the API serves is the one `tally-engine export` writes
-from the same rows.
+is a member of `tally_reporting_reader`. Engine migrations 4, 6 and 7 grant
+that role `SELECT` on the tables a run's cost and the cost snapshots are read
+from, and migration 8 on `pricing_models`, which the rates and the price
+estimate of the API read. It is granted nothing else, so the engine stays the
+only writer of its database and the API holds no copy of what it serves. A
+document the API serves is the one `tally-engine export` writes from the same
+rows.
 
 The metrics path has two halves. A platform that exposes a Prometheus endpoint
 is scraped by VictoriaMetrics directly. A platform that pushes instead sends

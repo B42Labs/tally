@@ -72,8 +72,9 @@ type modifier struct {
 	Value decimal.Decimal
 }
 
-// pricing lists the imported catalog versions. The page reads the engine
-// database alone: the Reporting API knows nothing about what anything costs.
+// pricing lists the imported catalog versions. The page reads every stored
+// version with its import time from the engine database, which an operator
+// needs; the Reporting API serves only the version that rates one period.
 func (h *handlers) pricing(w http.ResponseWriter, r *http.Request) {
 	var src sources
 

@@ -445,6 +445,62 @@ The request body is `application/json`, a [ProjectRefreshRequest](/reference/api
 | `404` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
+### `GET /api/v1/pricing/rates`
+
+Read the rates of the pricing model
+
+Serves the rates of the pricing model that rates one billing period: per platform and resource type, the price of every dimension and the state and type modifiers. Platforms are ordered by name, resource types by name inside a platform, dimensions in the order the model lists them, and modifiers by name. `platform` and `resource_type` narrow the answer by equality, and a filter nothing matches is answered `resource_types: []`.
+
+A billing period is a UTC calendar month. `at`, or the server clock when the request leaves it out, is resolved to the month it falls in, in UTC, and the version whose `valid_from` is at or before the start of that month rates it, so a version valid from an instant inside a month prices the month after. A month no stored version prices is answered 404 with the detail `no pricing model is valid for this period`.
+
+Any API token reads this operation: it takes the `project` role, because a price list has no project to scope it by, and every token reads every platform the model prices. The model is read from the engine database, through a role that may only select. A deployment that does not set `TALLY_REPORTING_ENGINE_DB_URL` answers 404 with the detail `this deployment serves no pricing model`, and an engine database below engine migration 8 is answered 500.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `at` | `query` | no | string, `date-time` | An instant of the billing month whose rates to serve. Leaving it out serves the month the server clock is in. |
+| `platform` | `query` | no | string | Serve only the resource types of this platform. |
+| `resource_type` | `query` | no | string | Serve only the resource types of this name. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The rates of the period. | [PricingRates](/reference/api/reporting-api-schemas#pricingrates) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `POST /api/v1/pricing/estimates`
+
+Estimate the monthly price of one resource
+
+Prices one resource held in `state` and at the quantities of `usage` over the whole of one billing period, 672 to 744 hours, at the rates `getPricingRates` serves for that period. The answer names the period in `period_from` and `period_to`. The engine's own metering and rating code computes it, so the estimate is the amount a billing run rates for the same resource held over the same month. It is a list price: the base rated amount, before the discounts, surcharges and kickbacks a statement applies.
+
+`usage` carries the quantities the model prices, under their metric names: `vcpus`, `ram_gb` and `disk_gb` for a flavor, `size_gb` and `type` for a volume, nothing for a floating IP. A member no dimension prices is ignored, a priced metric the usage leaves out is rated at 0.00 and still listed, and a counter dimension is rated from the quantity the usage carries under its metric. `type` selects a type modifier and `state` a state modifier, and a state or a type the model names no modifier for is rated unmodified. The usage is not held to the size schema registered for the resource type. Every amount is rounded to two places, and `total` is the sum of the rounded amounts.
+
+A resource type the model does not price on the platform is answered 422 with an error at `body.resource_type`. A usage that carries `minutes` or `count`, which the engine derives, a member a dimension or the type modifier reads no value from, and a negative quantity are answered 422 with an error at `body.usage.<member>`.
+
+A billing period is a UTC calendar month. `at`, or the server clock when the request leaves it out, is resolved to the month it falls in, in UTC, and the version whose `valid_from` is at or before the start of that month rates it. A month no stored version prices is answered 404 with the detail `no pricing model is valid for this period`.
+
+Any API token reads this operation: it takes the `project` role, because a price list has no project to scope it by. A deployment that does not set `TALLY_REPORTING_ENGINE_DB_URL` answers 404 with the detail `this deployment serves no pricing model`, and an engine database below engine migration 8 is answered 500.
+
+Security: `apiToken`
+
+The request body is `application/json`, an [EstimateRequest](/reference/api/reporting-api-schemas#estimaterequest).
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The price of the resource over the period. | [Estimate](/reference/api/reporting-api-schemas#estimate) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `413` | The request failed. The body says how. | `application/problem+json` | none |
+| `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
 ### `GET /api/v1/events`
 
 List stored events

@@ -97,9 +97,10 @@ type Options struct {
 	// from the deployment's configuration, so an operator can take the scrape
 	// route offline without rebuilding.
 	MetricsEnabled bool
-	// Costs reads rated cost out of the engine database for the run and
-	// billing-period operations. A nil value is a deployment that sets no
-	// TALLY_REPORTING_ENGINE_DB_URL, and those operations answer 404.
+	// Costs reads rated cost and the pricing model out of the engine database
+	// for the run, billing-period and pricing operations. A nil value is a
+	// deployment that sets no TALLY_REPORTING_ENGINE_DB_URL, and those
+	// operations answer 404.
 	Costs *costs.Store
 	// Unattached is the report the unattached-volume operations answer from.
 	// When nil, NewRouter builds one over Queries and Costs, the way Logger and

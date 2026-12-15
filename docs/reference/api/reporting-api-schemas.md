@@ -200,6 +200,45 @@ The billing period a document bills, both ends in UTC.
 | `from` | string, `date-time` | yes | The inclusive start of the period. |
 | `to` | string, `date-time` | yes | The exclusive end of the period. |
 
+### `Estimate`
+
+What one resource costs over one billing period.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `currency` | string | yes | The currency of every amount. |
+| `dimensions` | array of [EstimateDimension](#estimatedimension) | yes | One amount per priced metric, in the order the model lists them. |
+| `period_from` | string, `date-time` | yes | The inclusive start of the billing period priced. |
+| `period_to` | string, `date-time` | yes | The exclusive end of that period. |
+| `platform` | string | yes | The platform of the request. |
+| `pricing_version` | string | yes | The version of the model the estimate was rated with. |
+| `resource_type` | string | yes | The resource type of the request. |
+| `state` | string | no | The state of the request, absent where it named none. |
+| `state_modifier` | number | yes | The factor the state was rated at, 1.0000 where the model names none for it. |
+| `total` | number | yes | The sum of the amounts of `dimensions`. |
+
+### `EstimateDimension`
+
+What one priced metric costs over the period.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `amount` | number | yes | What the metric costs, rounded to two places. |
+| `metric` | string | yes | The metric, vcpus for example. |
+| `quantity` | number | yes | The quantity the amount was rated from, 0.0000 where the usage carries none. |
+
+### `EstimateRequest`
+
+The resource to price over one billing period.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | string, `date-time` | no | An instant of the billing month to price. Leaving it out prices the month the server clock is in. |
+| `platform` | string | yes | The platform the resource lives on, openstack for example. |
+| `resource_type` | string | yes | The resource type, instance for example. |
+| `state` | string | no | The state the resource holds over the period, active for example. Leaving it out rates the resource unmodified by any state. |
+| `usage` | object | no | The quantities the resource holds over the period, under the metric names of the pricing model, and its `type` where the model sets type modifiers. Leaving it out is the empty object. |
+
 ### `EventInput`
 
 One canonical event. The members below are described rather than constrained; the normative schema is roadmap/00-conventions.md section 4.
@@ -295,6 +334,51 @@ One half-open span `[from, to)` over which nothing billable about a resource cha
 | `size` | object | yes | The size the resource had over the interval. |
 | `state` | string | yes | The state the resource was in over the interval. |
 | `to` | string or null, `date-time` | yes | When the interval ends, the exclusive bound. It is null while the interval is open, which the last interval of a living resource is. |
+
+### `PriceModifier`
+
+The factor one state or one type is rated at.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `factor` | number | yes | The factor: a state modifier at the four places it is billed at, a type modifier at every digit the model carries. |
+| `name` | string | yes | The state or the type, shutoff or hdd for example. |
+
+### `PricedDimension`
+
+One priced metric of a resource type. A `time_gauge` dimension carries `price_per_unit_hour`, a `counter` dimension `price_per_unit`.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `metric` | string | yes | The usage member the dimension is rated from. |
+| `price_per_unit` | number | no | What one unit costs, at every digit the model carries. |
+| `price_per_unit_hour` | number | no | What one unit costs per hour, at every digit the model carries. |
+| `type` | `time_gauge`, `counter` | yes | `time_gauge` is rated per unit and hour held, `counter` per unit measured. |
+
+### `PricedResourceType`
+
+What one resource type of one platform costs.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `dimensions` | array of [PricedDimension](#priceddimension) | yes | The priced metrics, in the order the model lists them, which is the order an estimate and a statement list their amounts in. |
+| `platform` | string | yes | The platform, openstack for example. |
+| `resource_type` | string | yes | The resource type, instance for example. |
+| `state_modifiers` | array of [PriceModifier](#pricemodifier) | yes | The factors a `time_gauge` amount is multiplied by in a named state, ordered by name, each at the four places a state is billed at. A state the list does not name is rated unmodified. It is the empty array when the model sets none. |
+| `type_modifiers` | array of [PriceModifier](#pricemodifier) | yes | The factors a `time_gauge` amount is multiplied by for the `type` a usage carries, ordered by name. A type the list does not name is rated unmodified. It is the empty array when the model sets none. |
+
+### `PricingRates`
+
+The rates of the pricing model that rates one billing period.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `currency` | string | yes | The currency every price of the model is quoted in. |
+| `period_from` | string, `date-time` | yes | The inclusive start of the billing period the rates price. |
+| `period_to` | string, `date-time` | yes | The exclusive end of that period. |
+| `pricing_version` | string | yes | The version of the model, 2026-03 for example. |
+| `resource_types` | array of [PricedResourceType](#pricedresourcetype) | yes | One entry per platform and resource type the model prices, ordered by platform and then by resource type. It is the empty array when the filters match none. |
+| `valid_from` | string, `date-time` | yes | The instant the version became valid. |
 
 ### `Problem`
 

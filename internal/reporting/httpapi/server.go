@@ -47,9 +47,9 @@ type server struct {
 	metrics *metrics.Metrics
 	// metricsEnabled is whether the scrape route serves the instruments at all.
 	metricsEnabled bool
-	// costs is the read-only seam into the engine database the rated cost
-	// operations read through. A nil value is a deployment that serves no rated
-	// cost, which those operations answer 404.
+	// costs is the read-only seam into the engine database the rated cost and
+	// pricing operations read through. A nil value is a deployment that serves
+	// neither, which those operations answer 404.
 	costs *costs.Store
 	// unattached is the report the unattached-volume operations answer from.
 	// NewRouter never leaves it nil; without an engine database it prices
@@ -60,8 +60,9 @@ type server struct {
 	unattachedMinDays int
 	// now is the clock the project summary clips an open interval at, so that a
 	// window reaching into the future reports no time that has not been served
-	// yet, and the one the unattached-volume report measures ages at. It comes
-	// from Options.Now, which is what pins it in a test.
+	// yet, the one the unattached-volume report measures ages at, and the one
+	// the pricing operations resolve a billing period from when a request names
+	// no instant. It comes from Options.Now, which is what pins it in a test.
 	now func() time.Time
 }
 
