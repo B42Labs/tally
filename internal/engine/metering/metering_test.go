@@ -7,7 +7,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -702,12 +701,22 @@ func TestUsageRefusesAReservedSizeField(t *testing.T) {
 					withSize(size(t, `{"`+reserved+`":47,"vcpus":2}`))),
 			}
 
+			// The sentence is what a run's stats store as the violation
+			// detail, so it stays the same whichever type carries it.
+			sentence := `the size of the interval starting 2026-03-01T00:00:00Z carries the reserved usage field "` +
+				reserved + `"`
+
 			drafts, err := metering.MeterResource(history, periodFrom, periodTo)
 			if err == nil {
 				t.Fatalf("MeterResource() = %+v, want the reserved field refused", drafts)
 			}
-			if quoted := `"` + reserved + `"`; !strings.Contains(err.Error(), quoted) {
-				t.Errorf("MeterResource() error = %q, want it to name %s", err, quoted)
+			if err.Error() != sentence {
+				t.Errorf("MeterResource() error = %q, want %q", err, sentence)
+			}
+			var typed *metering.ReservedFieldError
+			if !errors.As(err, &typed) || typed.Field != reserved || !typed.Start.Equal(periodFrom) {
+				t.Errorf("MeterResource() error = %#v, want a *metering.ReservedFieldError naming %s at %s",
+					err, reserved, periodFrom)
 			}
 
 			// The same size read through the loop fails the pass too, as a
@@ -729,11 +738,95 @@ func TestUsageRefusesAReservedSizeField(t *testing.T) {
 			if len(violations) != 1 || violations[0].Invariant != metering.InvariantReservedUsageField {
 				t.Fatalf("violations = %+v, want one %s", violations, metering.InvariantReservedUsageField)
 			}
-			if quoted := `"` + reserved + `"`; !strings.Contains(violations[0].Detail, quoted) {
-				t.Errorf("violation detail = %q, want it to name %s", violations[0].Detail, quoted)
+			if violations[0].Detail != sentence {
+				t.Errorf("violation detail = %q, want %q", violations[0].Detail, sentence)
 			}
 		})
 	}
+}
+
+// TestPeriodDraft pins the draft of a resource held in one state and one size
+// over a whole period, which is what a price estimate is rated from. It is the
+// draft a run meters for a resource created before the period and untouched
+// in it, so an estimate cannot drift from what the run rates.
+func TestPeriodDraft(t *testing.T) {
+	flavor := func(t *testing.T) map[string]any {
+		return size(t, `{"vcpus":4,"ram_gb":8,"disk_gb":80,"flavor":"m1.large"}`)
+	}
+
+	t.Run("a whole month of one size", func(t *testing.T) {
+		got, err := metering.PeriodDraft("active", flavor(t), periodFrom, periodTo)
+		if err != nil {
+			t.Fatalf("PeriodDraft() error = %v, want nil", err)
+		}
+		if got.State != "active" || !got.FromTS.Equal(periodFrom) || !got.ToTS.Equal(periodTo) {
+			t.Errorf("draft = %s [%s, %s), want active over [%s, %s)",
+				got.State, got.FromTS, got.ToTS, periodFrom, periodTo)
+		}
+		if got.Seconds != 2678400 {
+			t.Errorf("Seconds = %d, want 2678400", got.Seconds)
+		}
+		encoded, err := json.Marshal(got.Usage)
+		if err != nil {
+			t.Fatalf("encoding the usage: %v", err)
+		}
+		expected := `{"count":1,"disk_gb":80,"flavor":"m1.large","minutes":44640.0000,"ram_gb":8,"vcpus":4}`
+		if string(encoded) != expected {
+			t.Errorf("usage = %s, want %s", encoded, expected)
+		}
+	})
+
+	t.Run("equals the draft MeterResource builds", func(t *testing.T) {
+		got, err := metering.PeriodDraft("active", flavor(t), periodFrom, periodTo)
+		if err != nil {
+			t.Fatalf("PeriodDraft() error = %v, want nil", err)
+		}
+		metered := meterResource(t, []event.Stored{
+			ev("e1", "compute.instance.create.end", utc(time.February, 10),
+				withState("active"), withSize(flavor(t))),
+		}, periodFrom, periodTo)
+		if len(metered) != 1 {
+			t.Fatalf("MeterResource() = %d drafts, want 1", len(metered))
+		}
+		// A period draft carries no project; everything else is the run's.
+		metered[0].ProjectID = ""
+		if !reflect.DeepEqual(got, metered[0]) {
+			t.Errorf("PeriodDraft() = %+v, want the draft MeterResource builds %+v", got, metered[0])
+		}
+	})
+
+	t.Run("a nil size", func(t *testing.T) {
+		got, err := metering.PeriodDraft("active", nil, periodFrom, periodTo)
+		if err != nil {
+			t.Fatalf("PeriodDraft() error = %v, want nil", err)
+		}
+		if keys := slices.Sorted(maps.Keys(got.Usage)); !slices.Equal(keys, []string{"count", "minutes"}) {
+			t.Errorf("usage keys = %v, want count and minutes alone", keys)
+		}
+	})
+
+	for _, reserved := range []string{"minutes", "count"} {
+		t.Run("a size carrying "+reserved, func(t *testing.T) {
+			got, err := metering.PeriodDraft("active", size(t, `{"`+reserved+`":1}`), periodFrom, periodTo)
+			var typed *metering.ReservedFieldError
+			if !errors.As(err, &typed) || typed.Field != reserved {
+				t.Fatalf("PeriodDraft() = %+v, %v, want a *metering.ReservedFieldError naming %s", got, err, reserved)
+			}
+		})
+	}
+
+	t.Run("a period with no length", func(t *testing.T) {
+		got, err := metering.PeriodDraft("active", flavor(t), periodFrom, periodFrom)
+		if err == nil {
+			t.Fatalf("PeriodDraft() = %+v, want an error", got)
+		}
+		if want := "the period beginning 2026-03-01T00:00:00Z has no length"; err.Error() != want {
+			t.Errorf("PeriodDraft() error = %q, want %q", err, want)
+		}
+		if !reflect.DeepEqual(got, metering.UsageDraft{}) {
+			t.Errorf("PeriodDraft() = %+v, want no draft", got)
+		}
+	})
 }
 
 // TestMeterReportsEveryResourceWithAReservedSizeField pins that one such size

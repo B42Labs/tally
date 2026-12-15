@@ -49,6 +49,21 @@ const (
 // here, one step before invariants.Check runs.
 const InvariantReservedUsageField = "reserved_usage_field"
 
+// ReservedFieldError is what a size carrying a reserved usage field fails
+// with. Field is the reserved name the size carries, and Start is where the
+// interval of that size begins. Meter stores the sentence Error renders as the
+// detail of an InvariantReservedUsageField violation in a run's stats.
+type ReservedFieldError struct {
+	Field string
+	Start time.Time
+}
+
+// Error names the interval and the field.
+func (e *ReservedFieldError) Error() string {
+	return fmt.Sprintf("the size of the interval starting %s carries the reserved usage field %q",
+		e.Start.Format(time.RFC3339Nano), e.Field)
+}
+
 // UsageDraft is one interval of a resource clipped to the billing period.
 // Seconds is the whole seconds of [FromTS, ToTS), a sub-second remainder
 // truncated (D2), and Usage is decision D9's object: every size field of the
@@ -126,9 +141,32 @@ type ResourceViolations struct {
 //
 // A history that is empty, or a period with no length, bills nothing and yields
 // an empty slice. An interval whose size carries one of the reserved usage
-// fields is an error rather than a draft.
+// fields is a *ReservedFieldError rather than a draft.
 func MeterResource(events []event.Stored, periodFrom, periodTo time.Time) ([]UsageDraft, error) {
 	return draftsOf(timeline.Build(events), periodFrom, periodTo)
+}
+
+// PeriodDraft is the draft of a resource that holds one state and one size
+// over the whole of [periodFrom, periodTo). It is the draft MeterResource
+// builds for a resource created before the period and untouched in it, built
+// by the same code, so a price estimated from it is the price a run rates.
+// The draft carries no project.
+//
+// A size carrying one of the reserved usage fields is a *ReservedFieldError. A
+// period whose end is not after its start is an error, because it has no draft
+// to give.
+func PeriodDraft(state string, size map[string]any, periodFrom, periodTo time.Time) (UsageDraft, error) {
+	if !periodTo.After(periodFrom) {
+		return UsageDraft{}, fmt.Errorf("the period beginning %s has no length",
+			periodFrom.UTC().Format(time.RFC3339))
+	}
+	drafts, err := draftsOf(timeline.Timeline{
+		Intervals: []timeline.Interval{{Start: periodFrom, State: state, Size: size}},
+	}, periodFrom, periodTo)
+	if err != nil {
+		return UsageDraft{}, err
+	}
+	return drafts[0], nil
 }
 
 // Meter folds every candidate of the period into its drafts. The candidates of
@@ -226,7 +264,8 @@ func Meter(ctx context.Context, src Source, periodFrom, periodTo time.Time, clou
 // is built the same way whichever entry point produced it.
 //
 // Its only error is an interval whose size carries one of the reserved usage
-// fields, which is what Meter reports as InvariantReservedUsageField.
+// fields, a *ReservedFieldError, which is what Meter reports as
+// InvariantReservedUsageField.
 func draftsOf(tl timeline.Timeline, periodFrom, periodTo time.Time) ([]UsageDraft, error) {
 	drafts := make([]UsageDraft, 0, len(tl.Intervals))
 
@@ -239,8 +278,7 @@ func draftsOf(tl timeline.Timeline, periodFrom, periodTo time.Time) ([]UsageDraf
 
 		for _, reserved := range []string{usageMinutes, usageCount} {
 			if _, taken := iv.Size[reserved]; taken {
-				return nil, fmt.Errorf("the size of the interval starting %s carries the reserved usage field %q",
-					iv.Start.Format(time.RFC3339Nano), reserved)
+				return nil, &ReservedFieldError{Field: reserved, Start: iv.Start}
 			}
 		}
 
