@@ -2,10 +2,13 @@ package rating_test
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -684,5 +687,160 @@ func TestUnreadableQuantities(t *testing.T) {
 			{"vcpus", "0.00"}, {"ram_gb", "0.00"}, {"disk_gb", "0.00"}, {"egress_gb", "0.00"},
 		})
 		assertQuantities(t, result.Resources[0].Records[0].Amounts, []string{"0", "0", "0", "0"})
+	})
+}
+
+// TestRatePeriod rates one resource over the whole of March 2026 with the
+// model the repository ships, which is what a price estimate does. The amounts
+// are those of docs/explanation/worked-examples.md over 744 hours.
+func TestRatePeriod(t *testing.T) {
+	document, err := os.ReadFile("../../../pricing/2026-03.yaml")
+	if err != nil {
+		t.Fatalf("reading the shipped pricing model: %v", err)
+	}
+	model := mustParse(t, string(document))
+	march := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	april := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	flavor := map[string]any{"vcpus": float64(4), "ram_gb": float64(8), "disk_gb": float64(80)}
+
+	for _, tc := range []struct {
+		name, resourceType, state string
+		size                      map[string]any
+		want                      []wantAmount
+		modifier                  string
+	}{
+		{
+			name: "an active instance", resourceType: "instance", state: "active", size: flavor,
+			want:     []wantAmount{{"vcpus", "59.52"}, {"ram_gb", "29.76"}, {"disk_gb", "59.52"}, {"egress_gb", "0.00"}},
+			modifier: "1",
+		},
+		{
+			name: "a shut-off instance", resourceType: "instance", state: "shutoff", size: flavor,
+			want:     []wantAmount{{"vcpus", "29.76"}, {"ram_gb", "14.88"}, {"disk_gb", "29.76"}, {"egress_gb", "0.00"}},
+			modifier: "0.5",
+		},
+		{
+			name: "an hdd volume", resourceType: "volume", state: "in-use",
+			size:     map[string]any{"size_gb": float64(100), "type": "hdd"},
+			want:     []wantAmount{{"size_gb", "3.72"}},
+			modifier: "1",
+		},
+		{
+			name: "an ssd volume", resourceType: "volume", state: "in-use",
+			size:     map[string]any{"size_gb": float64(100), "type": "ssd"},
+			want:     []wantAmount{{"size_gb", "7.44"}},
+			modifier: "1",
+		},
+		{
+			name: "a floating IP without a size", resourceType: "floating_ip", state: "",
+			want:     []wantAmount{{"count", "3.72"}},
+			modifier: "1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := rating.RatePeriod(model, "openstack", tc.resourceType, tc.state, tc.size, march, april)
+			if err != nil {
+				t.Fatalf("RatePeriod() error = %v, want nil", err)
+			}
+			assertAmounts(t, got.Amounts, tc.want)
+			assertModifier(t, got, tc.modifier)
+		})
+	}
+
+	t.Run("a resource type the model does not price", func(t *testing.T) {
+		got, err := rating.RatePeriod(model, "openstack", "image", "active", nil, march, april)
+		if !errors.Is(err, rating.ErrUnpriced) {
+			t.Errorf("RatePeriod() = %+v, %v, want rating.ErrUnpriced", got, err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, resourceType string
+		size               map[string]any
+		want               []string
+	}{
+		{
+			name: "a flavor name for a quantity", resourceType: "instance",
+			size: map[string]any{"vcpus": "m1.large"}, want: []string{"vcpus"},
+		},
+		{
+			name: "a number for a volume type", resourceType: "volume",
+			size: map[string]any{"size_gb": float64(100), "type": float64(7)}, want: []string{"type"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := rating.RatePeriod(model, "openstack", tc.resourceType, "active", tc.size, march, april)
+			var unreadable *rating.UnreadableError
+			if !errors.As(err, &unreadable) {
+				t.Fatalf("RatePeriod() = %+v, %v, want a *rating.UnreadableError", got, err)
+			}
+			if !slices.Equal(unreadable.Fields, tc.want) {
+				t.Errorf("Fields = %v, want %v", unreadable.Fields, tc.want)
+			}
+		})
+	}
+
+	t.Run("a size carrying a reserved field", func(t *testing.T) {
+		got, err := rating.RatePeriod(model, "openstack", "instance", "active",
+			map[string]any{"minutes": float64(1)}, march, april)
+		var reserved *metering.ReservedFieldError
+		if !errors.As(err, &reserved) || reserved.Field != "minutes" {
+			t.Errorf("RatePeriod() = %+v, %v, want the *metering.ReservedFieldError of minutes", got, err)
+		}
+	})
+
+	t.Run("a period with no length", func(t *testing.T) {
+		if got, err := rating.RatePeriod(model, "openstack", "instance", "active", flavor, march, march); err == nil {
+			t.Errorf("RatePeriod() = %+v, want an error", got)
+		}
+	})
+}
+
+// FuzzRatePeriod drives the usage of a price estimate, which a client writes
+// and the Reporting API decodes with json.Decoder.UseNumber straight into
+// RatePeriod. The invariant is that every usage is either rated or refused
+// with one of the errors RatePeriod documents, never a panic, and that a
+// rated record carries one amount per dimension the model prices.
+func FuzzRatePeriod(f *testing.F) {
+	document, err := os.ReadFile("../../../pricing/2026-03.yaml")
+	if err != nil {
+		f.Fatalf("reading the shipped pricing model: %v", err)
+	}
+	model, _, err := pricing.Parse(document)
+	if err != nil {
+		f.Fatalf("parsing the shipped pricing model: %v", err)
+	}
+	march := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	april := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+
+	f.Add("instance", "active", `{"vcpus":4,"ram_gb":8,"disk_gb":80}`)
+	f.Add("instance", "shutoff", `{"vcpus":"1e1000"}`)
+	f.Add("instance", "active", `{"vcpus":1e-1000}`)
+	f.Add("volume", "in-use", `{"size_gb":100,"type":7}`)
+	f.Add("volume", "in-use", `{"size_gb":100,"type":"hdd"}`)
+	f.Add("instance", "", `{"minutes":1}`)
+	f.Add("image", "", `{}`)
+
+	f.Fuzz(func(t *testing.T, resourceType, state, usage string) {
+		var size map[string]any
+		decoder := json.NewDecoder(strings.NewReader(usage))
+		decoder.UseNumber()
+		if decoder.Decode(&size) != nil {
+			return
+		}
+
+		got, err := rating.RatePeriod(model, "openstack", resourceType, state, size, march, april)
+		var reserved *metering.ReservedFieldError
+		var unreadable *rating.UnreadableError
+		switch {
+		case err == nil:
+			if want := len(model.Pricing["openstack"][resourceType].Dimensions); len(got.Amounts) != want {
+				t.Errorf("RatePeriod() rated %d amounts, want one per dimension, %d", len(got.Amounts), want)
+			}
+		case errors.Is(err, rating.ErrUnpriced), errors.As(err, &reserved), errors.As(err, &unreadable):
+		default:
+			t.Errorf("RatePeriod() error = %v, want rating.ErrUnpriced, "+
+				"a *metering.ReservedFieldError or a *rating.UnreadableError", err)
+		}
 	})
 }
