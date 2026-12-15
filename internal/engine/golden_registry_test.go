@@ -1,12 +1,13 @@
-// The Reporting API the auditability drill walks. It is built in process over
-// the case's reporting database, through the real router, in enforced auth mode
-// with a seeded read_all token. No socket is opened: the requests go through
+// The Reporting API the auditability drill walks and the estimate case asks. It
+// is built in process over the case's reporting database, through the real
+// router, in enforced auth mode with a seeded read_all token. No socket is opened: the requests go through
 // handler.ServeHTTP on a recorder, so what the drill reads has passed the
 // contract validator, the auth guard and the handlers, and the answer is the
 // one an operator asking the same question would get.
 package engine_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/b42labs/tally/internal/reporting/auth"
+	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi"
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
@@ -34,8 +36,10 @@ type registryAPI struct {
 }
 
 // newRegistryAPI assembles the router over the case's reporting database and
-// issues the query token the drill reads with.
-func newRegistryAPI(t *testing.T, dbs caseDBs) registryAPI {
+// issues the query token the drill reads with. reader is the engine database
+// the pricing and rated cost operations read, nil for a router that serves
+// neither.
+func newRegistryAPI(t *testing.T, dbs caseDBs, reader *costs.Store) registryAPI {
 	t.Helper()
 
 	q := reportingsqlcgen.New(dbs.reporting)
@@ -53,6 +57,7 @@ func newRegistryAPI(t *testing.T, dbs caseDBs) registryAPI {
 		AttributingRelationTypes: attributingRelationTypes,
 		Syncer: reconciliation.New(dbs.reportingStore, ingest.New(registry.New(), false, nil, nil),
 			reconciliation.Config{}, map[string]reconciliation.Adapter{}, time.Now, 0, nil),
+		Costs: reader,
 	})
 	if err != nil {
 		t.Fatalf("httpapi.NewRouter: %v", err)
@@ -94,5 +99,28 @@ func (api registryAPI) get(t *testing.T, target string, into any) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
 		t.Fatalf("decoding the answer of GET %s: %v", target, err)
+	}
+}
+
+// post sends body as JSON to one endpoint and reads the answer into v, failing
+// the way get does on a status other than 200.
+func (api registryAPI) post(t *testing.T, target string, body, into any) {
+	t.Helper()
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encoding the body of POST %s: %v", target, err)
+	}
+	r := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(payload))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer "+api.token)
+	rec := httptest.NewRecorder()
+	api.handler.ServeHTTP(rec, r)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST %s = %d: %s", target, rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
+		t.Fatalf("decoding the answer of POST %s: %v", target, err)
 	}
 }

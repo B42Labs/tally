@@ -121,6 +121,8 @@ func newGoldenFixture(t *testing.T) goldenFixture {
 // the engine reads the reporting side through.
 type caseDBs struct {
 	engine *pgxpool.Pool
+	// engineURL is the connection string engine is opened with, as the owner.
+	engineURL string
 	// reporting is reportingStore.Pool(), the pool the fixtures seed through.
 	reporting *pgxpool.Pool
 	source    *source.DB
@@ -180,6 +182,7 @@ func (f goldenFixture) caseDatabases(t *testing.T, name string) caseDBs {
 
 	return caseDBs{
 		engine:         engineDB.Pool(),
+		engineURL:      engineURL,
 		reporting:      reportingDB.Pool(),
 		source:         src,
 		reportingStore: reportingDB,

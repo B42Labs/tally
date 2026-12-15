@@ -40,6 +40,7 @@ import (
 	"github.com/b42labs/tally/internal/engine/scheduler"
 	"github.com/b42labs/tally/internal/engine/source"
 	"github.com/b42labs/tally/internal/engine/statements"
+	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi"
 )
 
@@ -326,6 +327,7 @@ func TestGolden(t *testing.T) {
 	t.Run("adjusted_reproducibility", func(t *testing.T) { goldenAdjustedReproducibility(t, f) })
 	t.Run("auditability_drill", func(t *testing.T) { goldenAuditabilityDrill(t, f) })
 	t.Run("adjusted_correction", func(t *testing.T) { goldenAdjustedCorrection(t, f) })
+	t.Run("estimate_matches_run", func(t *testing.T) { goldenEstimateMatchesRun(t, f) })
 }
 
 // goldenCorrectionCredit runs the correction chain of the concept over the
@@ -1675,7 +1677,7 @@ func goldenAuditabilityDrill(t *testing.T, f goldenFixture) {
 	}
 	assertClean(t, result)
 
-	api := newRegistryAPI(t, dbs)
+	api := newRegistryAPI(t, dbs, nil)
 
 	// The rows the invoice's adjustment lines were stored as: the discount off
 	// the base cost, and the kickback the partner is paid on what it leaves.
@@ -2237,5 +2239,92 @@ func goldenAdjustedCorrection(t *testing.T, f goldenFixture) {
 	}
 	if got := runStatus(t, dbs, second.RunID); got != "completed" {
 		t.Errorf("status = %q, want completed: a correction that found nothing is a correction", got)
+	}
+}
+
+// goldenEstimateMatchesRun holds the price estimate of the Reporting API to the
+// amounts a run rates. The three resources of the case are created before March
+// and untouched in it, so the run rates each over the whole month in one state
+// and one size, which is what an estimate prices. The estimate of each, asked
+// with the resource's state and size, carries per dimension the amount of the
+// run's rated record of that dimension, and a total equal to their sum.
+func goldenEstimateMatchesRun(t *testing.T, f goldenFixture) {
+	const cloud = "os-golden-estimate"
+
+	c := loadCase(t, "estimate_matches_run")
+	dbs := f.caseDatabases(t, "estimate_matches_run")
+	ctx := t.Context()
+
+	seedRegistry(t, dbs, c.Registry)
+	seedEvents(t, dbs, c.Events)
+
+	result, err := runs.Execute(ctx, dbs.engine, dbs.source, c.options(t, []string{cloud}))
+	if err != nil {
+		t.Fatalf("runs.Execute: %v", err)
+	}
+	assertClean(t, result)
+	run, err := export.Load(ctx, dbs.engine, result.RunID)
+	if err != nil {
+		t.Fatalf("export.Load: %v", err)
+	}
+
+	// The case reads the engine database as the owner. The grant the Reporting
+	// API reads it through is the business of the integration tests that
+	// connect as tally_reporting.
+	reader, err := costs.New(ctx, dbs.engineURL, 2)
+	if err != nil {
+		t.Fatalf("costs.New: %v", err)
+	}
+	t.Cleanup(reader.Close)
+	api := newRegistryAPI(t, dbs, reader)
+
+	// Written down from pricing/2026-03.yaml over the 744 hours of March, as
+	// docs/explanation/worked-examples.md computes them.
+	wantTotals := map[string]string{
+		"i-estimate":   "148.80",
+		"vol-estimate": "3.72",
+		"fip-estimate": "3.72",
+	}
+	for _, ev := range c.Events.Events {
+		t.Run(ev.ResourceType, func(t *testing.T) {
+			rated := make(map[string]decimal.Decimal)
+			for _, record := range run.Rated {
+				if record.Resource.ResourceID == ev.ResourceID {
+					rated[record.Dimension] = record.Amount
+				}
+			}
+
+			var got httpapi.Estimate
+			api.post(t, "/api/v1/pricing/estimates", map[string]any{
+				"platform":      ev.Platform,
+				"resource_type": ev.ResourceType,
+				"state":         *ev.Payload.State,
+				"usage":         ev.Payload.Size,
+				"at":            "2026-03-15T12:00:00Z",
+			}, &got)
+
+			if got.PricingVersion != pricingVersion || !got.PeriodFrom.Equal(periodFrom) || !got.PeriodTo.Equal(periodTo) {
+				t.Errorf("estimate = %s over [%s, %s), want %s over the month the run rated",
+					got.PricingVersion, instant(got.PeriodFrom), instant(got.PeriodTo), pricingVersion)
+			}
+			if len(got.Dimensions) != len(rated) {
+				t.Errorf("dimensions = %d, want the %d the run rated %s on", len(got.Dimensions), len(rated), ev.ResourceID)
+			}
+			sum := decimal.Zero
+			for _, dimension := range got.Dimensions {
+				amount, ok := rated[dimension.Metric]
+				if !ok {
+					t.Errorf("the estimate prices %s, which the run rated no record of", dimension.Metric)
+					continue
+				}
+				if !dimension.Amount.Equal(amount) {
+					t.Errorf("the %s amount = %s, want the %s the run rated", dimension.Metric, dimension.Amount, amount)
+				}
+				sum = sum.Add(amount)
+			}
+			if want := decimal.RequireFromString(wantTotals[ev.ResourceID]); !got.Total.Equal(sum) || !got.Total.Equal(want) {
+				t.Errorf("total = %s, want the run's %s and the hand-computed %s", got.Total, sum, want)
+			}
+		})
 	}
 }

@@ -1,0 +1,6 @@
+{
+  "projects": [
+    {"platform": "openstack", "cloud": "os-golden-estimate", "external_id": "proj-estimate"}
+  ],
+  "relations": []
+}
