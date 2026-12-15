@@ -99,6 +99,7 @@ an operator runs by hand for a rollback or a repair.
    applied migration 5
    applied migration 6
    applied migration 7
+   applied migration 8
    ```
 
 3. Create or update the console's login role. Write a password into a file only
@@ -122,7 +123,7 @@ an operator runs by hand for a rollback or a repair.
    The role is a member of `tally_console_reader`, which engine migration 3
    creates. The subcommand refuses a database below the chain's head before it
    creates anything, with
-   `the database is on schema version 3, this build needs 7: run tally-engine migrate`
+   `the database is on schema version 3, this build needs 8: run tally-engine migrate`
    on a database at version 3.
 
 4. Create or update the Reporting API's login role the same way, with a
@@ -142,9 +143,10 @@ an operator runs by hand for a rollback or a repair.
    `tally_reporting_reader`, which engine migration 4 creates and grants
    `SELECT` on the seven tables a run's rated cost is read from. Migration 6
    grants it `SELECT` on the two tables the cost of the running month is read
-   from, `cost_snapshots` and `cost_snapshot_totals`, and migration 7 on
-   `cost_snapshot_resources`, which the unattached-volume report reads. Keep
-   the file:
+   from, `cost_snapshots` and `cost_snapshot_totals`, migration 7 on
+   `cost_snapshot_resources`, which the unattached-volume report reads, and
+   migration 8 on `pricing_models`, which the rates and the price estimate of
+   the Reporting API read. Keep the file:
    the Reporting API's `TALLY_REPORTING_ENGINE_DB_URL` carries the same
    password, as the
    [Reporting API settings](/reference/configuration/tally-reporting) page
@@ -176,11 +178,14 @@ an operator runs by hand for a rollback or a repair.
 
 A rollback runs the `Down` direction of every migration above the target, and
 those directions drop what their `Up` created. `tally-engine migrate-down-to 1`
-first runs the down of `migrations/engine/0007_cost_snapshot_resources.sql`,
-which drops `cost_snapshot_resources` and `idx_rated_usage_record`: what the
-current state of each volume cost in its month so far, and the index the
-Reporting API reaches the rated records of one volume through. The block in
-step 2 restores the rows from the dump. The next tick would store them again
+first runs the down of
+`migrations/engine/0008_reporting_reader_pricing_models.sql`, which revokes
+the Reporting API's read of `pricing_models`, and drops nothing. It then runs
+the down of `migrations/engine/0007_cost_snapshot_resources.sql`, which drops
+`cost_snapshot_resources` and `idx_rated_usage_record`: what the current
+state of each volume cost in its month so far, and the index the Reporting API
+reaches the rated records of one volume through. The block in step 2 restores
+the rows from the dump. The next tick would store them again
 for the running month only: last month's closing snapshot is not rated again,
 and without its rows the cost of an unattached volume stops at the end of the
 month before until last month's run exists. It then runs the down of
@@ -282,6 +287,7 @@ says the rows are gone. The dump taken first is what they come back from.
    ```text
    cronjob.batch/tally-engine patched
    a tick is still there (tally-engine-29354280); waiting at 2026-07-09T14:22:00Z
+   rolled back migration 8
    rolled back migration 7
    rolled back migration 6
    rolled back migration 5
@@ -294,6 +300,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 5
    applied migration 6
    applied migration 7
+   applied migration 8
    cronjob.batch/tally-engine patched
    ```
 
@@ -489,6 +496,7 @@ says the rows are gone. The dump taken first is what they come back from.
    migration 5 applied
    migration 6 applied
    migration 7 applied
+   migration 8 applied
    ```
 
 2. A rollback prints one `rolled back migration <n>` line per migration it

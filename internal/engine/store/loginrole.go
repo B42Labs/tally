@@ -22,8 +22,9 @@ const (
 	// ReportingRole is the login role the Reporting API reads the engine
 	// database as.
 	ReportingRole = "tally_reporting"
-	// ReportingReaderRole is the group role engine migration 4 creates and
-	// grants SELECT on the seven tables a run's rated cost is read from.
+	// ReportingReaderRole is the group role engine migration 4 creates.
+	// Migrations 4, 6, 7 and 8 grant it SELECT on the tables the Reporting API
+	// reads: a run's rated cost, the cost snapshots and the pricing model.
 	// ReportingRole reads through its membership.
 	ReportingReaderRole = "tally_reporting_reader"
 )
