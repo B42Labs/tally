@@ -86,6 +86,9 @@ Tally sit together.
   lists the billing periods, finds a month's run and reads the cost of every
   project, one statement, the settlement, a rollup and the rated records it
   billed through the Reporting API.
+- [Read the rates and estimate a monthly price](/how-to/engine/read-the-rates-and-estimate-a-price)
+  reads the rates of the pricing model that prices a month and estimates what
+  a flavor, a volume or a floating IP costs over that month.
 
 ### Observability
 
