@@ -278,3 +278,62 @@ func TestRateDecodesFromAJSONNumber(t *testing.T) {
 		t.Errorf("Unmarshal(0.150000) = %s, want %s", got, want)
 	}
 }
+
+func TestExactMarshalsEverySignificantDigit(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{in: "0.00008", want: "0.00008"},
+		{in: "0.50", want: "0.5"},
+		{in: "0.0", want: "0"},
+		{in: "1e-5", want: "0.00001"},
+		{in: "0.02", want: "0.02"},
+		{in: "12", want: "12"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.in, func(t *testing.T) {
+			got, err := json.Marshal(money.NewExact(dec(t, tc.in)))
+			if err != nil {
+				t.Fatalf("Marshal() = %v, want nil", err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("Marshal(%s) = %s, want %s", tc.in, got, tc.want)
+			}
+			// A bare number rather than the quoted string a decimal marshals
+			// as.
+			if !json.Valid(got) || got[0] == '"' {
+				t.Errorf("Marshal(%s) = %s, want a bare JSON number", tc.in, got)
+			}
+		})
+	}
+}
+
+func TestExactMarshalsInsideAStruct(t *testing.T) {
+	// A unit price is an optional member of the dimension that carries it, so
+	// a nil one is left out and a set one is a bare number.
+	type dimension struct {
+		PricePerUnit *money.Exact `json:"price_per_unit,omitempty"`
+	}
+
+	price := money.NewExact(dec(t, "0.090"))
+	for _, tc := range []struct {
+		name string
+		in   dimension
+		want string
+	}{
+		{name: "absent", in: dimension{}, want: `{}`},
+		{name: "present", in: dimension{PricePerUnit: &price}, want: `{"price_per_unit":0.09}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.in)
+			if err != nil {
+				t.Fatalf("Marshal() = %v, want nil", err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("Marshal() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}

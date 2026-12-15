@@ -2,7 +2,8 @@
 // Money, prices, and usage quantities are decimals from end to end: floats never
 // touch them, which the forbidigo rules in .golangci.yml enforce. Sample is the
 // one way out, for a gauge an alert rule compares, and nothing it returns is
-// billed.
+// billed. Exact renders a price or a modifier at the digits it carries, because
+// no fixed scale applies to either.
 //
 // The normative specification is roadmap/00-conventions.md section 6.
 package money
@@ -123,4 +124,25 @@ func NewRate(d decimal.Decimal) Rate {
 // MarshalJSON renders the rate as a JSON number with exactly six decimal places.
 func (r Rate) MarshalJSON() ([]byte, error) {
 	return []byte(r.StringFixed(RatePlaces)), nil
+}
+
+// Exact is a unit price or a modifier that serializes at every significant
+// digit it carries and no fixed scale. A price has none: the pricing model
+// quotes 0.00008 per unit and hour beside 0.02, and rounding either to a scale
+// would publish a price nothing is rated at. A bare decimal marshals as a
+// quoted string, which is not a number a client can compute with.
+type Exact struct {
+	decimal.Decimal
+}
+
+// NewExact wraps a decimal for serialization. It does not round: the value is
+// rendered as the model carries it.
+func NewExact(d decimal.Decimal) Exact {
+	return Exact{Decimal: d}
+}
+
+// MarshalJSON renders the value as a JSON number without trailing zeros or an
+// exponent: 0.50 as 0.5, 1e-5 as 0.00001.
+func (e Exact) MarshalJSON() ([]byte, error) {
+	return []byte(e.String()), nil
 }
