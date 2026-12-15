@@ -258,4 +258,5 @@ pricing:
 The [metering separated from rating](/explanation/metering-separated-from-rating)
 page states why usage and price are two passes, and
 [money and rounding](/explanation/money-and-rounding) states the arithmetic every
-amount above is computed with.
+amount above is computed with. A client reads the rates of the version that
+prices a month through the [Reporting API](/reference/api/reporting-api).
