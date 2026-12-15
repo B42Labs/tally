@@ -1,14 +1,16 @@
 // Package costs is the Reporting API's read-only seam over the engine
 // database: the billing periods, the runs and the rated cost of one run, the
-// cost snapshots of the running month the cost gauges read, and what the
-// current state run of a resource was rated, which the unattached-volume
-// report reads. Roadmap decision D1 has the engine read the reporting database
-// directly, and this is the mirror of it: tally-reporting opens the engine
-// database rather than holding a copy of what the engine billed. Nothing in
-// this package writes: queries.sql holds SELECTs alone, and the connection is
-// meant to be tally_reporting, a member of tally_reporting_reader, which engine
-// migrations 4, 6 and 7 grant SELECT on ten tables and nothing else, so the
-// database refuses a write as well.
+// cost snapshots of the running month the cost gauges read, what the current
+// state run of a resource was rated, which the unattached-volume report reads,
+// and the pricing model that rates a billing period, which the rates and the
+// price estimate read. Roadmap decision D1 has the engine read the reporting
+// database directly, and this is the mirror of it: tally-reporting opens the
+// engine database rather than holding a copy of what the engine billed.
+// Nothing in this package writes: queries.sql holds SELECTs alone, the pricing
+// model is read through pricing.ForPeriod over the engine's own SELECT, and the
+// connection is meant to be tally_reporting, a member of
+// tally_reporting_reader, which engine migrations 4, 6, 7 and 8 grant SELECT on
+// eleven tables and nothing else, so the database refuses a write as well.
 //
 // Every amount comes from the engine's own code. A document is the bytes
 // export.RenderStatement renders, a settlement the bytes export.KickbacksJSON
