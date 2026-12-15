@@ -263,6 +263,25 @@ func TestAuthDispatch(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("puts the pricing operations behind a credential", func(t *testing.T) {
+		for _, tc := range []struct{ method, pattern, path string }{
+			{method: http.MethodGet, pattern: pricingRatesRoute, path: "/api/v1/pricing/rates?platform=openstack"},
+			{method: http.MethodPost, pattern: pricingEstimatesRoute, path: "/api/v1/pricing/estimates"},
+		} {
+			t.Run(tc.method+" "+tc.pattern, func(t *testing.T) {
+				ran := false
+				handler := dispatchOn(t, tc.method, tc.pattern, &ran)
+
+				rec := serve(handler, httptest.NewRequest(tc.method, tc.path, nil))
+
+				assertChallenged(t, rec)
+				if ran {
+					t.Error("the handler ran for a request carrying no credential")
+				}
+			})
+		}
+	})
 }
 
 // dispatchOn mounts the dispatch middleware on one chi route the way the

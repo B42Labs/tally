@@ -197,11 +197,20 @@ func newCostFixture(t *testing.T) costFixture {
 func newCostAPI(t *testing.T, s *store.Store, reader *costs.Store, logs io.Writer) api {
 	t.Helper()
 
+	return newCostAPIAt(t, s, reader, logs, nil)
+}
+
+// newCostAPIAt is newCostAPI with its clock pinned to now, or on the wall
+// clock where now is nil.
+func newCostAPIAt(t *testing.T, s *store.Store, reader *costs.Store, logs io.Writer, now func() time.Time) api {
+	t.Helper()
+
 	q := sqlcgen.New(s.Pool())
 	handler, err := NewRouter(Options{
 		Logger:             slog.New(slog.NewJSONHandler(logs, nil)),
 		DB:                 s,
 		UnhealthyThreshold: time.Minute,
+		Now:                now,
 		Queries:            q,
 		Store:              s,
 		AuthMode:           auth.ModeEnforced,
@@ -476,6 +485,15 @@ func (f costFixture) get(t *testing.T, path string) *httptest.ResponseRecorder {
 func assertMatchesContract(t *testing.T, path string, rec *httptest.ResponseRecorder) {
 	t.Helper()
 
+	assertMatchesContractFor(t, http.MethodGet, path, rec)
+}
+
+// assertMatchesContractFor is assertMatchesContract for an operation of any
+// method. The request is rebuilt without its body, which response validation
+// does not read.
+func assertMatchesContractFor(t *testing.T, method, path string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+
 	spec, err := loadSpec(GetSpec)
 	if err != nil {
 		t.Fatalf("loading the contract: %v", err)
@@ -484,7 +502,7 @@ func assertMatchesContract(t *testing.T, path string, rec *httptest.ResponseReco
 	if err != nil {
 		t.Fatalf("building the contract router: %v", err)
 	}
-	r := httptest.NewRequest(http.MethodGet, path, nil)
+	r := httptest.NewRequest(method, path, nil)
 	route, pathParams, err := router.FindRoute(r)
 	if err != nil {
 		t.Fatalf("finding the operation of %s: %v", path, err)

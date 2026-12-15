@@ -63,6 +63,13 @@ const (
 	unattachedVolumeProjectsRoute = unattachedVolumesRoute + "/projects"
 )
 
+// The chi patterns of the two pricing operations. Each has to be the pattern
+// the generated wiring registers, letter for letter.
+const (
+	pricingRatesRoute     = "/api/v1/pricing/rates"
+	pricingEstimatesRoute = "/api/v1/pricing/estimates"
+)
+
 // newAuthDispatch builds the middleware that puts each route behind the guard
 // its class needs.
 //
@@ -145,6 +152,11 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		// project-scoped view, so both of its routes take read_all.
 		http.MethodGet + " " + unattachedVolumesRoute:        auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + unattachedVolumeProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+
+		// A price list has no project to scope it by, so every token reads the
+		// rates of every platform and estimates a price at them.
+		http.MethodGet + " " + pricingRatesRoute:      auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
+		http.MethodPost + " " + pricingEstimatesRoute: auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 
 		http.MethodGet + " /api/v1/resource-types": auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),
 		http.MethodGet + " " + resourceTypeRoute:   auth.Query(opts.Authenticator, auth.RoleProject, opts.AuthMode, Logger),

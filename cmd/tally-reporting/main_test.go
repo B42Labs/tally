@@ -259,15 +259,17 @@ func TestRunRefusesToStart(t *testing.T) {
 	})
 }
 
+// notServed is the line a deployment that names no engine database logs once
+// at start.
+const notServed = "rated cost and the pricing model are not served: TALLY_REPORTING_ENGINE_DB_URL is unset"
+
 // TestRunServesNoRatedCostWithoutTheEngineDatabase holds a deployment that
 // names no engine database to what the contract promises it: the process
-// starts, says once that it serves no rated cost, answers each of the nine
-// rated cost operations 404, and exports no cost gauge. Authentication is off,
-// because the token lookup would otherwise fail first on the unreachable
-// reporting database.
+// starts, says once that it serves no rated cost and no pricing model, answers
+// each of the nine rated cost operations and the two pricing operations 404,
+// and exports no cost gauge. Authentication is off, because the token lookup
+// would otherwise fail first on the unreachable reporting database.
 func TestRunServesNoRatedCostWithoutTheEngineDatabase(t *testing.T) {
-	const notServed = "rated cost is not served: TALLY_REPORTING_ENGINE_DB_URL is unset"
-
 	stdout := captureStdout(t)
 	port := freePort(t)
 	env := serverEnv(port)
@@ -301,9 +303,30 @@ func TestRunServesNoRatedCostWithoutTheEngineDatabase(t *testing.T) {
 		}
 	}
 
+	const noPricing = `"this deployment serves no pricing model"`
+	body, status := get(t, fmt.Sprintf("http://127.0.0.1:%d/api/v1/pricing/rates", port))
+	if status != http.StatusNotFound || !strings.Contains(body, noPricing) {
+		t.Errorf("GET /api/v1/pricing/rates = %d %s, want the 404 of a deployment that serves no pricing model",
+			status, body)
+	}
+	resp, err := testClient.Post(fmt.Sprintf("http://127.0.0.1:%d/api/v1/pricing/estimates", port),
+		"application/json", strings.NewReader(`{"platform":"openstack","resource_type":"floating_ip"}`))
+	if err != nil {
+		t.Fatalf("POST /api/v1/pricing/estimates: %v", err)
+	}
+	estimate, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading the body of POST /api/v1/pricing/estimates: %v", err)
+	}
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(estimate), noPricing) {
+		t.Errorf("POST /api/v1/pricing/estimates = %d %s, want the 404 of a deployment that serves no pricing model",
+			resp.StatusCode, estimate)
+	}
+
 	// The cost refresher needs the engine database, so none runs, and the
 	// cost gauges carry no series.
-	body, status := get(t, fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+	body, status = get(t, fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
 	if status != http.StatusOK {
 		t.Fatalf("GET /metrics = %d, want 200", status)
 	}
@@ -379,8 +402,9 @@ func testRatedCostOfADownEngineDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading the captured log: %v", err)
 	}
-	if strings.Contains(string(logged), "rated cost is not served") {
-		t.Errorf("the log says rated cost is not served although the engine database is named:\n%s", logged)
+	if strings.Contains(string(logged), notServed) {
+		t.Errorf("the log says rated cost and the pricing model are not served although the engine database is named:\n%s",
+			logged)
 	}
 }
 
