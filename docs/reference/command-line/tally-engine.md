@@ -350,7 +350,7 @@ Create the login role the Reporting API reads the engine database as, or set its
 
 Create the login role the Reporting API reads the engine database as, or set its password.
 
-The role is tally_reporting, a member of tally_reporting_reader, which engine migration 4 grants SELECT on the tables a run's rated cost is read from and nothing else. The password comes from TALLY_ENGINE_REPORTING_ROLE_PASSWORD and reaches the server as a SCRAM-SHA-256 verifier. Every run sets it, so running this on every deploy is safe and a new value rotates the password.
+The role is tally_reporting, a member of tally_reporting_reader, which engine migrations 4, 6, 7 and 8 grant SELECT on the tables the Reporting API reads (a run's rated cost, the cost snapshots and the pricing model) and nothing else. The password comes from TALLY_ENGINE_REPORTING_ROLE_PASSWORD and reaches the server as a SCRAM-SHA-256 verifier. Every run sets it, so running this on every deploy is safe and a new value rotates the password.
 
 ```text
 tally-engine ensure-reporting-role

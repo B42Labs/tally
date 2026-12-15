@@ -404,8 +404,8 @@ func TestEnsureConsoleRoleOnAStoppedDatabase(t *testing.T) {
 
 // TestEnsureReportingRole is the deployment's story for the Reporting API's
 // role: the role step creates it the first time and sets its password every
-// time, and what connects as it reads the tables a run's cost is read from and
-// nothing else. The subtests share one server and run in order.
+// time, and what connects as it reads the tables the Reporting API serves from
+// and writes nothing. The subtests share one server and run in order.
 func TestEnsureReportingRole(t *testing.T) {
 	const (
 		firstPassword  = "reporting-first-password"
@@ -453,15 +453,22 @@ func TestEnsureReportingRole(t *testing.T) {
 		assertReadsRuns(t, connectAsRole(t, db.URL, store.ReportingRole, secondPassword))
 	})
 
-	t.Run("the role reads no pricing model and writes nothing", func(t *testing.T) {
+	t.Run("the role reads the pricing model and writes nothing", func(t *testing.T) {
 		conn := connectAsRole(t, db.URL, store.ReportingRole, secondPassword)
+
+		// Engine migration 8 grants the read, which the rates and the estimate
+		// of the Reporting API answer from.
+		if _, err := conn.Exec(t.Context(), `SELECT count(*) FROM pricing_models`); err != nil {
+			t.Errorf("reading pricing_models as tally_reporting: %v, want the read granted", err)
+		}
 
 		for _, stmt := range []string{
 			`INSERT INTO runs (period_from, period_to, status) VALUES ('2026-03-01Z', '2026-04-01Z', 'completed')`,
 			`UPDATE runs SET status = status`,
 			`DELETE FROM runs`,
 			`TRUNCATE runs`,
-			`SELECT count(*) FROM pricing_models`,
+			`UPDATE pricing_models SET currency = currency`,
+			`DELETE FROM pricing_models`,
 			`SELECT count(*) FROM goose_db_version_engine`,
 			`CREATE TABLE reporting_probe (id int)`,
 		} {
