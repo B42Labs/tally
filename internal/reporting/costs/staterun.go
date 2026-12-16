@@ -38,7 +38,8 @@ func SortedAmounts(sums map[string]decimal.Decimal) []Amount {
 	return amounts
 }
 
-// StateRunCost is what the engine rated of one state run.
+// StateRunCost is what the engine rated of one state run, or of one resource
+// within a window.
 type StateRunCost struct {
 	// Amounts holds one sum per currency, ordered by currency. It is empty,
 	// never nil, when nothing was rated.

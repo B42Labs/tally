@@ -2,8 +2,9 @@
 // database: the billing periods, the runs and the rated cost of one run, the
 // cost snapshots of the running month the cost gauges read, what the current
 // state run of a resource was rated, which the unattached-volume report reads,
-// and the pricing model that rates a billing period, which the rates and the
-// price estimate read. Roadmap decision D1 has the engine read the reporting
+// what a resource was rated within a window, which the instance usage report
+// reads, and the pricing model that rates a billing period, which the rates and
+// the price estimate read. Roadmap decision D1 has the engine read the reporting
 // database directly, and this is the mirror of it: tally-reporting opens the
 // engine database rather than holding a copy of what the engine billed.
 // Nothing in this package writes: queries.sql holds SELECTs alone, the pricing

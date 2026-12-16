@@ -203,3 +203,55 @@ JOIN cost_snapshot_resources c
  AND c.state = sr.state
  AND c.state_from >= sr.since
 ORDER BY sr.ord, c.period_from;
+
+-- The cost snapshots that hold per-draft rows of one resource type. The engine
+-- keeps them on the newest snapshot of a period alone, which the order puts
+-- last.
+-- name: ListRecordSnapshotPeriods :many
+SELECT s.period_from, s.as_of
+FROM cost_snapshots s
+WHERE EXISTS (SELECT 1
+              FROM cost_snapshot_records r
+              WHERE r.period_from = s.period_from
+                AND r.as_of = s.as_of
+                AND r.resource_type = sqlc.arg('resource_type'))
+ORDER BY s.period_from, s.as_of;
+
+-- The usage records of the given runs that overlap a window of their resource,
+-- each with the sum of its rated amounts per currency. The windows arrive as
+-- parallel arrays and ord is a window's position in them, the form
+-- SumStateRunRatedByPeriod takes its state runs in, over the same two indexes.
+-- name: ListWindowRatedRecords :many
+SELECT w.ord::bigint AS ord, ru.period_from, u.from_ts, u.to_ts, r.currency, sum(r.amount)::numeric AS amount
+FROM ROWS FROM (unnest(sqlc.arg('clouds')::text[]), unnest(sqlc.arg('resource_ids')::text[]),
+                unnest(sqlc.arg('window_froms')::timestamptz[]), unnest(sqlc.arg('window_tos')::timestamptz[]))
+     WITH ORDINALITY AS w(cloud, resource_id, window_from, window_to, ord)
+JOIN usage_records u
+  ON u.run_id = ANY(sqlc.arg('run_ids')::uuid[])
+ AND u.cloud = w.cloud
+ AND u.resource_type = sqlc.arg('resource_type')
+ AND u.resource_id = w.resource_id
+ AND u.from_ts < w.window_to
+ AND u.to_ts > w.window_from
+JOIN rated_records r ON r.usage_record_id = u.id
+JOIN runs ru ON ru.id = u.run_id
+GROUP BY w.ord, ru.period_from, u.id, u.from_ts, u.to_ts, r.currency
+ORDER BY w.ord, u.from_ts, r.currency;
+
+-- The per-draft rows of the given cost snapshots that overlap a window of their
+-- resource. The arrays are those of the query above. The primary key reaches
+-- the rows of one resource in one snapshot.
+-- name: ListWindowSnapshotRecords :many
+SELECT w.ord::bigint AS ord, c.period_from, c.from_ts, c.to_ts, c.currency, c.amount
+FROM ROWS FROM (unnest(sqlc.arg('clouds')::text[]), unnest(sqlc.arg('resource_ids')::text[]),
+                unnest(sqlc.arg('window_froms')::timestamptz[]), unnest(sqlc.arg('window_tos')::timestamptz[]))
+     WITH ORDINALITY AS w(cloud, resource_id, window_from, window_to, ord)
+JOIN cost_snapshot_records c
+  ON (c.period_from, c.as_of) IN (SELECT unnest(sqlc.arg('snapshot_period_froms')::timestamptz[]),
+                                         unnest(sqlc.arg('snapshot_as_ofs')::timestamptz[]))
+ AND c.resource_type = sqlc.arg('resource_type')
+ AND c.cloud = w.cloud
+ AND c.resource_id = w.resource_id
+ AND c.from_ts < w.window_to
+ AND c.to_ts > w.window_from
+ORDER BY w.ord, c.from_ts;
