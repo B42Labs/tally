@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -458,6 +459,127 @@ func TestVMClientQuery(t *testing.T) {
 		}
 		if want := "querying VictoriaMetrics:"; !strings.Contains(err.Error(), want) {
 			t.Errorf("Query() error = %q, want it to contain %q", err, want)
+		}
+	})
+}
+
+func TestQueryVector(t *testing.T) {
+	t.Run("every series comes back with its labels and its value as it was printed", func(t *testing.T) {
+		c, rec := newQueryClient(t, 0, http.StatusOK,
+			`{"status":"success","data":{"resultType":"vector","result":[`+
+				`{"metric":{"instance_id":"i-1","cloud":"os"},"value":[1773792000,"1.250"]},`+
+				`{"metric":{"instance_id":"i-2"},"value":[1773792000,"NaN"]},`+
+				`{"metric":{},"value":[1773792000,"+Inf"]}]}}`)
+
+		got, err := c.QueryVector(t.Context(), "up", draftEnd)
+		if err != nil {
+			t.Fatalf("QueryVector() error = %v, want nil", err)
+		}
+		want := []counters.Series{
+			{Labels: map[string]string{"instance_id": "i-1", "cloud": "os"}, Value: "1.250"},
+			{Labels: map[string]string{"instance_id": "i-2"}, Value: "NaN"},
+			{Labels: map[string]string{}, Value: "+Inf"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("QueryVector() = %v, want %v", got, want)
+		}
+
+		seen := rec.seen()
+		if len(seen) != 1 {
+			t.Fatalf("saw %d requests, want 1", len(seen))
+		}
+		if got := seen[0].query.Get("query"); got != "up" {
+			t.Errorf("query = %q, want %q", got, "up")
+		}
+		if got, want := seen[0].query.Get("time"), "2026-03-11T00:00:00Z"; got != want {
+			t.Errorf("time = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("an empty vector is an empty slice rather than an error", func(t *testing.T) {
+		c, _ := newQueryClient(t, 0, http.StatusOK,
+			`{"status":"success","data":{"resultType":"vector","result":[]}}`)
+
+		got, err := c.QueryVector(t.Context(), "up", draftEnd)
+		if err != nil {
+			t.Fatalf("QueryVector() error = %v, want nil", err)
+		}
+		if got == nil || len(got) != 0 {
+			t.Errorf("QueryVector() = %#v, want an empty slice", got)
+		}
+	})
+
+	t.Run("a vector above the bound of a single value is read", func(t *testing.T) {
+		const series = 20000
+		c, _ := newQueryClient(t, 0, http.StatusOK,
+			`{"status":"success","data":{"resultType":"vector","result":[`+
+				strings.Repeat(`{"metric":{"instance_id":"abc-123"},"value":[1773792000,"1"]},`, series-1)+
+				`{"metric":{"instance_id":"abc-124"},"value":[1773792000,"1"]}]}}`)
+
+		got, err := c.QueryVector(t.Context(), "up", draftEnd)
+		if err != nil {
+			t.Fatalf("QueryVector() error = %v, want nil", err)
+		}
+		if len(got) != series {
+			t.Errorf("QueryVector() returned %d series, want %d", len(got), series)
+		}
+	})
+
+	t.Run("an answer that is no vector is an error", func(t *testing.T) {
+		tests := []struct {
+			name            string
+			status          int
+			body            string
+			wantErr         string
+			wantAnswerShape bool
+		}{
+			{
+				name:            "a matrix",
+				status:          http.StatusOK,
+				body:            `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1773792000,"1"]]}]}}`,
+				wantErr:         "returned a matrix result, want a vector",
+				wantAnswerShape: true,
+			},
+			{
+				name:            "a body above 64 MiB",
+				status:          http.StatusOK,
+				body:            strings.Repeat(" ", 64<<20) + `{"status":"success","data":{"resultType":"vector","result":[]}}`,
+				wantErr:         "the VictoriaMetrics answer is larger than 67108864 bytes",
+				wantAnswerShape: true,
+			},
+			{
+				name:    "an invalid query",
+				status:  http.StatusUnprocessableEntity,
+				body:    `{"status":"error","errorType":"422","error":"unexpected token"}`,
+				wantErr: "answered status 422 422: unexpected token",
+			},
+			{
+				name:    "a value serialized as a number rather than a string",
+				status:  http.StatusOK,
+				body:    `{"status":"success","data":{"resultType":"vector","result":[{"value":[1773792000,38.5]}]}}`,
+				wantErr: "decoding the VictoriaMetrics response:",
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				c, _ := newQueryClient(t, 0, tc.status, tc.body)
+
+				_, err := c.QueryVector(t.Context(), "up", draftEnd)
+				if err == nil {
+					t.Fatalf("QueryVector() error = nil, want %q", tc.wantErr)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("QueryVector() error = %q, want it to contain %q", err, tc.wantErr)
+				}
+				// What a single value has to do says nothing about a vector.
+				if strings.Contains(err.Error(), "must aggregate") {
+					t.Errorf("QueryVector() error = %q, want no advice to aggregate", err)
+				}
+				if got := errors.Is(err, counters.ErrAnswerShape); got != tc.wantAnswerShape {
+					t.Errorf("errors.Is(err, ErrAnswerShape) = %t, want %t", got, tc.wantAnswerShape)
+				}
+			})
 		}
 	})
 }

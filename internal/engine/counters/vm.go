@@ -31,6 +31,11 @@ const bodyExcerpt = 200
 // thousand series such a query returns.
 const maxBodyBytes = 1 << 20
 
+// maxVectorBytes bounds what one answer of QueryVector reads into memory. Its
+// caller wants every series of a fleet, so the bound leaves room for some
+// hundred thousand of them and is there for the query that returns more.
+const maxVectorBytes = 64 << 20
+
 // ErrAnswerShape marks the failures of a query that are a property of the one
 // answer it got rather than of the store: a vector that did not aggregate, a
 // value MetricsQL printed as NaN or Inf, a result of the wrong type. A Querier
@@ -38,6 +43,10 @@ const maxBodyBytes = 1 << 20
 // next resource's answer says nothing about them and the retry ladder an outage
 // costs was never paid for them.
 var ErrAnswerShape = errors.New("the answer cannot be billed")
+
+// errTooLarge marks an answer above the body bound of its query. It is an
+// ErrAnswerShape, and Query recognizes it to say what its query has to do.
+var errTooLarge = fmt.Errorf("%w: the VictoriaMetrics answer is larger than", ErrAnswerShape)
 
 // VMClient is the instant-query client over the VictoriaMetrics read endpoint
 // /api/v1/query.
@@ -91,20 +100,40 @@ func defaultHTTPClient() *http.Client {
 	return rc.StandardClient()
 }
 
-// vmResponse is the part of an /api/v1/query answer this package reads. A
-// series carries its value as a two-element array of the sample's timestamp and
-// its value, and the value is a string rather than a JSON number so that it
-// arrives with the precision VictoriaMetrics printed it at.
+// vmResponse is the part of an /api/v1/query answer this package reads.
 type vmResponse struct {
 	Status    string `json:"status"`
 	ErrorType string `json:"errorType"`
 	Error     string `json:"error"`
 	Data      struct {
-		ResultType string `json:"resultType"`
-		Result     []struct {
-			Value [2]json.RawMessage `json:"value"`
-		} `json:"result"`
+		ResultType string     `json:"resultType"`
+		Result     []vmSeries `json:"result"`
 	} `json:"data"`
+}
+
+// vmSeries is one series of an instant vector. It carries its value as a
+// two-element array of the sample's timestamp and its value, and the value is a
+// string rather than a JSON number so that it arrives with the precision
+// VictoriaMetrics printed it at.
+type vmSeries struct {
+	Metric map[string]string  `json:"metric"`
+	Value  [2]json.RawMessage `json:"value"`
+}
+
+// text is the value of the series as VictoriaMetrics printed it.
+func (s vmSeries) text() (string, error) {
+	var value string
+	if err := json.Unmarshal(s.Value[1], &value); err != nil {
+		return "", fmt.Errorf("decoding the VictoriaMetrics response: %w", err)
+	}
+	return value, nil
+}
+
+// Series is one series of an instant vector: its labels, and its value as
+// VictoriaMetrics printed it, NaN and Inf included.
+type Series struct {
+	Labels map[string]string
+	Value  string
 }
 
 // Query runs expr as an instant query at at, which is a draft's end, and
@@ -117,6 +146,61 @@ type vmResponse struct {
 // a sum or a pick of the first, because both would bill a number nobody
 // configured; such a query has to aggregate to a single series.
 func (c *VMClient) Query(ctx context.Context, expr string, at time.Time) (decimal.Decimal, error) {
+	result, err := c.instantVector(ctx, expr, at, maxBodyBytes)
+	if errors.Is(err, errTooLarge) {
+		return decimal.Zero, fmt.Errorf("%w: the query must aggregate to a single series", err)
+	}
+	if err != nil {
+		return decimal.Zero, err
+	}
+
+	switch len(result) {
+	case 0:
+		return decimal.Zero, nil
+	case 1:
+	default:
+		return decimal.Zero, fmt.Errorf(
+			"%w: VictoriaMetrics returned %d series, want at most one: the query must aggregate to a single series",
+			ErrAnswerShape, len(result))
+	}
+
+	s, err := result[0].text()
+	if err != nil {
+		return decimal.Zero, err
+	}
+	// NaN, +Inf and -Inf, which MetricsQL prints for a division by zero and for
+	// an overflow, do not parse and are reported rather than billed.
+	value, err := decimal.NewFromString(s)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("%w: parsing the VictoriaMetrics value %q: %w", ErrAnswerShape, s, err)
+	}
+	return value, nil
+}
+
+// QueryVector runs expr as an instant query at at and returns every series of
+// the vector it selects, each value unparsed. An empty vector is an empty slice
+// and no error. A result that is not a vector and an answer above
+// maxVectorBytes wrap ErrAnswerShape.
+func (c *VMClient) QueryVector(ctx context.Context, expr string, at time.Time) ([]Series, error) {
+	result, err := c.instantVector(ctx, expr, at, maxVectorBytes)
+	if err != nil {
+		return nil, err
+	}
+
+	series := make([]Series, len(result))
+	for i, r := range result {
+		value, err := r.text()
+		if err != nil {
+			return nil, err
+		}
+		series[i] = Series{Labels: r.Metric, Value: value}
+	}
+	return series, nil
+}
+
+// instantVector runs expr as an instant query at at and returns the series of
+// the vector it selects. An answer above maxBytes is an errTooLarge.
+func (c *VMClient) instantVector(ctx context.Context, expr string, at time.Time, maxBytes int64) ([]vmSeries, error) {
 	u := strings.TrimRight(c.baseURL, "/") + "/api/v1/query?" + url.Values{
 		"query": {expr},
 		"time":  {at.UTC().Format(time.RFC3339Nano)},
@@ -124,18 +208,18 @@ func (c *VMClient) Query(ctx context.Context, expr string, at time.Time) (decima
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return decimal.Zero, fmt.Errorf("querying VictoriaMetrics: %w", err)
+		return nil, fmt.Errorf("querying VictoriaMetrics: %w", err)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return decimal.Zero, fmt.Errorf("querying VictoriaMetrics: %w", err)
+		return nil, fmt.Errorf("querying VictoriaMetrics: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return decimal.Zero, fmt.Errorf("querying VictoriaMetrics: %w", err)
+		return nil, fmt.Errorf("querying VictoriaMetrics: %w", err)
 	}
 
 	var r vmResponse
@@ -150,53 +234,29 @@ func (c *VMClient) Query(ctx context.Context, expr string, at time.Time) (decima
 			if len(excerpt) > bodyExcerpt {
 				excerpt = excerpt[:bodyExcerpt]
 			}
-			return decimal.Zero, fmt.Errorf("VictoriaMetrics answered status %d: %s", resp.StatusCode, excerpt)
+			return nil, fmt.Errorf("VictoriaMetrics answered status %d: %s", resp.StatusCode, excerpt)
 		}
-		return decimal.Zero, fmt.Errorf("VictoriaMetrics answered status %d %s: %s", resp.StatusCode, r.ErrorType, r.Error)
+		return nil, fmt.Errorf("VictoriaMetrics answered status %d %s: %s", resp.StatusCode, r.ErrorType, r.Error)
 	}
 
-	// The bound is about the vector a query that does not aggregate returns, so
-	// it is read as that only once the answer is one: an error page from in
-	// front of VictoriaMetrics is as large as it likes and is reported by its
-	// status above.
-	if len(body) > maxBodyBytes {
-		return decimal.Zero, fmt.Errorf(
-			"%w: the VictoriaMetrics answer is larger than %d bytes: the query must aggregate to a single series",
-			ErrAnswerShape, maxBodyBytes)
+	// The bound is about the vector a query returns, so it is read as that only
+	// once the answer is one: an error page from in front of VictoriaMetrics is
+	// as large as it likes and is reported by its status above.
+	if int64(len(body)) > maxBytes {
+		return nil, fmt.Errorf("%w %d bytes", errTooLarge, maxBytes)
 	}
 
 	if decodeErr != nil {
-		return decimal.Zero, fmt.Errorf("decoding the VictoriaMetrics response: %w", decodeErr)
+		return nil, fmt.Errorf("decoding the VictoriaMetrics response: %w", decodeErr)
 	}
 	if r.Status != "success" {
-		return decimal.Zero, fmt.Errorf("VictoriaMetrics answered status 200 %s: %s", r.ErrorType, r.Error)
+		return nil, fmt.Errorf("VictoriaMetrics answered status 200 %s: %s", r.ErrorType, r.Error)
 	}
 	if r.Data.ResultType != "vector" {
-		return decimal.Zero, fmt.Errorf("%w: VictoriaMetrics returned a %s result, want a vector",
+		return nil, fmt.Errorf("%w: VictoriaMetrics returned a %s result, want a vector",
 			ErrAnswerShape, r.Data.ResultType)
 	}
-
-	switch len(r.Data.Result) {
-	case 0:
-		return decimal.Zero, nil
-	case 1:
-	default:
-		return decimal.Zero, fmt.Errorf(
-			"%w: VictoriaMetrics returned %d series, want at most one: the query must aggregate to a single series",
-			ErrAnswerShape, len(r.Data.Result))
-	}
-
-	var s string
-	if err := json.Unmarshal(r.Data.Result[0].Value[1], &s); err != nil {
-		return decimal.Zero, fmt.Errorf("decoding the VictoriaMetrics response: %w", err)
-	}
-	// NaN, +Inf and -Inf, which MetricsQL prints for a division by zero and for
-	// an overflow, do not parse and are reported rather than billed.
-	value, err := decimal.NewFromString(s)
-	if err != nil {
-		return decimal.Zero, fmt.Errorf("%w: parsing the VictoriaMetrics value %q: %w", ErrAnswerShape, s, err)
-	}
-	return value, nil
+	return r.Data.Result, nil
 }
 
 // Window renders the {window} placeholder from a draft's Seconds, which are
