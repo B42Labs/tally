@@ -63,6 +63,15 @@ const (
 	unattachedVolumeProjectsRoute = unattachedVolumesRoute + "/projects"
 )
 
+// The chi patterns the instance usage report is mounted under. The sums and the
+// trend hang off the list, and each has to be the pattern the generated wiring
+// registers, letter for letter.
+const (
+	instanceUsageRoute         = "/api/v1/reports/instance-usage"
+	instanceUsageProjectsRoute = instanceUsageRoute + "/projects"
+	instanceUsageTrendRoute    = instanceUsageRoute + "/trend"
+)
+
 // The chi patterns of the two pricing operations. Each has to be the pattern
 // the generated wiring registers, letter for letter.
 const (
@@ -152,6 +161,12 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		// project-scoped view, so both of its routes take read_all.
 		http.MethodGet + " " + unattachedVolumesRoute:        auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + unattachedVolumeProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+
+		// The instance usage report carries rated cost as well. Its trend carries
+		// none and takes the role of the two beside it.
+		http.MethodGet + " " + instanceUsageRoute:         auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + instanceUsageProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + instanceUsageTrendRoute:    auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 
 		// A price list has no project to scope it by, so every token reads the
 		// rates of every platform and estimates a price at them.

@@ -347,6 +347,107 @@ Security: `apiToken`
 | `403` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
+### `GET /api/v1/reports/instance-usage/trend`
+
+Report what one project reserved and used per day
+
+Serves what the OpenStack instances of one project reserved and used on each measured day, oldest first. The days are the last `days` days that end with the newest day the cloud is measured for. A day that is not measured, or on which the project had no instance, has no item, so a gap stays visible. A project nothing is known of is answered with `items: []`.
+
+Every value is a mean over the 24 hours of the day, summed over the instances. An instance whose CPU or memory the metrics store held too few samples of is counted in `unmeasured_instances`: its reserved capacity is in the sums and its used capacity is incomplete.
+
+A deployment without `TALLY_REPORTING_VM_URL` answers 404. The operation takes a `read_all` token, as the two beside it do, and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | yes | string | The cloud the project lives in. |
+| `project_id` | `query` | yes | string | The project, named the way its cloud names it. |
+| `days` | `query` | no | integer, 1 to 400, default `30` | How many days the answer reaches back. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The measured days of the project. | [InstanceUsageTrend](/reference/api/reporting-api-schemas#instanceusagetrend) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/reports/instance-usage/projects`
+
+Sum the idle and the oversized instances per project
+
+Serves what the instances of `listInstanceUsage` add up to, one item per cloud and project: how many are idle and how many oversized, their summed vCPUs and memory, their costs per currency, and how many could not be judged. A project without any of the three has no item. The order is `(cloud, project_id)` ascending.
+
+The answer is not paginated, and it sums at most 10,000 instances, the unmeasured ones included. A request that more instances match is answered 422 (`urn:tally:error:result_too_large`) rather than with a short sum, and naming a cloud or a project is what narrows it.
+
+A deployment without `TALLY_REPORTING_VM_URL` answers 404. The answer carries rated cost, which has no project-scoped view, so this operation takes a `read_all` token and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Sum only the instances of this cloud. |
+| `project_id` | `query` | no | string | Sum only the instances this project owns today, named the way its cloud names it. |
+| `days` | `query` | no | integer, 1 to 90 | How many full UTC days an instance is judged over. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_USAGE_DAYS`, and the answer names the value applied either way. |
+| `idle_cpu_percent` | `query` | no | number, `double`, 0 to 100 | The percentage of its vCPUs an instance has to stay below in its busiest hour to be idle. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT`. |
+| `idle_network_bps` | `query` | no | number, `double`, at least 0 | The network traffic, in bytes per second in and out together, an instance has to stay below in its busiest hour to be idle. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS`. |
+| `idle_disk_bps` | `query` | no | number, `double`, at least 0 | The disk traffic, in bytes per second read and written together, an instance has to stay below in its busiest hour to be idle. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS`. |
+| `oversized_cpu_percent` | `query` | no | number, `double`, 0 to 100 | The percentage of its vCPUs an instance that is not idle has to stay below in its busiest hour to be oversized. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT`. |
+| `oversized_memory_percent` | `query` | no | number, `double`, 0 to 100 | The percentage of its memory an instance that is not idle has to stay below in its busiest hour to be oversized. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT`. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The sums, one item per project. | [InstanceUsageProjectList](/reference/api/reporting-api-schemas#instanceusageprojectlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/reports/instance-usage`
+
+List the idle and the oversized instances
+
+Serves the OpenStack instances that reserve more than they use, one item per instance. The order is `(cloud, resource_id)` ascending.
+
+An instance is judged over a window: the last `days` full UTC days that end with the newest day its cloud is measured for. It is judged only when it is `active` or `shutoff` today and was in one of the two states for the whole of every measured day of the window. A cloud with fewer than half of those days measured has no item.
+
+`idle` is an instance that was shut off over the whole window, or whose busiest hour of CPU, network and disk stayed below the three idle thresholds. `oversized` is an instance that is not idle and whose busiest hour of CPU and of memory stayed below the two oversized thresholds. `unmeasured` is an instance that might be either and that the metrics store holds too few samples of. An instance has one finding at most, and a value equal to a threshold is not below it. Every share in the answer is of the size the instance has today. A day before the instance was enlarged is held to the size it had then, so one that was full before has no finding.
+
+One call answers one page. `items` carries the instances, and `next_cursor` is what the next call passes as `cursor`; a null `next_cursor` is the end of the walk. `thresholds` names the values the page was judged by.
+
+`costs` holds the base rated amounts of the instance within its window, one per currency, before the discounts and kickbacks a statement applies, and `cost_through` is the instant they reach. The months are read from the engine's completed or finalized regular runs and, for a month without one, from the newest cost snapshot of that month. A rated interval the window cuts counts by the share of it that lies inside. A deployment without `TALLY_REPORTING_ENGINE_DB_URL` answers every instance with `costs: []` and `cost_through: null`.
+
+A deployment without `TALLY_REPORTING_VM_URL` measures nothing and answers 404. The answer carries rated cost, which has no project-scoped view, so this operation takes a `read_all` token and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Serve only the instances of this cloud. |
+| `project_id` | `query` | no | string | Serve only the instances this project owns today, named the way its cloud names it. |
+| `finding` | `query` | no | `idle`, `oversized`, `unmeasured` | Serve only the instances with this finding. Leaving it out serves the idle and the oversized ones. |
+| `days` | `query` | no | integer, 1 to 90 | How many full UTC days an instance is judged over. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_USAGE_DAYS`, and the answer names the value applied either way. |
+| `idle_cpu_percent` | `query` | no | number, `double`, 0 to 100 | The percentage of its vCPUs an instance has to stay below in its busiest hour to be idle. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT`. |
+| `idle_network_bps` | `query` | no | number, `double`, at least 0 | The network traffic, in bytes per second in and out together, an instance has to stay below in its busiest hour to be idle. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS`. |
+| `idle_disk_bps` | `query` | no | number, `double`, at least 0 | The disk traffic, in bytes per second read and written together, an instance has to stay below in its busiest hour to be idle. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS`. |
+| `oversized_cpu_percent` | `query` | no | number, `double`, 0 to 100 | The percentage of its vCPUs an instance that is not idle has to stay below in its busiest hour to be oversized. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT`. |
+| `oversized_memory_percent` | `query` | no | number, `double`, 0 to 100 | The percentage of its memory an instance that is not idle has to stay below in its busiest hour to be oversized. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT`. |
+| `limit` | `query` | no | integer, 1 to 1000, default `100` | How many items one page carries at most. |
+| `cursor` | `query` | no | string | The `next_cursor` of the page before this one. It is opaque: a client passes it back as it received it and reads nothing out of it. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | One page of instances. | [InstanceUsageList](/reference/api/reporting-api-schemas#instanceusagelist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
 ### `GET /api/v1/rejected-events`
 
 List the dead-lettered events

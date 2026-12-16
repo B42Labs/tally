@@ -34,6 +34,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi/problem"
 	"github.com/b42labs/tally/internal/reporting/ingest"
+	"github.com/b42labs/tally/internal/reporting/instanceusage"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/store"
@@ -110,6 +111,15 @@ type Options struct {
 	// operations apply when a request names none. It comes from
 	// TALLY_REPORTING_UNATTACHED_VOLUME_DAYS.
 	UnattachedMinDays int
+	// InstanceUsage is the report the instance usage operations answer from. A
+	// nil value is a deployment that sets no TALLY_REPORTING_VM_URL, and those
+	// operations answer 404.
+	InstanceUsage *instanceusage.Report
+	// InstanceUsageDays and InstanceUsageThresholds are the window in days and
+	// the thresholds those operations apply where a request names none. They
+	// come from the TALLY_REPORTING_INSTANCE_* settings.
+	InstanceUsageDays       int
+	InstanceUsageThresholds instanceusage.Thresholds
 }
 
 // NewRouter assembles the API: the middleware stack, the request validator, and
@@ -182,7 +192,12 @@ func NewRouter(opts Options) (http.Handler, error) {
 		costs:             opts.Costs,
 		unattached:        report,
 		unattachedMinDays: opts.UnattachedMinDays,
-		now:               now,
+
+		instanceUsage:           opts.InstanceUsage,
+		instanceUsageDays:       opts.InstanceUsageDays,
+		instanceUsageThresholds: opts.InstanceUsageThresholds,
+
+		now: now,
 	}
 	// The dispatch middleware is handed to the generated wrapper rather than to
 	// chi, because it needs the route chi matched to know which guard applies.

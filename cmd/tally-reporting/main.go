@@ -145,10 +145,15 @@ func run(ctx context.Context) error {
 		defer ratedCost.Close()
 	}
 
-	// The instance usage is measured only by a deployment that names its metrics
-	// store. The URL and the queries file are read here, so a bad value refuses
-	// the process instead of failing every pass.
+	queries := sqlcgen.New(db.Pool())
+
+	// The instance usage is measured and reported only by a deployment that
+	// names its metrics store. The URL and the queries file are read here, so a
+	// bad value refuses the process instead of failing every pass. The report is
+	// one for the three operations and the gauges, and it never reads the
+	// metrics store. Without the engine database it prices nothing.
 	var measurer *measure.Measurer
+	var usageReport *instanceusage.Report
 	if cfg.VMURL == "" {
 		logger.Info("instance usage is not measured: TALLY_REPORTING_VM_URL is unset")
 	} else {
@@ -161,9 +166,16 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("TALLY_REPORTING_USAGE_QUERIES: %w", err)
 		}
 		measurer = measure.New(db, vm, usageQueries)
+		usageReport = instanceusage.New(queries, ratedCost)
+	}
+	usageThresholds := instanceusage.Thresholds{
+		IdleCPUPercent:         cfg.InstanceIdleCPUPercent,
+		IdleNetworkBPS:         cfg.InstanceIdleNetworkBPS,
+		IdleDiskBPS:            cfg.InstanceIdleDiskBPS,
+		OversizedCPUPercent:    cfg.InstanceOversizedCPUPercent,
+		OversizedMemoryPercent: cfg.InstanceOversizedMemoryPercent,
 	}
 
-	queries := sqlcgen.New(db.Pool())
 	// One Prometheus registry for the process. Every component that records gets
 	// the same Metrics value, so what a batch counts and what a sync run counts
 	// land in the instruments one scrape reads.
@@ -215,6 +227,9 @@ func run(ctx context.Context) error {
 		Costs:                    ratedCost,
 		Unattached:               report,
 		UnattachedMinDays:        cfg.UnattachedVolumeDays,
+		InstanceUsage:            usageReport,
+		InstanceUsageDays:        cfg.InstanceUsageDays,
+		InstanceUsageThresholds:  usageThresholds,
 	})
 	if err != nil {
 		return fmt.Errorf("building the router: %w", err)
