@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -124,6 +125,22 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	}
 	if cfg.UnattachedVolumeRefreshSeconds != 900 {
 		t.Errorf("UnattachedVolumeRefreshSeconds = %d, want 900", cfg.UnattachedVolumeRefreshSeconds)
+	}
+	// Nothing is measured unless a deployment names the metrics store.
+	if cfg.VMURL != "" || cfg.UsageQueriesPath != "" {
+		t.Errorf("VMURL = %q, UsageQueriesPath = %q, want both empty", cfg.VMURL, cfg.UsageQueriesPath)
+	}
+	if cfg.InstanceUsageDays != 30 || cfg.InstanceUsageRetentionDays != 400 || cfg.InstanceUsageRefreshSeconds != 3600 {
+		t.Errorf("InstanceUsageDays, RetentionDays, RefreshSeconds = %d, %d, %d, want 30, 400, 3600",
+			cfg.InstanceUsageDays, cfg.InstanceUsageRetentionDays, cfg.InstanceUsageRefreshSeconds)
+	}
+	if cfg.InstanceIdleCPUPercent != 5 || cfg.InstanceIdleNetworkBPS != 10240 || cfg.InstanceIdleDiskBPS != 10240 {
+		t.Errorf("the idle thresholds = %g, %g, %g, want 5, 10240, 10240",
+			cfg.InstanceIdleCPUPercent, cfg.InstanceIdleNetworkBPS, cfg.InstanceIdleDiskBPS)
+	}
+	if cfg.InstanceOversizedCPUPercent != 30 || cfg.InstanceOversizedMemoryPercent != 50 {
+		t.Errorf("the oversized thresholds = %g, %g, want 30, 50",
+			cfg.InstanceOversizedCPUPercent, cfg.InstanceOversizedMemoryPercent)
 	}
 	if err := cfg.ValidateServer(); err != nil {
 		t.Errorf("ValidateServer() error = %v, want nil", err)
@@ -346,6 +363,108 @@ func TestLoadBoundsTheUnattachedVolumeSettings(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadBoundsTheInstanceUsageSettings(t *testing.T) {
+	const prefix = "TALLY_REPORTING_INSTANCE_"
+	percent := []string{"0", "100"}
+	outside := map[string]string{
+		"-0.5": "must not be negative", "100.5": "must be at most 100", "NaN": "must be a finite number",
+	}
+	rates := []string{"0", "2097152", "1e12"}
+	outsideRate := map[string]string{
+		"-1": "must not be negative", "NaN": "must be a finite number", "Inf": "must be a finite number",
+	}
+
+	for _, tc := range []struct {
+		variable string
+		read     func(config.Config) float64
+		loads    []string
+		refused  map[string]string
+	}{
+		{
+			prefix + "USAGE_DAYS", func(c config.Config) float64 { return float64(c.InstanceUsageDays) },
+			[]string{"1", "90"},
+			map[string]string{"0": "must be positive", "91": "must be at most 90"},
+		},
+		{
+			prefix + "USAGE_RETENTION_DAYS", func(c config.Config) float64 { return float64(c.InstanceUsageRetentionDays) },
+			[]string{"90", "3650"},
+			map[string]string{"89": "must be at least 90", "3651": "must be at most 3650"},
+		},
+		{
+			prefix + "USAGE_REFRESH_S", func(c config.Config) float64 { return float64(c.InstanceUsageRefreshSeconds) },
+			[]string{"1"},
+			map[string]string{"0": "must be positive", "-1": "must be positive"},
+		},
+		{
+			prefix + "IDLE_CPU_PERCENT", func(c config.Config) float64 { return c.InstanceIdleCPUPercent },
+			percent, outside,
+		},
+		{
+			prefix + "IDLE_NETWORK_BPS", func(c config.Config) float64 { return c.InstanceIdleNetworkBPS },
+			rates, outsideRate,
+		},
+		{
+			prefix + "IDLE_DISK_BPS", func(c config.Config) float64 { return c.InstanceIdleDiskBPS },
+			rates, outsideRate,
+		},
+		{
+			prefix + "OVERSIZED_CPU_PERCENT", func(c config.Config) float64 { return c.InstanceOversizedCPUPercent },
+			percent, outside,
+		},
+		{
+			prefix + "OVERSIZED_MEMORY_PERCENT", func(c config.Config) float64 { return c.InstanceOversizedMemoryPercent },
+			percent, outside,
+		},
+	} {
+		for _, value := range tc.loads {
+			t.Run(tc.variable+"="+value, func(t *testing.T) {
+				setEnv(t, map[string]string{
+					"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+					tc.variable:              value,
+				})
+				cfg, err := config.Load()
+				if err != nil {
+					t.Fatalf("Load() error = %v, want nil", err)
+				}
+				want, err := strconv.ParseFloat(value, 64)
+				if err != nil {
+					t.Fatalf("ParseFloat(%q) error = %v, want nil", value, err)
+				}
+				if got := tc.read(cfg); got != want {
+					t.Errorf("%s = %g, want %g", tc.variable, got, want)
+				}
+			})
+		}
+		for value, want := range tc.refused {
+			t.Run(tc.variable+"="+value, func(t *testing.T) {
+				setEnv(t, map[string]string{
+					"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+					tc.variable:              value,
+				})
+				_, err := config.Load()
+				if err == nil || !strings.HasPrefix(err.Error(), tc.variable+": ") || !strings.Contains(err.Error(), want) {
+					t.Errorf("Load() error = %v, want it to name %s and to say %q", err, tc.variable, want)
+				}
+			})
+		}
+	}
+
+	t.Run("the url and the queries path are read as they are", func(t *testing.T) {
+		setEnv(t, map[string]string{
+			"TALLY_REPORTING_DB_URL":        "postgres://tally@localhost/tally",
+			"TALLY_REPORTING_VM_URL":        "http://victoriametrics:8428",
+			"TALLY_REPORTING_USAGE_QUERIES": "/etc/tally/usage-queries.yaml",
+		})
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if cfg.VMURL != "http://victoriametrics:8428" || cfg.UsageQueriesPath != "/etc/tally/usage-queries.yaml" {
+			t.Errorf("VMURL = %q, UsageQueriesPath = %q", cfg.VMURL, cfg.UsageQueriesPath)
+		}
+	})
 }
 
 func TestLoadRejectsUnparsablePort(t *testing.T) {

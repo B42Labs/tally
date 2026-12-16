@@ -50,6 +50,16 @@ const (
 	envCostAlertMax       = "TALLY_REPORTING_COST_ALERT_MAX_PROJECTS"
 	envUnattachedDays     = "TALLY_REPORTING_UNATTACHED_VOLUME_DAYS"
 	envUnattachedRefresh  = "TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S"
+	envVMURL              = "TALLY_REPORTING_VM_URL"
+	envUsageQueries       = "TALLY_REPORTING_USAGE_QUERIES"
+	envUsageDays          = "TALLY_REPORTING_INSTANCE_USAGE_DAYS"
+	envUsageRetention     = "TALLY_REPORTING_INSTANCE_USAGE_RETENTION_DAYS"
+	envUsageRefresh       = "TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S"
+	envIdleCPU            = "TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT"
+	envIdleNetwork        = "TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS"
+	envIdleDisk           = "TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS"
+	envOversizedCPU       = "TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT"
+	envOversizedMemory    = "TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -82,6 +92,16 @@ var EnvNames = []string{
 	envCostAlertMax,
 	envUnattachedDays,
 	envUnattachedRefresh,
+	envVMURL,
+	envUsageQueries,
+	envUsageDays,
+	envUsageRetention,
+	envUsageRefresh,
+	envIdleCPU,
+	envIdleNetwork,
+	envIdleDisk,
+	envOversizedCPU,
+	envOversizedMemory,
 }
 
 // The accepted values of TALLY_REPORTING_AUTH_MODE.
@@ -103,6 +123,15 @@ const maxSyncSettleSeconds = 3600
 // maxUnattachedVolumeDays caps TALLY_REPORTING_UNATTACHED_VOLUME_DAYS at ten
 // years, the bound the min_days parameter of the Reporting API has.
 const maxUnattachedVolumeDays = 3650
+
+// The bounds of the two instance usage settings counted in days. The window is
+// capped at 90 days, the bound the days parameter of the Reporting API has, and
+// the retention starts there, so no window reaches past it.
+const (
+	maxInstanceUsageDays          = 90
+	minInstanceUsageRetentionDays = 90
+	maxInstanceUsageRetentionDays = 3650
+)
 
 // logLevels maps the accepted values of TALLY_LOG_LEVEL to their slog level.
 // The match is exact: a lower-case "info" is a typo, and silently accepting it
@@ -241,6 +270,51 @@ type Config struct {
 	// every unattached volume of the fleet, so it runs less often than the
 	// count of tally_current_resources. It must be positive.
 	UnattachedVolumeRefreshSeconds int `env:"TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S" envDefault:"900"`
+	// VMURL is the base URL of the VictoriaMetrics read endpoint the instance
+	// usage is measured from, such as http://victoriametrics:8428. It is
+	// optional: left empty, nothing is measured, the instance usage gauges have
+	// no series, and the instance usage operations answer 404.
+	// counters.NewVMClient checks it at startup, and it must be http or https
+	// with a host.
+	VMURL string `env:"TALLY_REPORTING_VM_URL"`
+	// UsageQueriesPath is the path to the usage queries file, the four MetricsQL
+	// expressions the instance usage is measured with. Left empty, the file
+	// embedded in the binary is used, which reads the series names the simulator
+	// pushes. instanceusage.LoadQueries reads the file at startup, and only when
+	// TALLY_REPORTING_VM_URL is set.
+	UsageQueriesPath string `env:"TALLY_REPORTING_USAGE_QUERIES"`
+	// InstanceUsageDays is how many full UTC days the instance usage report
+	// judges an instance over. The pass measures the missing ones among them,
+	// the two report operations apply it to a request that names no days, and
+	// the instance usage gauges count under it. It must be between 1 and 90.
+	InstanceUsageDays int `env:"TALLY_REPORTING_INSTANCE_USAGE_DAYS" envDefault:"30"`
+	// InstanceUsageRetentionDays is how many days back a measured day is kept.
+	// The pass deletes the older ones. It must be between 90 and 3650.
+	InstanceUsageRetentionDays int `env:"TALLY_REPORTING_INSTANCE_USAGE_RETENTION_DAYS" envDefault:"400"`
+	// InstanceUsageRefreshSeconds is the interval on which the instance usage
+	// gauges are summed again. The rows behind them change once a day. It must
+	// be positive.
+	InstanceUsageRefreshSeconds int `env:"TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S" envDefault:"3600"`
+	// InstanceIdleCPUPercent is the share of its vCPUs an instance has to stay
+	// below in its busiest hour to be idle. It must be between 0 and 100, and 0
+	// finds no measured instance idle.
+	InstanceIdleCPUPercent float64 `env:"TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT" envDefault:"5"`
+	// InstanceIdleNetworkBPS is the network traffic, in bytes per second in and
+	// out together, an instance has to stay below in its busiest hour to be
+	// idle. It must be a finite number that is not negative.
+	InstanceIdleNetworkBPS float64 `env:"TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS" envDefault:"10240"`
+	// InstanceIdleDiskBPS is the disk traffic, in bytes per second read and
+	// written together, an instance has to stay below in its busiest hour to be
+	// idle. It must be a finite number that is not negative.
+	InstanceIdleDiskBPS float64 `env:"TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS" envDefault:"10240"`
+	// InstanceOversizedCPUPercent is the share of its vCPUs an instance that is
+	// not idle has to stay below in its busiest hour to be oversized. It must be
+	// between 0 and 100.
+	InstanceOversizedCPUPercent float64 `env:"TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT" envDefault:"30"`
+	// InstanceOversizedMemoryPercent is the share of its memory an instance that
+	// is not idle has to stay below in its busiest hour to be oversized. It must
+	// be between 0 and 100.
+	InstanceOversizedMemoryPercent float64 `env:"TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT" envDefault:"50"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -309,6 +383,9 @@ func Load() (Config, error) {
 	if cfg.UnattachedVolumeRefreshSeconds <= 0 {
 		return Config{}, fmt.Errorf("%s: %d must be positive", envUnattachedRefresh, cfg.UnattachedVolumeRefreshSeconds)
 	}
+	if err := cfg.checkInstanceUsage(); err != nil {
+		return Config{}, err
+	}
 	// A zero budget is a deadline that has already passed, so every run would
 	// end before it lists anything.
 	if cfg.SyncBudgetSeconds <= 0 {
@@ -345,6 +422,50 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// checkInstanceUsage checks the bounds of the instance usage settings. The URL
+// and the queries file are checked by what reads them at startup.
+func (c Config) checkInstanceUsage() error {
+	if c.InstanceUsageDays <= 0 {
+		return fmt.Errorf("%s: %d must be positive", envUsageDays, c.InstanceUsageDays)
+	}
+	if c.InstanceUsageDays > maxInstanceUsageDays {
+		return fmt.Errorf("%s: %d must be at most %d", envUsageDays, c.InstanceUsageDays, maxInstanceUsageDays)
+	}
+	if c.InstanceUsageRetentionDays < minInstanceUsageRetentionDays {
+		return fmt.Errorf("%s: %d must be at least %d", envUsageRetention, c.InstanceUsageRetentionDays,
+			minInstanceUsageRetentionDays)
+	}
+	if c.InstanceUsageRetentionDays > maxInstanceUsageRetentionDays {
+		return fmt.Errorf("%s: %d must be at most %d", envUsageRetention, c.InstanceUsageRetentionDays,
+			maxInstanceUsageRetentionDays)
+	}
+	if c.InstanceUsageRefreshSeconds <= 0 {
+		return fmt.Errorf("%s: %d must be positive", envUsageRefresh, c.InstanceUsageRefreshSeconds)
+	}
+	for _, threshold := range []struct {
+		name    string
+		value   float64
+		percent bool
+	}{
+		{envIdleCPU, c.InstanceIdleCPUPercent, true},
+		{envIdleNetwork, c.InstanceIdleNetworkBPS, false},
+		{envIdleDisk, c.InstanceIdleDiskBPS, false},
+		{envOversizedCPU, c.InstanceOversizedCPUPercent, true},
+		{envOversizedMemory, c.InstanceOversizedMemoryPercent, true},
+	} {
+		if math.IsNaN(threshold.value) || math.IsInf(threshold.value, 0) {
+			return fmt.Errorf("%s: %g must be a finite number", threshold.name, threshold.value)
+		}
+		if threshold.value < 0 {
+			return fmt.Errorf("%s: %g must not be negative", threshold.name, threshold.value)
+		}
+		if threshold.percent && threshold.value > 100 {
+			return fmt.Errorf("%s: %g must be at most 100", threshold.name, threshold.value)
+		}
+	}
+	return nil
 }
 
 // ValidateServer is the API server's startup gate. It refuses a configuration
