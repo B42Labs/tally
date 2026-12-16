@@ -60,15 +60,17 @@ const (
 	consoleConfigSource   = "../internal/console/config/config.go"
 )
 
-// The two configuration file formats: the source the entry of each one is
+// The three configuration file formats: the source the entry of each one is
 // rendered from, and the file its example is fenced from. The examples are the
 // ones the repository ships, so a page shows a document that is deployed rather
-// than one written for the page.
+// than one written for the page. The usage queries file has four fixed keys and
+// no entry, and its page shows the file the binary embeds.
 const (
 	cloudsSource          = "../internal/reporting/reconciliation/config.go"
 	cloudsExample         = "../deploy/kubernetes/overlays/dev/reconciliation/clouds-config.yaml"
 	counterSourcesSource  = "../internal/engine/counters/counters.go"
 	counterSourcesExample = "../cmd/tally-engine/counter-sources.example.yaml"
+	usageQueriesFile      = "../internal/reporting/instanceusage/queries.yaml"
 )
 
 // The sources the schema and format pages render from: the canonical event, the
@@ -237,6 +239,12 @@ func TestReferencePagesAreCurrent(t *testing.T) {
 		refdoc.Verify(t, referencePage("configuration/counter-sources-file.md"), map[string]string{
 			"entry":   render(t, entry, err),
 			"example": refdoc.Fenced("yaml", readSource(t, counterSourcesExample)),
+		})
+	})
+
+	t.Run("configuration/usage-queries-file.md", func(t *testing.T) {
+		refdoc.Verify(t, referencePage("configuration/usage-queries-file.md"), map[string]string{
+			"queries": refdoc.Fenced("yaml", readSource(t, usageQueriesFile)),
 		})
 	})
 
