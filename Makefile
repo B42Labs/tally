@@ -92,8 +92,8 @@ SIM_GARDEN_CLOUD ?= garden-sim
 # secret (deploy/kubernetes/overlays/dev/kustomization.yaml).
 SIM_OTLP_USER ?= tally
 SIM_OTLP_PASSWORD ?= tally-dev-otlp-password
-# The grid the pushed traffic and inventory series lie on, which is the interval
-# Ceilometer polls at.
+# The grid the pushed traffic, usage and inventory series lie on, which is the
+# interval Ceilometer polls at.
 SIM_METRICS_INTERVAL ?= 300s
 
 COMPOSE := docker compose -f deploy/compose/compose.yaml

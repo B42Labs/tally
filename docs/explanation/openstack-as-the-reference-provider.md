@@ -181,8 +181,9 @@ broker, at a configurable number of virtual seconds per wall second; with
 `--out` it writes the month, its events and its oracle to files as well, and
 with no broker configured that is all it does. While the month goes out, the run
 serves a fake OpenStack API that answers the listings the reconciliation adapter
-enumerates, pushes the month's traffic counters and inventory gauges over OTLP,
-and with `--register-projects` registers the month's tenants, its two Gardener
+enumerates, pushes the month's traffic counters, the CPU, memory and disk usage
+of its instances and the inventory gauges over OTLP, and with
+`--register-projects` registers the month's tenants, its two Gardener
 projects and their `infrastructure_tenant` relations with the Reporting API
 first. A `replay` publishes a notification file an
 earlier run wrote, which puts the same month on a bus again without the

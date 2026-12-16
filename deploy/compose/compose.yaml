@@ -132,10 +132,11 @@ services:
       TALLY_SIM_GARDEN_CLOUD: ${TALLY_SIM_GARDEN_CLOUD}
       SSL_CERT_FILE: /etc/tally/tally-ca.crt
       # The OTLP/HTTP route the dev Gateway publishes in front of the cluster's
-      # OpenTelemetry collector. The traffic counters and the inventory gauges
-      # of the month go there. The CA mounted below and SSL_CERT_FILE are what
-      # make the Gateway's certificate verify on this path too, and
-      # TALLY_SIM_OTLP_INSECURE stays unset because the endpoint is https.
+      # OpenTelemetry collector. The traffic counters, the usage of the
+      # instances and the inventory gauges of the month go there. The CA mounted
+      # below and SSL_CERT_FILE are what make the Gateway's certificate verify on
+      # this path too, and TALLY_SIM_OTLP_INSECURE stays unset because the
+      # endpoint is https.
       TALLY_SIM_OTLP_URL: https://otlp.tally.127-0-0-1.nip.io:30443/v1/metrics
       # The credential the dev overlay generates into tally-otlp-auth, written
       # into .env by `make simulator-up`.
@@ -157,8 +158,8 @@ services:
     volumes:
       - "../../tally-ca.crt:/etc/tally/tally-ca.crt:ro"
     # --metrics-interval reaches the binary as a flag the way --factor does. It
-    # is the grid the traffic counters and the inventory gauges of the month lie
-    # on.
+    # is the grid the traffic counters, the usage of the instances and the
+    # inventory gauges of the month lie on.
     #
     # --faults is empty unless SIM_FAULTS names a switch. An empty value reaches
     # the binary as --faults "", which is an empty list of switch names, and an

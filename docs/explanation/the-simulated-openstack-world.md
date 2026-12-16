@@ -778,9 +778,9 @@ inside the month, and a classic instance is the one whose life a lead of up to
 
 ## The metric series
 
-A run pushes the month's network traffic counters and inventory gauges to an
-OTLP endpoint on the same virtual clock, and serves the inventory on the
-`/metrics` path of its control listener.
+A run pushes the month's network traffic counters, the usage of its instances
+and its inventory gauges to an OTLP endpoint on the same virtual clock, and
+serves the inventory on the `/metrics` path of its control listener.
 
 ### The grid
 
@@ -790,11 +790,11 @@ the interval Ceilometer polls at out of the box, and it takes a whole number of
 seconds between 30s and 24h. Whole seconds because a step's bytes are counted in
 seconds, and a grid of half seconds would drop that half out of every step it
 places; 24h because the byte arithmetic below is a product of int64 factors, and
-a longer step is where it stops fitting into one; 30s because the traffic of the
-whole period is placed before the first notification goes out, and a July of
-seed 1 that carries about 320,000 samples on the 300s grid carries ten times
-that at 30s and about a hundred million at 1s, which is where the run is killed
-for its memory instead of publishing anything.
+a longer step is where it stops fitting into one; 30s because the traffic and
+the usage of the whole period are placed before the first notification goes out,
+and a July of seed 1 that carries about 940,000 samples on the 300s grid carries
+ten times that at 30s and about 280 million at 1s, which is where the run is
+killed for its memory instead of publishing anything.
 
 The grid is counted from the period start rather than from each instance's own
 first interval, so two instances sampled around one instant carry the very same
@@ -852,6 +852,42 @@ Five labels identify a point: `platform`, `cloud`, `resource_type="instance"`,
 `resource_id`, and `project_id`, the project the instance ran in over the
 interval the step lies in.
 
+### The usage
+
+The traffic is what an instance is billed for, and the usage is what it made of
+the size it reserved. Four more series per instance state it on the same grid,
+under the names Ceilometer's exporter gives them: the CPU time as
+`ceilometer_cpu_total`, the memory as `ceilometer_memory_usage`, and the bytes
+of the root disk as `ceilometer_disk_device_read_bytes_total` and
+`ceilometer_disk_device_write_bytes_total`. They are what the
+[idle and oversized instance report](/how-to/observability/report-idle-and-oversized-instances)
+of the Reporting API reads, so that a simulated month holds something for it to
+find.
+
+| Profile | CPU, share of the vCPUs | Memory, share of the size | Disk, each way |
+| --- | --- | --- | --- |
+| idle | 2 %, around the clock | 20 % | 1 KiB/s, around the clock |
+| oversized | 15 % in an office hour | 30 % | 1 MiB/s in an office hour |
+| normal | 75 % in an office hour | 70 % | 1 MiB/s in an office hour |
+
+The CPU and the disk of the last two follow the working week the way the
+traffic does, so a night hour carries a tenth of them. The classic instances
+that live to the end of the month take the three profiles in turn, in the order
+of the oracle, and every other instance is normal. A July of seed 1 has nine of
+them, all active without a break from the 13th, so a report over the 14 days
+that end with that month finds three idle and three oversized instances.
+
+The profiles differ in CPU, memory and disk and not in the network, because the
+network counters reach an invoice: a classic server that uses 2 % of its CPU
+moves as many bytes as one that works. Its busiest hour reaches 1.1 MB/s, which
+lies above the report's default network threshold, and the dev overlay raises
+that threshold to 2 MiB/s for this reason.
+
+The counters stand still while an instance is not `active`, and the memory has
+no sample then. No random draw goes into any of it, so the notifications, the
+oracle and the traffic of a seed do not depend on the usage, and the oracle does
+not state it: nothing bills it, so there is nothing to compare.
+
 ### The inventory
 
 The inventory is the world of the month as it stands at one instant: one gauge
@@ -899,8 +935,8 @@ rather than by the OpenTelemetry SDK: the SDK stamps a point with the instant it
 and every point of a month belongs to a virtual instant months away from the
 wall clock; `timeUnixNano` is where a point carries that instant. A value
 travels as an `asInt` string, which keeps a byte count exact where a float64
-stops being exact above 2^53. The two counters go out as a monotonic cumulative
-`sum` and the inventory as a `gauge`. No metric declares a unit and the counter
+stops being exact above 2^53. The counters go out as a monotonic cumulative
+`sum`, the memory and the inventory as a `gauge`. No metric declares a unit and the counter
 names already end in `_total`, so the OpenTelemetry collector's
 `prometheusremotewrite` exporter appends nothing and the store keeps the name
 that was sent.

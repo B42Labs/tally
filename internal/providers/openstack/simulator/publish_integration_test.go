@@ -1414,6 +1414,7 @@ func TestRunPushesTheMetricsAndServesTheInventory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TrafficOf() error = %v, want nil", err)
 	}
+	usage := usageOf(t, month.Oracle)
 
 	logger, log := capturedLogger(t)
 	port := reservePort(t)
@@ -1480,7 +1481,8 @@ func TestRunPushesTheMetricsAndServesTheInventory(t *testing.T) {
 	if len(batches) < 2 {
 		t.Fatalf("the endpoint took %d requests, want a month to arrive in several", len(batches))
 	}
-	traffic, inventory := 0, 0
+	traffic, used, inventory := 0, 0, 0
+	counters := []string{egressSeries, ingressSeries, cpuSeries, diskReadSeries, diskWriteSeries}
 	pushedNames := make(map[string]bool)
 	for number, batch := range batches {
 		if batch.points > maxDataPoints {
@@ -1489,24 +1491,33 @@ func TestRunPushesTheMetricsAndServesTheInventory(t *testing.T) {
 		if !batch.basic {
 			t.Errorf("request %d carried no Basic credential, want every push to authenticate", number)
 		}
-		for _, name := range []string{egressSeries, ingressSeries} {
+		for _, name := range counters {
 			series, ok := batch.series[name]
 			if !ok {
 				continue
 			}
-			traffic += series.points
+			if name == egressSeries || name == ingressSeries {
+				traffic += series.points
+			} else {
+				used += series.points
+			}
 			if !series.sum || !series.monotonic || series.temporality != otlpCumulative {
 				t.Fatalf("request %d states %s as sum=%v monotonic=%v temporality=%d, "+
 					"want a monotonic cumulative sum", number, name, series.sum, series.monotonic,
 					series.temporality)
 			}
 		}
+		memory := batch.series[memorySeries]
+		used += memory.points
+		if memory.sum {
+			t.Errorf("request %d states %s as a sum, want a gauge", number, memorySeries)
+		}
 		// Everything else in the batch is the inventory of the grid step, which
 		// the push carries beside the counters: the scrape above reads the same
 		// world through the exporter, and nothing but this states that it reaches
 		// the endpoint at all.
 		for name, series := range batch.series {
-			if name == egressSeries || name == ingressSeries {
+			if name == memorySeries || slices.Contains(counters, name) {
 				continue
 			}
 			pushedNames[name] = true
@@ -1531,6 +1542,12 @@ func TestRunPushesTheMetricsAndServesTheInventory(t *testing.T) {
 	// repeats one.
 	if traffic != len(samples) {
 		t.Errorf("the endpoint took %d traffic points, want the %d the month placed", traffic, len(samples))
+	}
+	if used != len(usage) {
+		t.Errorf("the endpoint took %d usage points, want the %d the month placed", used, len(usage))
+	}
+	if want := fmt.Sprintf("usage_samples=%d", len(usage)); !strings.Contains(log.String(), want) {
+		t.Errorf("the run logged %q, want its first line to carry %s", log.String(), want)
 	}
 	if !strings.Contains(log.String(), "msg=completed") || strings.Contains(log.String(), "pushed=0") {
 		t.Errorf("the run logged %q, want a completed line with the points it pushed", log.String())
