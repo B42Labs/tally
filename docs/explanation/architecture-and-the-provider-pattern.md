@@ -91,7 +91,7 @@ The arrow out of the engine database runs the other way, and it is a read as
 well. `tally-reporting` serves the rated cost of a run, its statements, credit
 notes, settlement, rated records and deltas, by reading the rows the engine
 wrote over a second connection, as the login role `tally_reporting`. That role
-is a member of `tally_reporting_reader`. Engine migrations 4, 6 and 7 grant
+is a member of `tally_reporting_reader`. Engine migrations 4, 6, 7 and 9 grant
 that role `SELECT` on the tables a run's cost and the cost snapshots are read
 from, and migration 8 on `pricing_models`, which the rates and the price
 estimate of the API read. It is granted nothing else, so the engine stays the

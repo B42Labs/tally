@@ -99,6 +99,48 @@ func (q *Queries) CreateCorrectionDeltas(ctx context.Context, arg []CreateCorrec
 	return q.db.CopyFrom(ctx, []string{"correction_deltas"}, []string{"id", "run_id", "corrects_run_id", "cloud", "platform", "resource_type", "resource_id", "project_id", "dimension", "old_amount", "new_amount", "delta", "currency"}, &iteratorForCreateCorrectionDeltas{rows: arg})
 }
 
+// iteratorForCreateCostSnapshotRecords implements pgx.CopyFromSource.
+type iteratorForCreateCostSnapshotRecords struct {
+	rows                 []CreateCostSnapshotRecordsParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForCreateCostSnapshotRecords) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForCreateCostSnapshotRecords) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].PeriodFrom,
+		r.rows[0].AsOf,
+		r.rows[0].ResourceType,
+		r.rows[0].Cloud,
+		r.rows[0].ResourceID,
+		r.rows[0].FromTs,
+		r.rows[0].ToTs,
+		r.rows[0].Amount,
+		r.rows[0].Currency,
+	}, nil
+}
+
+func (r iteratorForCreateCostSnapshotRecords) Err() error {
+	return nil
+}
+
+// What each usage draft of the live resources of a listed type has been rated in
+// one cost snapshot, over the COPY protocol like the totals.
+func (q *Queries) CreateCostSnapshotRecords(ctx context.Context, arg []CreateCostSnapshotRecordsParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"cost_snapshot_records"}, []string{"period_from", "as_of", "resource_type", "cloud", "resource_id", "from_ts", "to_ts", "amount", "currency"}, &iteratorForCreateCostSnapshotRecords{rows: arg})
+}
+
 // iteratorForCreateCostSnapshotResources implements pgx.CopyFromSource.
 type iteratorForCreateCostSnapshotResources struct {
 	rows                 []CreateCostSnapshotResourcesParams
