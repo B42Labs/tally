@@ -347,6 +347,14 @@ patches:
   # real delay. A sync loop that holds the told instant at period_to once the
   # month is over would defer a resource that changed in the month's last
   # virtual minute on every run.
+  #
+  # The last two fit the instance usage report to the simulated month. A
+  # simulated classic server moves up to 1.1 MB/s in its busiest hour whatever
+  # its CPU does, which is above the default network threshold, so at 2 MiB/s
+  # its CPU and its disk decide whether it is idle. The month shelves some of
+  # those servers until as late as the 13th, and the report judges an instance
+  # that was active or shut off on every day of the window, so the window is the
+  # 14 days that end with the month.
   - patch: |
       apiVersion: apps/v1
       kind: Deployment
@@ -366,6 +374,10 @@ patches:
                     value: "true"
                   - name: TALLY_REPORTING_SYNC_SETTLE_S
                     value: "0"
+                  - name: TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS
+                    value: "2097152"
+                  - name: TALLY_REPORTING_INSTANCE_USAGE_DAYS
+                    value: "14"
                 volumeMounts:
                   - name: clouds
                     mountPath: /etc/tally/clouds

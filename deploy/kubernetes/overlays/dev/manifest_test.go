@@ -14,7 +14,9 @@
 // same on a file the pod never carried. A Reporting API without the settle
 // window set to 0 keeps the default of 60 seconds, measured against the instant
 // a sync of the simulated month is told, and defers the month's last minute on
-// every run.
+// every run. One without the metrics store measures no instance, and one that
+// judges the simulated month by the default network threshold finds no idle
+// instance in it.
 //
 // It also pins what the overlay hands the console. A component lost from the
 // list renders an overlay without the GatewayClass or without the console, a
@@ -50,6 +52,7 @@ import (
 	"github.com/b42labs/tally/internal/engine/counters"
 	"github.com/b42labs/tally/internal/providers/openstack"
 	"github.com/b42labs/tally/internal/providers/openstack/simulator"
+	"github.com/b42labs/tally/internal/reporting/config"
 )
 
 const (
@@ -106,6 +109,16 @@ const (
 	// and the variable that sets its settle window.
 	reportingDeployment = "reporting-api"
 	settleVariable      = "TALLY_REPORTING_SYNC_SETTLE_S"
+
+	// Where the Reporting API measures the instances from, and the two settings
+	// that fit its instance usage report to the simulated month.
+	metricsStoreVariable = "TALLY_REPORTING_VM_URL"
+	idleNetworkVariable  = "TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS"
+	usageDaysVariable    = "TALLY_REPORTING_INSTANCE_USAGE_DAYS"
+	// busiestServerBPS is what a simulated classic server moves at most in an
+	// office hour, in and out together: 2 GiB and 512 MiB an hour, times the
+	// highest jitter of 150 percent.
+	busiestServerBPS = (2147483648 + 536870912) * 1.5 / 3600
 
 	// The kustomize component that declares what the stack needs Envoy Gateway
 	// for, and the one that declares the console, as the overlay lists them.
@@ -640,6 +653,66 @@ func TestTheSettleWindowIsOffOnTheReportingAPI(t *testing.T) {
 	if !set || value != "0" {
 		t.Errorf("%s = %q (set: %t), want \"0\": the default of 60 seconds is measured against the instant a sync of the simulated month is told, and a loop holding that instant at period_to defers the month's last minute on every run",
 			settleVariable, value, set)
+	}
+}
+
+func TestTheReportingAPIMeasuresFromTheMetricsStore(t *testing.T) {
+	// Without the variable the service starts, measures nothing and answers the
+	// three instance usage operations 404.
+	const store = "http://victoriametrics:8428"
+
+	containers := baseDeploymentNamed(t, baseReportingAPIFile, reportingDeployment).Spec.Template.Spec.Containers
+	i := slices.IndexFunc(containers, func(c container) bool { return c.Name == reportingDeployment })
+	if i < 0 {
+		t.Fatalf("%s: Deployment %s carries no container %q", baseReportingAPIFile, reportingDeployment, reportingDeployment)
+	}
+	value, _ := envValue(containers[i], metricsStoreVariable)
+	if value != store {
+		t.Errorf("%s: %s = %q, want %q", baseReportingAPIFile, metricsStoreVariable, value, store)
+	}
+	if _, err := counters.NewVMClient(value, nil); err != nil {
+		t.Errorf("%s: the service refuses to start on %s: %v", baseReportingAPIFile, metricsStoreVariable, err)
+	}
+
+	patched := deploymentPatchOf(t, kustomizationOf(t), reportingDeployment).Spec.Template.Spec.Containers
+	for _, c := range patched {
+		if value, set := envValue(c, metricsStoreVariable); set {
+			t.Errorf("the overlay sets %s to %q over the base, want the one value", metricsStoreVariable, value)
+		}
+	}
+}
+
+// TestTheInstanceUsageSettingsFitTheSimulatedMonth loads what the overlay sets
+// the way the service does. The simulated servers carry one network level
+// whatever their CPU does, so a threshold below that level finds no idle
+// instance, and some of them are shelved until the 13th of July 2026, so the
+// default window of 30 days judges none of those.
+func TestTheInstanceUsageSettingsFitTheSimulatedMonth(t *testing.T) {
+	containers := deploymentPatchOf(t, kustomizationOf(t), reportingDeployment).Spec.Template.Spec.Containers
+	i := slices.IndexFunc(containers, func(c container) bool { return c.Name == reportingDeployment })
+	if i < 0 {
+		t.Fatalf("the patch against Deployment %s carries no container %q", reportingDeployment, reportingDeployment)
+	}
+	for _, name := range []string{idleNetworkVariable, usageDaysVariable} {
+		value, set := envValue(containers[i], name)
+		if !set {
+			t.Fatalf("the patch sets no %s", name)
+		}
+		t.Setenv(name, value)
+	}
+	t.Setenv("TALLY_REPORTING_DB_URL", "postgres://tally@localhost:5432/tally_reporting")
+	t.Setenv("TALLY_REPORTING_INTERNAL_TOKEN", "unused")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load() over the settings of the overlay error = %v, want nil", err)
+	}
+	if cfg.InstanceIdleNetworkBPS <= busiestServerBPS {
+		t.Errorf("%s = %g, want more than the %g a simulated server moves in its busiest hour",
+			idleNetworkVariable, cfg.InstanceIdleNetworkBPS, float64(busiestServerBPS))
+	}
+	if cfg.InstanceUsageDays != 14 {
+		t.Errorf("%s = %d, want the 14 days the how-to guide reads", usageDaysVariable, cfg.InstanceUsageDays)
 	}
 }
 
