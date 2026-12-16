@@ -59,11 +59,12 @@ type CostRefresher struct {
 	written map[costSample]float64
 }
 
-// costSample is one series a refresh of CostRefresher or UnattachedRefresher
-// writes: the vector it belongs to and its label values, n of the four used.
+// costSample is one series a refresh of CostRefresher, UnattachedRefresher or
+// InstanceUsageRefresher writes: the vector it belongs to and its label values,
+// n of the five used.
 type costSample struct {
 	vec    *prometheus.GaugeVec
-	labels [4]string
+	labels [5]string
 	n      int
 }
 

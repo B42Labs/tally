@@ -41,6 +41,16 @@ var tallySeries = []string{
 	"tally_unattached_volume_cost",
 	"tally_unattached_volume_min_days",
 	"tally_unattached_volume_projects_dropped",
+	"tally_instance_usage_candidates",
+	"tally_instance_usage_cost",
+	"tally_instance_usage_reserved_vcpus",
+	"tally_instance_usage_used_vcpus",
+	"tally_instance_usage_reserved_ram_gb",
+	"tally_instance_usage_used_ram_gb",
+	"tally_instance_usage_last_day_timestamp_seconds",
+	"tally_instance_usage_days",
+	"tally_instance_usage_threshold",
+	"tally_instance_usage_projects_dropped",
 }
 
 func TestNilMetrics(t *testing.T) {

@@ -14,7 +14,9 @@
 // instance used on the finished days, on the same schedule and under the same
 // rule. With metrics enabled, a third one sums the OpenStack volumes that stay
 // unattached into their gauges every TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S
-// seconds.
+// seconds, and, with TALLY_REPORTING_VM_URL set, a fourth one the instances
+// that reserve more than they use every
+// TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S seconds.
 //
 // SIGINT and SIGTERM begin a graceful shutdown: the server stops accepting
 // connections, in-flight requests get a bounded budget to finish, and the
@@ -282,6 +284,20 @@ func run(ctx context.Context) error {
 		go metrics.NewUnattachedRefresher(report, m, logger, metrics.UnattachedOptions{
 			MinDays: cfg.UnattachedVolumeDays,
 		}).Run(ctx, time.Duration(cfg.UnattachedVolumeRefreshSeconds)*time.Second)
+	}
+	// The instance usage gauges sum the day rows the pass above writes. Without
+	// a metrics store there is no pass, and the gauges carry no series rather
+	// than zeros nobody measured.
+	if cfg.MetricsEnabled && usageReport != nil {
+		refresher := metrics.NewInstanceUsageRefresher(usageReport, m, logger, metrics.InstanceUsageOptions{
+			Days:       cfg.InstanceUsageDays,
+			Thresholds: usageThresholds,
+		})
+		go func() {
+			if awaitSchema(ctx, db, logger, schemaPollInterval) {
+				refresher.Run(ctx, time.Duration(cfg.InstanceUsageRefreshSeconds)*time.Second)
+			}
+		}()
 	}
 
 	server := &http.Server{
