@@ -1692,6 +1692,345 @@ func (q *Queries) ListInstanceUsageDueDays(ctx context.Context, arg ListInstance
 	return items, nil
 }
 
+const listInstanceUsageFindings = `-- name: ListInstanceUsageFindings :many
+WITH windows AS (
+    SELECT n.cloud, n.newest - $3::int + 1 AS from_day, n.newest AS to_day,
+           count(*) AS measured_days
+    FROM (SELECT cloud, max(day) AS newest
+          FROM instance_usage_measured_days
+          WHERE $4::text IS NULL OR cloud = $4
+          GROUP BY cloud) n
+    JOIN instance_usage_measured_days m
+      ON m.cloud = n.cloud AND m.day > n.newest - $3::int AND m.day <= n.newest
+    GROUP BY n.cloud, n.newest
+    HAVING count(*) * 2 >= $3::int
+), candidates AS (
+    SELECT r.cloud, r.project_id, r.resource_id, r.state, r.size,
+           (CASE WHEN jsonb_typeof(r.size->'vcpus') = 'number' THEN r.size->'vcpus' END)::numeric AS vcpus,
+           (CASE WHEN jsonb_typeof(r.size->'ram_gb') = 'number' THEN r.size->'ram_gb' END)::numeric AS ram_gb,
+           w.from_day, w.to_day, w.measured_days
+    FROM windows w
+    JOIN current_resources r ON r.cloud = w.cloud
+    WHERE r.platform = $5
+      AND r.resource_type = $6
+      AND r.state IN ($7, $8)
+      AND ($9::text IS NULL OR r.project_id = $9)
+      AND ($10::text IS NULL
+           OR (r.cloud, r.resource_type, r.resource_id) > ($10::text,
+                                                           $6::text,
+                                                           $11::text))
+), usage AS (
+    SELECT c.cloud, c.project_id, c.resource_id, c.state, c.size, c.vcpus, c.ram_gb, c.from_day, c.to_day, c.measured_days, u.full_days, u.active_seconds, u.shutoff_seconds, u.used_vcpus, u.used_vcpus_days, u.used_ram_gb, u.used_ram_gb_days, u.peak_vcpus, u.peak_ram_gb, u.peak_network_bps, u.peak_disk_bps, u.idle_cpu, u.spare_cpu, u.spare_ram, u.covered, u.memory_measured, u.io_measured
+    FROM candidates c
+    CROSS JOIN LATERAL (
+        SELECT count(*) FILTER (WHERE d.active_seconds + d.shutoff_seconds = 86400) AS full_days,
+               sum(d.active_seconds) AS active_seconds, sum(d.shutoff_seconds) AS shutoff_seconds,
+               sum(d.used_vcpus) AS used_vcpus, count(d.used_vcpus) AS used_vcpus_days,
+               sum(d.used_ram_gb) AS used_ram_gb, count(d.used_ram_gb) AS used_ram_gb_days,
+               max(d.peak_vcpus) AS peak_vcpus, max(d.peak_ram_gb) AS peak_ram_gb,
+               max(d.peak_network_bps) AS peak_network_bps, max(d.peak_disk_bps) AS peak_disk_bps,
+               bool_and(d.peak_vcpus * 100 < $12::numeric
+                                             * least(c.vcpus, d.smallest_vcpus)) AS idle_cpu,
+               bool_and(d.peak_vcpus * 100 < $13::numeric
+                                             * least(c.vcpus, d.smallest_vcpus)) AS spare_cpu,
+               bool_and(d.peak_ram_gb * 100 < $14::numeric
+                                              * least(c.ram_gb, d.smallest_ram_gb)) AS spare_ram,
+               c.vcpus IS NOT NULL
+                   AND bool_and(d.active_seconds = 0
+                                OR (d.measured_seconds * 2 >= d.active_seconds
+                                    AND d.peak_vcpus IS NOT NULL)) AS covered,
+               bool_and(d.active_seconds = 0 OR d.peak_ram_gb IS NOT NULL) AS memory_measured,
+               bool_and(d.active_seconds = 0
+                        OR (d.peak_network_bps IS NOT NULL AND d.peak_disk_bps IS NOT NULL)) AS io_measured
+        FROM instance_usage_measured_days m
+        JOIN instance_usage_days d
+          ON d.cloud = m.cloud AND d.day = m.day AND d.resource_id = c.resource_id
+        WHERE m.cloud = c.cloud AND m.day >= c.from_day AND m.day <= c.to_day
+    ) u
+    WHERE u.full_days = c.measured_days
+), judged AS (
+    SELECT u.cloud, u.project_id, u.resource_id, u.state, u.size, u.vcpus, u.ram_gb, u.from_day, u.to_day, u.measured_days, u.full_days, u.active_seconds, u.shutoff_seconds, u.used_vcpus, u.used_vcpus_days, u.used_ram_gb, u.used_ram_gb_days, u.peak_vcpus, u.peak_ram_gb, u.peak_network_bps, u.peak_disk_bps, u.idle_cpu, u.spare_cpu, u.spare_ram, u.covered, u.memory_measured, u.io_measured,
+           CASE
+               WHEN u.active_seconds = 0
+                    OR (u.covered AND u.io_measured AND u.idle_cpu
+                        AND u.peak_network_bps < $15::numeric
+                        AND u.peak_disk_bps < $16::numeric)
+                   THEN 'idle'
+               WHEN u.covered AND u.memory_measured AND u.ram_gb IS NOT NULL AND u.spare_cpu AND u.spare_ram
+                   THEN 'oversized'
+               WHEN NOT u.covered
+                    OR (NOT u.io_measured AND u.idle_cpu)
+                    OR ((NOT u.memory_measured OR u.ram_gb IS NULL) AND u.spare_cpu)
+                   THEN 'unmeasured'
+           END AS finding
+    FROM usage u
+)
+SELECT cloud, project_id, resource_id, finding::text AS finding, state, size, vcpus, ram_gb,
+       from_day::date AS from_day, to_day::date AS to_day, measured_days::int AS measured_days,
+       active_seconds::bigint AS active_seconds, shutoff_seconds::bigint AS shutoff_seconds,
+       used_vcpus::numeric AS used_vcpus, used_vcpus_days::bigint AS used_vcpus_days,
+       used_ram_gb::numeric AS used_ram_gb, used_ram_gb_days::bigint AS used_ram_gb_days,
+       peak_vcpus::numeric AS peak_vcpus, peak_ram_gb::numeric AS peak_ram_gb,
+       peak_network_bps::numeric AS peak_network_bps, peak_disk_bps::numeric AS peak_disk_bps
+FROM judged
+WHERE finding = ANY($1::text[])
+ORDER BY cloud, resource_id
+LIMIT $2::int
+`
+
+type ListInstanceUsageFindingsParams struct {
+	Findings               []string
+	PageSize               pgtype.Int4
+	Days                   int32
+	Cloud                  pgtype.Text
+	Platform               string
+	ResourceType           string
+	ActiveState            string
+	ShutoffState           string
+	ProjectID              pgtype.Text
+	CursorCloud            pgtype.Text
+	CursorResourceID       pgtype.Text
+	IdleCpuPercent         pgtype.Numeric
+	OversizedCpuPercent    pgtype.Numeric
+	OversizedMemoryPercent pgtype.Numeric
+	IdleNetworkBps         pgtype.Numeric
+	IdleDiskBps            pgtype.Numeric
+}
+
+type ListInstanceUsageFindingsRow struct {
+	Cloud          string
+	ProjectID      string
+	ResourceID     string
+	Finding        string
+	State          string
+	Size           []byte
+	Vcpus          pgtype.Numeric
+	RamGb          pgtype.Numeric
+	FromDay        pgtype.Date
+	ToDay          pgtype.Date
+	MeasuredDays   int32
+	ActiveSeconds  int64
+	ShutoffSeconds int64
+	UsedVcpus      pgtype.Numeric
+	UsedVcpusDays  int64
+	UsedRamGb      pgtype.Numeric
+	UsedRamGbDays  int64
+	PeakVcpus      pgtype.Numeric
+	PeakRamGb      pgtype.Numeric
+	PeakNetworkBps pgtype.Numeric
+	PeakDiskBps    pgtype.Numeric
+}
+
+// The instances the usage report finds, a page at a time. The platform, the
+// resource type and the two states come from internal/reporting/instanceusage,
+// the one place that knows them, and the thresholds from the caller.
+//
+// The window of a cloud ends with its newest measured day and reaches days days
+// back, and a cloud with fewer than half of them measured is left out. A
+// candidate is an instance that is active or shut off as it stands now and was
+// in one of the two states for every second of every measured day of the
+// window. An instance without a row on one of those days, because it was
+// created later, fails that count.
+//
+// covered says that the CPU samples answer for the window: on every day the
+// instance was active they cover at least half of its active seconds and the
+// busiest hour is known, and its size carries a number of vCPUs. A size member
+// that is not a number reads as NULL. The shares are compared by multiplying,
+// so no comparison divides, and a NULL on either side is not below anything.
+//
+// idle_cpu, spare_cpu and spare_ram say that the busiest hour stayed below the
+// idle and the two oversized percentages on every day with a value. A day is
+// held to the smallest size the instance had on it, or to the size of today
+// where that is smaller: an instance that was enlarged because it was full used
+// a small share of the size it has now, and nearly all of the size it had then.
+// A day whose events carried no size has no smallest one, and is held to the
+// size of today.
+//
+// The first branch that holds names the finding, so an instance that is both
+// idle and oversized is listed once.
+//
+// The day rows are read per candidate, each by its whole primary key. Joined to
+// all candidates at once, the planner reads every row of the cloud in the
+// window to find those of one project. The cursor is the row comparison
+// ListUnattachedVolumes explains. A NULL page_size reads all.
+func (q *Queries) ListInstanceUsageFindings(ctx context.Context, arg ListInstanceUsageFindingsParams) ([]ListInstanceUsageFindingsRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceUsageFindings,
+		arg.Findings,
+		arg.PageSize,
+		arg.Days,
+		arg.Cloud,
+		arg.Platform,
+		arg.ResourceType,
+		arg.ActiveState,
+		arg.ShutoffState,
+		arg.ProjectID,
+		arg.CursorCloud,
+		arg.CursorResourceID,
+		arg.IdleCpuPercent,
+		arg.OversizedCpuPercent,
+		arg.OversizedMemoryPercent,
+		arg.IdleNetworkBps,
+		arg.IdleDiskBps,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceUsageFindingsRow
+	for rows.Next() {
+		var i ListInstanceUsageFindingsRow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.ProjectID,
+			&i.ResourceID,
+			&i.Finding,
+			&i.State,
+			&i.Size,
+			&i.Vcpus,
+			&i.RamGb,
+			&i.FromDay,
+			&i.ToDay,
+			&i.MeasuredDays,
+			&i.ActiveSeconds,
+			&i.ShutoffSeconds,
+			&i.UsedVcpus,
+			&i.UsedVcpusDays,
+			&i.UsedRamGb,
+			&i.UsedRamGbDays,
+			&i.PeakVcpus,
+			&i.PeakRamGb,
+			&i.PeakNetworkBps,
+			&i.PeakDiskBps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstanceUsageNewestDays = `-- name: ListInstanceUsageNewestDays :many
+SELECT n.cloud, n.day::date AS day, d.project_id, count(d.resource_id) AS instances,
+       count(d.resource_id) FILTER (WHERE d.used_vcpus IS NULL OR d.used_ram_gb IS NULL) AS unmeasured_instances,
+       coalesce(sum(d.reserved_vcpus), 0)::numeric AS reserved_vcpus,
+       coalesce(sum(d.used_vcpus), 0)::numeric AS used_vcpus,
+       coalesce(sum(d.reserved_ram_gb), 0)::numeric AS reserved_ram_gb,
+       coalesce(sum(d.used_ram_gb), 0)::numeric AS used_ram_gb
+FROM (SELECT cloud, max(day) AS day FROM instance_usage_measured_days GROUP BY cloud) n
+LEFT JOIN instance_usage_days d ON d.cloud = n.cloud AND d.day = n.day
+GROUP BY n.cloud, n.day, d.project_id
+ORDER BY n.cloud, d.project_id
+`
+
+type ListInstanceUsageNewestDaysRow struct {
+	Cloud               string
+	Day                 pgtype.Date
+	ProjectID           pgtype.Text
+	Instances           int64
+	UnmeasuredInstances int64
+	ReservedVcpus       pgtype.Numeric
+	UsedVcpus           pgtype.Numeric
+	ReservedRamGb       pgtype.Numeric
+	UsedRamGb           pgtype.Numeric
+}
+
+// The same sums of every project on the newest measured day of its cloud. A
+// cloud without an instance on that day has one row without a project.
+func (q *Queries) ListInstanceUsageNewestDays(ctx context.Context) ([]ListInstanceUsageNewestDaysRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceUsageNewestDays)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceUsageNewestDaysRow
+	for rows.Next() {
+		var i ListInstanceUsageNewestDaysRow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.Day,
+			&i.ProjectID,
+			&i.Instances,
+			&i.UnmeasuredInstances,
+			&i.ReservedVcpus,
+			&i.UsedVcpus,
+			&i.ReservedRamGb,
+			&i.UsedRamGb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstanceUsageTrend = `-- name: ListInstanceUsageTrend :many
+SELECT d.day, count(*) AS instances,
+       count(*) FILTER (WHERE d.used_vcpus IS NULL OR d.used_ram_gb IS NULL) AS unmeasured_instances,
+       sum(d.reserved_vcpus)::numeric AS reserved_vcpus, coalesce(sum(d.used_vcpus), 0)::numeric AS used_vcpus,
+       sum(d.reserved_ram_gb)::numeric AS reserved_ram_gb, coalesce(sum(d.used_ram_gb), 0)::numeric AS used_ram_gb
+FROM instance_usage_days d
+WHERE d.cloud = $1
+  AND d.project_id = $2
+  AND d.day > (SELECT max(m.day) FROM instance_usage_measured_days m
+               WHERE m.cloud = $1) - $3::int
+GROUP BY d.day
+ORDER BY d.day
+`
+
+type ListInstanceUsageTrendParams struct {
+	Cloud     string
+	ProjectID string
+	Days      int32
+}
+
+type ListInstanceUsageTrendRow struct {
+	Day                 pgtype.Date
+	Instances           int64
+	UnmeasuredInstances int64
+	ReservedVcpus       pgtype.Numeric
+	UsedVcpus           pgtype.Numeric
+	ReservedRamGb       pgtype.Numeric
+	UsedRamGb           pgtype.Numeric
+}
+
+// What the instances of one project reserved and used on each of the last days
+// days before and including the newest measured day of their cloud, oldest
+// first. A used sum adds the instances that have a value, and an instance that
+// misses one of the two is counted as unmeasured.
+func (q *Queries) ListInstanceUsageTrend(ctx context.Context, arg ListInstanceUsageTrendParams) ([]ListInstanceUsageTrendRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceUsageTrend, arg.Cloud, arg.ProjectID, arg.Days)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceUsageTrendRow
+	for rows.Next() {
+		var i ListInstanceUsageTrendRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Instances,
+			&i.UnmeasuredInstances,
+			&i.ReservedVcpus,
+			&i.UsedVcpus,
+			&i.ReservedRamGb,
+			&i.UsedRamGb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMemberProjectsInWindow = `-- name: ListMemberProjectsInWindow :many
 SELECT DISTINCT p.id, p.cloud, p.external_id
 FROM project_relations r
