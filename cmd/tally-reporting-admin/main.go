@@ -24,6 +24,10 @@
 // admin-cli. The new id is printed alone on stdout, so a command substitution
 // passes it as the target_id of a relation.
 //
+// measure-instance-usage measures what the OpenStack instances of one cloud
+// used on past days, for the days the pass of the server did not reach. It is
+// the one subcommand that reads VictoriaMetrics, through TALLY_REPORTING_VM_URL.
+//
 // The normative specification is roadmap/01-phase-1-core-platform-openstack.md,
 // WP 1.4.
 package main
@@ -73,6 +77,7 @@ func newRootCmd() *cobra.Command {
 		newCreatePartnerCmd(),
 		newRevokeIngestCredentialCmd(),
 		newRevokeAPITokenCmd(),
+		newMeasureInstanceUsageCmd(),
 	)
 	return root
 }

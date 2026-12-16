@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -492,6 +494,221 @@ func TestCreateRollsBackWhenTheAuditInsertFails(t *testing.T) {
 	}
 	if got := countRows(t, db, "projects"); got != 0 {
 		t.Errorf("projects rows = %d, want 0: the project outlived its audit row", got)
+	}
+}
+
+// TestMeasureInstanceUsage runs the subcommand against a metrics store that
+// holds samples of 2026-07-01 alone.
+func TestMeasureInstanceUsage(t *testing.T) {
+	db := storetest.NewDB(t)
+	created := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	for _, id := range []string{"vm-1", "vm-2"} {
+		if _, err := db.Store.Pool().Exec(t.Context(),
+			`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+			                     resource_type, resource_id, project_id, payload)
+			 VALUES ($1 || '-create', $2, 'instance.create', 'openstack', 'os-a', 'instance', $1, 'p-1',
+			         '{"state": "active", "size": {"vcpus": 2, "ram_gb": 4}}')`, id, created); err != nil {
+			t.Fatalf("seeding the event of %s: %v", id, err)
+		}
+		if _, err := db.Store.Pool().Exec(t.Context(),
+			`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id, state, size,
+			                                last_event_type, last_event_at, first_event_at, state_since)
+			 VALUES ('os-a', 'openstack', 'instance', $1, 'p-1', 'active', '{"vcpus": 2, "ram_gb": 4}',
+			         'instance.create', $2, $2, $2)`, id, created); err != nil {
+			t.Fatalf("seeding the projection row of %s: %v", id, err)
+		}
+	}
+
+	// sampled answers a query about vm-1 with value, and the count of its
+	// samples with every five-minute step of a day.
+	sampled := func(w http.ResponseWriter, r *http.Request, value string) {
+		if strings.HasPrefix(r.FormValue("query"), "count_over_time(") {
+			value = "288"
+		}
+		_, _ = fmt.Fprintf(w, `{"status": "success", "data": {"resultType": "vector", "result": [
+			{"metric": {"instance_id": "vm-1"}, "value": [0, %q]}]}}`, value)
+	}
+
+	// used is the value every query of the first day is answered with.
+	used := "1"
+	vm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("time") == "2026-07-02T00:00:00Z" {
+			sampled(w, r, used)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"status": "success", "data": {"resultType": "vector", "result": []}}`)
+	}))
+	defer vm.Close()
+
+	usedVCPUs := func(t *testing.T) string {
+		t.Helper()
+		var got string
+		if err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT string_agg(day || ' ' || resource_id || ' ' || coalesce(trim_scale(used_vcpus)::text, '-'), ', '
+			                   ORDER BY day, resource_id)
+			 FROM instance_usage_days`).Scan(&got); err != nil {
+			t.Fatalf("reading the measured days: %v", err)
+		}
+		return got
+	}
+
+	t.Run("prints one line per day and replaces a measured one", func(t *testing.T) {
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_REPORTING_VM_URL", vm.URL)
+
+		for _, value := range []string{"1", "0.5"} {
+			used = value
+			stdout, stderr, err := runCLI(t, "measure-instance-usage",
+				"--cloud", "os-a", "--from", "2026-07-01", "--to", "2026-07-03")
+			if err != nil {
+				t.Fatalf("measure-instance-usage error = %v, want nil (stderr %q)", err, stderr)
+			}
+			want := "measured 2026-07-01: 2 instances\nskipped 2026-07-02: too few CPU samples\n"
+			if stdout != want {
+				t.Errorf("stdout = %q, want %q", stdout, want)
+			}
+			if got, want := usedVCPUs(t), "2026-07-01 vm-1 "+value+", 2026-07-01 vm-2 -"; got != want {
+				t.Errorf("measured days = %q, want %q", got, want)
+			}
+		}
+	})
+
+	t.Run("reports a metrics store that fails", func(t *testing.T) {
+		down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "storage is unavailable", http.StatusServiceUnavailable)
+		}))
+		defer down.Close()
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_REPORTING_VM_URL", down.URL)
+
+		before := usedVCPUs(t)
+		stdout, _, err := runCLI(t, "measure-instance-usage",
+			"--cloud", "os-a", "--from", "2026-07-01", "--to", "2026-07-02")
+		if err == nil || !strings.HasPrefix(err.Error(), "measuring the instances of os-a: ") {
+			t.Errorf("measure-instance-usage error = %v, want the failed query of os-a", err)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want no line for a day that was not measured", stdout)
+		}
+		if got := usedVCPUs(t); got != before {
+			t.Errorf("measured days = %q, want %q left as they were", got, before)
+		}
+	})
+
+	t.Run("prints the days before a failure", func(t *testing.T) {
+		// The sample counts of both days are read first, so the query that fails
+		// is one that only the second day asks. A 422 is not retried.
+		failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.FormValue("time") == "2026-07-03T00:00:00Z" && strings.Contains(r.FormValue("query"), "ceilometer_disk") {
+				http.Error(w, "the query is refused", http.StatusUnprocessableEntity)
+				return
+			}
+			sampled(w, r, "1")
+		}))
+		defer failing.Close()
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_REPORTING_VM_URL", failing.URL)
+
+		stdout, _, err := runCLI(t, "measure-instance-usage",
+			"--cloud", "os-a", "--from", "2026-07-01", "--to", "2026-07-03")
+		if err == nil || !strings.HasPrefix(err.Error(), "measuring the instances of os-a: ") {
+			t.Errorf("measure-instance-usage error = %v, want the failed query of os-a", err)
+		}
+		if want := "measured 2026-07-01: 2 instances\n"; stdout != want {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+	})
+
+	t.Run("refuses a cloud without a known instance", func(t *testing.T) {
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_REPORTING_VM_URL", vm.URL)
+
+		stdout, _, err := runCLI(t, "measure-instance-usage",
+			"--cloud", "os-typo", "--from", "2026-07-01", "--to", "2026-07-03")
+		if want := `--cloud: no OpenStack instance of "os-typo" is known`; err == nil || err.Error() != want {
+			t.Errorf("measure-instance-usage error = %v, want %q", err, want)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want nothing printed", stdout)
+		}
+		var recorded int
+		if err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FROM instance_usage_measured_days WHERE cloud = 'os-typo'`).Scan(&recorded); err != nil {
+			t.Fatalf("counting the measured days: %v", err)
+		}
+		if recorded != 0 {
+			t.Errorf("measured days of the unknown cloud = %d, want none", recorded)
+		}
+	})
+
+	t.Run("refuses a day before the first instance event of the cloud", func(t *testing.T) {
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_REPORTING_VM_URL", vm.URL)
+
+		// The first event came in at nine on June 1, and that day is measured.
+		stdout, _, err := runCLI(t, "measure-instance-usage",
+			"--cloud", "os-a", "--from", "2026-05-31", "--to", "2026-07-02")
+		want := `--from: 2026-05-31 is before the first instance event of "os-a", which is on 2026-06-01`
+		if err == nil || err.Error() != want {
+			t.Errorf("measure-instance-usage error = %v, want %q", err, want)
+		}
+		if stdout != "" {
+			t.Errorf("stdout = %q, want nothing printed", stdout)
+		}
+		if stdout, _, err = runCLI(t, "measure-instance-usage",
+			"--cloud", "os-a", "--from", "2026-06-01", "--to", "2026-06-02"); err != nil {
+			t.Errorf("measure-instance-usage error = %v, want the day of the first event measured", err)
+		}
+		if want := "skipped 2026-06-01: too few CPU samples\n"; stdout != want {
+			t.Errorf("stdout = %q, want %q", stdout, want)
+		}
+	})
+
+	tomorrow := time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly)
+	for _, tc := range []struct {
+		name, cloud, from, to string
+		env                   map[string]string
+		want                  string
+	}{
+		{"an empty cloud", "", "2026-07-01", "2026-07-02", nil, "--cloud"},
+		{"a first day that is not a day", "os-a", "July", "2026-07-02", nil, "--from"},
+		{"a last day that is not a day", "os-a", "2026-07-01", "2026-07-32", nil, "--to"},
+		{"a range without a day", "os-a", "2026-07-02", "2026-07-02", nil, "--to"},
+		{"a range that runs backwards", "os-a", "2026-07-02", "2026-07-01", nil, "--to"},
+		{"a range that reaches into today", "os-a", "2026-07-01", tomorrow, nil, "--to"},
+		{
+			"an unset metrics store", "os-a", "2026-07-01", "2026-07-02",
+			map[string]string{"TALLY_REPORTING_VM_URL": ""},
+			"TALLY_REPORTING_VM_URL",
+		},
+		{
+			"a metrics store without a scheme", "os-a", "2026-07-01", "2026-07-02",
+			map[string]string{"TALLY_REPORTING_VM_URL": "victoriametrics:8428"},
+			"TALLY_REPORTING_VM_URL",
+		},
+		{
+			"a queries file that is absent", "os-a", "2026-07-01", "2026-07-02",
+			map[string]string{"TALLY_REPORTING_USAGE_QUERIES": filepath.Join(t.TempDir(), "absent.yaml")},
+			"TALLY_REPORTING_USAGE_QUERIES",
+		},
+	} {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			// A refusal comes before the database is opened.
+			useDatabase(t, "postgres://nobody@127.0.0.1:1/none")
+			t.Setenv("TALLY_REPORTING_VM_URL", vm.URL)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+
+			stdout, _, err := runCLI(t, "measure-instance-usage",
+				"--cloud", tc.cloud, "--from", tc.from, "--to", tc.to)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want+": ") {
+				t.Errorf("measure-instance-usage error = %v, want it to begin with %s", err, tc.want)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want nothing printed", stdout)
+			}
+		})
 	}
 }
 

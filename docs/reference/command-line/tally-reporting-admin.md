@@ -1,6 +1,6 @@
 ---
 title: Reporting admin CLI (tally-reporting-admin)
-description: Every subcommand and flag of the admin CLI that issues credentials, registers virtual projects and migrates the reporting database.
+description: Every subcommand and flag of the admin CLI that issues credentials, registers virtual projects, migrates the reporting database and measures past days of instance usage.
 quadrant: reference
 audience: operator
 ---
@@ -8,9 +8,10 @@ audience: operator
 # Reporting admin CLI (tally-reporting-admin)
 
 `tally-reporting-admin` issues and revokes the Reporting API's credentials,
-registers its virtual projects, and applies the migrations of its database. The
-HTTP contract has no credential routes: a credential is issued by an operator
-who already holds database access, not over the API that credential opens.
+registers its virtual projects, applies the migrations of its database, and
+measures what instances used on past days. The HTTP contract has no credential
+routes: a credential is issued by an operator who already holds database access,
+not over the API that credential opens.
 
 The CLI therefore talks to the reporting database and never to the API. It
 opens a pool on `TALLY_REPORTING_DB_URL`, the same connection string the server
@@ -31,6 +32,11 @@ Its own gate asks for `TALLY_REPORTING_DB_URL` alone. The CLI serves nothing, so
 the internal token and the OIDC URL the server's gate insists on are not asked
 for here. `TALLY_REPORTING_DB_MAX_CONNS` bounds the pool a subcommand opens.
 
+`measure-instance-usage` reads VictoriaMetrics as well. It asks for
+`TALLY_REPORTING_VM_URL`, and it runs the expressions of the
+[usage queries file](/reference/configuration/usage-queries-file) that
+`TALLY_REPORTING_USAGE_QUERIES` names. No other subcommand reads either one.
+
 The environment is read when a subcommand runs, not when the tree is built, so
 `--help` needs no configuration at all.
 
@@ -49,9 +55,22 @@ relation. `registered` with the noun and the external id goes to stderr.
 A revocation prints one line on stdout: `revoked` with the table and the id, or
 the line that says the row was already revoked.
 
-Every change is written to the audit log under the actor `admin-cli`. Which
-person ran the CLI is not something the process knows; the database credentials
-it used are. A revocation that changed nothing writes no audit row.
+`measure-instance-usage` prints one line per day on stdout, oldest first:
+
+```text
+measured 2026-07-01: 214 instances
+skipped 2026-07-02: too few CPU samples
+```
+
+A measured day replaces what was stored for it. A skipped day had active
+instances and CPU samples for less than half of it, and what was stored for it
+stays. The lines of the days before a failure are printed, because those days
+are stored.
+
+Every change of a credential or a project is written to the audit log under the
+actor `admin-cli`. Which person ran the CLI is not something the process knows;
+the database credentials it used are. A revocation that changed nothing writes
+no audit row.
 
 ## Exit status
 
@@ -63,6 +82,11 @@ Every refusal exits 1 with the reason on stderr. A flag that was passed empty, a
 `--role` outside the three roles, a `--project-id` that is not a uuid, a
 `migrate-down-to` without `--yes`, an id no row carries, an external id the
 registry already holds, and a database that cannot be reached all end that way.
+So do a `--to` at or before `--from`, a `--to` after today in UTC, a `--cloud`
+no OpenStack instance is known of, a `--from` before the day of the first
+instance event of that cloud, and an unset `TALLY_REPORTING_VM_URL` in
+`measure-instance-usage`. A skipped day is not a refusal: the subcommand exits
+0.
 
 ## Commands
 
@@ -81,6 +105,7 @@ tally-reporting-admin
 | `create-ingest-credential` | Issue an ingest credential for one cloud |
 | `create-meta-project` | Register a meta-project that groups real projects under a customer |
 | `create-partner` | Register a partner entity that manages real projects |
+| `measure-instance-usage` | Measure what the OpenStack instances of one cloud used on past days |
 | `migrate` | Apply the pending migrations of the reporting database |
 | `migrate-down-to` | Roll the database back to a migration version |
 | `migrate-status` | Report which migrations the database carries |
@@ -142,6 +167,24 @@ tally-reporting-admin create-partner [flags]
 | --- | --- | --- | --- | --- |
 | `--external-id` | string | none | yes | id of the partner as the registry names it |
 | `--name` | string | none | no | human-readable name kept with the row |
+
+### `tally-reporting-admin measure-instance-usage`
+
+Measure what the OpenStack instances of one cloud used on past days
+
+Measure what the OpenStack instances of one cloud used on past days.
+
+The API server measures the days of its report window on its own. This measures any range of finished UTC days, as far back as VictoriaMetrics holds samples and the cloud has instance events, and replaces the days that are measured already. It reads VictoriaMetrics at TALLY_REPORTING_VM_URL, with the expressions TALLY_REPORTING_USAGE_QUERIES names. A day with active instances and CPU samples for less than half of it is skipped and left as it was.
+
+```text
+tally-reporting-admin measure-instance-usage [flags]
+```
+
+| Flag | Type | Default | Required | Description |
+| --- | --- | --- | --- | --- |
+| `--cloud` | string | none | yes | cloud to measure, as its events name it |
+| `--from` | string | none | yes | first UTC day to measure, as YYYY-MM-DD |
+| `--to` | string | none | yes | UTC day to stop before, as YYYY-MM-DD, at most today |
 
 ### `tally-reporting-admin migrate`
 

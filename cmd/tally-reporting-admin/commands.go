@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,8 +15,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/b42labs/tally/internal/core/project"
+	"github.com/b42labs/tally/internal/engine/counters"
 	"github.com/b42labs/tally/internal/reporting/audit"
 	"github.com/b42labs/tally/internal/reporting/auth"
+	"github.com/b42labs/tally/internal/reporting/instanceusage"
+	"github.com/b42labs/tally/internal/reporting/instanceusage/measure"
 	"github.com/b42labs/tally/internal/reporting/projects"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
@@ -510,6 +515,120 @@ func newRevokeCmd(r revocation) *cobra.Command {
 			return write(cmd.OutOrStdout(), fmt.Sprintf("revoked %s %s", r.objectType, id))
 		},
 	}
+}
+
+// newMeasureInstanceUsageCmd builds the measure-instance-usage subcommand.
+func newMeasureInstanceUsageCmd() *cobra.Command {
+	var cloud, fromDay, toDay string
+
+	cmd := &cobra.Command{
+		Use:   "measure-instance-usage",
+		Short: "Measure what the OpenStack instances of one cloud used on past days",
+		Long: "Measure what the OpenStack instances of one cloud used on past days.\n\n" +
+			"The API server measures the days of its report window on its own. This measures any range of finished " +
+			"UTC days, as far back as VictoriaMetrics holds samples and the cloud has instance events, and replaces " +
+			"the days that are measured already. " +
+			"It reads VictoriaMetrics at TALLY_REPORTING_VM_URL, with the expressions TALLY_REPORTING_USAGE_QUERIES " +
+			"names. A day with active instances and CPU samples for less than half of it is skipped and left as it was.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cloud == "" {
+				return errors.New("--cloud: must not be empty")
+			}
+			from, to, err := parseDays(fromDay, toDay, time.Now())
+			if err != nil {
+				return err
+			}
+
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			if cfg.VMURL == "" {
+				return errors.New("TALLY_REPORTING_VM_URL: must be set")
+			}
+			vm, err := counters.NewVMClient(cfg.VMURL, nil)
+			if err != nil {
+				return fmt.Errorf("TALLY_REPORTING_VM_URL: %w", err)
+			}
+			queries, err := instanceusage.LoadQueries(cfg.UsageQueriesPath)
+			if err != nil {
+				return fmt.Errorf("TALLY_REPORTING_USAGE_QUERIES: %w", err)
+			}
+
+			db, err := store.New(cmd.Context(), cfg.DBURL, cfg.DBMaxConns)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+
+			// A cloud the projection does not know has no instance on any day,
+			// and each day would be recorded as measured with none.
+			known, err := sqlcgen.New(db.Pool()).ListCloudsWithResources(cmd.Context(), sqlcgen.ListCloudsWithResourcesParams{
+				Platform:     instanceusage.Platform,
+				ResourceType: instanceusage.ResourceType,
+			})
+			if err != nil {
+				return fmt.Errorf("listing the clouds: %w", err)
+			}
+			i := slices.IndexFunc(known, func(c sqlcgen.ListCloudsWithResourcesRow) bool { return c.Cloud == cloud })
+			if i < 0 {
+				return fmt.Errorf("--cloud: no OpenStack instance of %q is known", cloud)
+			}
+			// The same holds of every day before its first event.
+			if first := known[i].FirstEventAt.Time.UTC().Truncate(24 * time.Hour); from.Before(first) {
+				return fmt.Errorf("--from: %s is before the first instance event of %q, which is on %s",
+					fromDay, cloud, first.Format(time.DateOnly))
+			}
+
+			days, measureErr := measure.New(db, vm, queries).Days(cmd.Context(), cloud, from, to, true)
+			// The days before a failure are recorded, so they are printed
+			// before it is returned.
+			lines := make([]string, len(days))
+			for i, day := range days {
+				date := day.Day.Format(time.DateOnly)
+				if day.Measured {
+					lines[i] = fmt.Sprintf("measured %s: %d instances", date, day.Instances)
+				} else {
+					lines[i] = fmt.Sprintf("skipped %s: too few CPU samples", date)
+				}
+			}
+			if err := write(cmd.OutOrStdout(), lines...); err != nil {
+				return err
+			}
+			if measureErr != nil {
+				return fmt.Errorf("measuring the instances of %s: %w", cloud, measureErr)
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&cloud, "cloud", "", "cloud to measure, as its events name it")
+	cmd.Flags().StringVar(&fromDay, "from", "", "first UTC day to measure, as YYYY-MM-DD")
+	cmd.Flags().StringVar(&toDay, "to", "", "UTC day to stop before, as YYYY-MM-DD, at most today")
+	_ = cmd.MarkFlagRequired("cloud")
+	_ = cmd.MarkFlagRequired("from")
+	_ = cmd.MarkFlagRequired("to")
+	return cmd
+}
+
+// parseDays reads --from and --to, and refuses a range that holds no day or one
+// that reaches into a day that has not ended at now.
+func parseDays(fromDay, toDay string, now time.Time) (from, to time.Time, err error) {
+	if from, err = time.Parse(time.DateOnly, fromDay); err != nil {
+		return from, to, fmt.Errorf("--from: %q is not a day written as YYYY-MM-DD: %w", fromDay, err)
+	}
+	if to, err = time.Parse(time.DateOnly, toDay); err != nil {
+		return from, to, fmt.Errorf("--to: %q is not a day written as YYYY-MM-DD: %w", toDay, err)
+	}
+	if !to.After(from) {
+		return from, to, fmt.Errorf("--to: %s must be after --from %s", toDay, fromDay)
+	}
+	if to.After(now) {
+		return from, to, fmt.Errorf("--to: %s must be at most today, which is %s in UTC",
+			toDay, now.UTC().Format(time.DateOnly))
+	}
+	return from, to, nil
 }
 
 // printCredential hands the raw token to stdout and everything else to stderr.
