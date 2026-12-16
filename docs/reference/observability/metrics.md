@@ -47,6 +47,16 @@ is answered 503. A scrape that outlives the budget of 10 seconds is cut off.
 | `tally_events_ingested_total` | counter | `platform`, `cloud`, `resource_type`, `event_type`, `source` | Events stored by the ingest pipeline. |
 | `tally_events_rejected_total` | counter | `cloud`, `reason` | Events refused by the ingest pipeline, by the kind of check that refused them. |
 | `tally_ingest_unvalidated_size_total` | counter | `platform`, `resource_type` | Events stored with a size no registered schema validated. |
+| `tally_instance_usage_candidates` | gauge | `platform`, `cloud`, `project_id`, `finding` | OpenStack instances of a project with one finding of the instance usage report. |
+| `tally_instance_usage_cost` | gauge | `platform`, `cloud`, `project_id`, `finding`, `currency` | Base rated cost of the idle or the oversized instances of a project within the window. |
+| `tally_instance_usage_days` | gauge | none | Days the instance usage gauges judge an instance over. |
+| `tally_instance_usage_last_day_timestamp_seconds` | gauge | `platform`, `cloud` | End of the newest day the instances of a cloud are measured for. |
+| `tally_instance_usage_projects_dropped` | gauge | none | Projects with instances that the series limit left out of the instance usage gauges. |
+| `tally_instance_usage_reserved_ram_gb` | gauge | `platform`, `cloud`, `project_id` | Mean memory in GB the instances of a project reserved on the newest measured day. |
+| `tally_instance_usage_reserved_vcpus` | gauge | `platform`, `cloud`, `project_id` | Mean vCPUs the instances of a project reserved on the newest measured day. |
+| `tally_instance_usage_threshold` | gauge | `name` | Threshold the instance usage gauges were judged by, by the name of its query parameter. |
+| `tally_instance_usage_used_ram_gb` | gauge | `platform`, `cloud`, `project_id` | Mean memory in GB the instances of a project used on the newest measured day. |
+| `tally_instance_usage_used_vcpus` | gauge | `platform`, `cloud`, `project_id` | Mean vCPUs the instances of a project used on the newest measured day. |
 | `tally_project_budget_warn_share` | gauge | `cloud`, `project_id`, `share` | Share of its budget a project warns at, one series per share, valued at the share. |
 | `tally_project_budget` | gauge | `cloud`, `project_id` | Budget of the running billing period, for each project with a budget. |
 | `tally_project_cost_anomaly_factor` | gauge | `cloud`, `project_id` | Factor of its trend the last full day of a project has to cost more than for the anomaly rule. |
@@ -198,6 +208,54 @@ last successful refresh wrote it.
 The route carries no credential, so the unattached capacity and its rated cost
 per project are readable by whatever can reach `/metrics`, as the cost gauges
 are.
+
+### Instance usage gauges
+
+The ten `tally_instance_usage_` gauges sum what the instance usage report says
+of the OpenStack instances, per project. A fourth refresher writes them while
+`TALLY_METRICS_ENABLED` is `true` and `TALLY_REPORTING_VM_URL` is set, on the
+interval `TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S` names, 3,600 seconds by
+default. It reads the databases and never the metrics store: the values come
+from the day rows the measuring pass wrote. Without `TALLY_REPORTING_VM_URL`
+the gauges carry no series.
+
+- `tally_instance_usage_candidates` is how many instances of a project have a
+  finding. `finding` is `idle`, `oversized` or `unmeasured`, and a project has
+  all three series, zeros included.
+- `tally_instance_usage_cost` is the base rated cost of its idle and of its
+  oversized instances within the window, one series per finding and currency,
+  before the discounts and kickbacks a statement applies. Without
+  `TALLY_REPORTING_ENGINE_DB_URL` it has no series.
+- `tally_instance_usage_reserved_vcpus`, `tally_instance_usage_used_vcpus`,
+  `tally_instance_usage_reserved_ram_gb` and `tally_instance_usage_used_ram_gb`
+  are what all instances of a project reserved and used on the newest measured
+  day of its cloud, as means over that day. An instance without a measured
+  value adds its size to the reserved gauges and nothing to the used ones.
+- `tally_instance_usage_last_day_timestamp_seconds` is the Unix time at which
+  the newest measured day of a cloud ended.
+- `tally_instance_usage_days` is `TALLY_REPORTING_INSTANCE_USAGE_DAYS`, and
+  `tally_instance_usage_threshold` the five thresholds the findings are judged
+  by. `name` is the query parameter of
+  [`GET /api/v1/reports/instance-usage`](/reference/api/reporting-api) the
+  threshold answers to: `idle_cpu_percent`, `idle_network_bps`,
+  `idle_disk_bps`, `oversized_cpu_percent` or `oversized_memory_percent`.
+- `tally_instance_usage_projects_dropped` counts the projects the series limit
+  left out.
+
+`platform` is `openstack`. The series with a `project_id` carry at most 2,000
+projects: above that, the projects with the most reserved vCPUs are kept, ties
+broken by cloud and project id, and the rest are counted in
+`tally_instance_usage_projects_dropped`. A `project_id` longer than 128
+characters is summed under `other`. A project with no finding and no instance
+on the newest measured day loses its series on the next refresh.
+
+A refresh that fails, on either database, is logged as
+`could not refresh the instance usage gauges` and leaves every gauge as the
+last successful refresh wrote it.
+
+The route carries no credential, so the capacity, the use and the rated cost
+of these instances per project are readable by whatever can reach `/metrics`,
+as the cost gauges are.
 
 ## OpenStack collector
 

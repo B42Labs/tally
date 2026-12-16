@@ -838,7 +838,7 @@ func TestRunMeasuresOnceTheSchemaIsMigrated(t *testing.T) {
 	env := serverEnv(port)
 	env["TALLY_LOG_LEVEL"] = "INFO"
 	env["TALLY_REPORTING_DB_URL"] = reporting.URL
-	env["TALLY_METRICS_ENABLED"] = "false"
+	env["TALLY_METRICS_ENABLED"] = "true"
 	env["TALLY_REPORTING_VM_URL"] = metricsStore(t, "vm-1")
 	env["TALLY_REPORTING_INSTANCE_USAGE_DAYS"] = "3"
 	setEnv(t, env)
@@ -865,13 +865,67 @@ func TestRunMeasuresOnceTheSchemaIsMigrated(t *testing.T) {
 			}
 		}
 	}
-	waitForLog(`"msg":"instance usage waits for the reporting schema"`, 1)
+	// The pass waits, and the gauges that sum its rows do.
+	waitForLog(`"msg":"instance usage waits for the reporting schema"`, 2)
 	if _, err := store.Migrate(t.Context(), reporting.URL); err != nil {
 		t.Fatalf("Migrate() error = %v, want nil", err)
 	}
 	logged := waitForLog(`"msg":"measured instance usage"`, 1)
-	if failure := "could not measure instance usage"; strings.Contains(logged, failure) {
-		t.Errorf("the log says %q, want the pass to wait for the schema:\n%s", failure, logged)
+	for _, failure := range []string{"could not measure instance usage", "could not refresh the instance usage gauges"} {
+		if strings.Contains(logged, failure) {
+			t.Errorf("the log says %q, want both to wait for the schema:\n%s", failure, logged)
+		}
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+	}
+}
+
+// TestRunExportsTheInstanceUsageGauges holds the assembled process to summing
+// the days the pass measured into the gauges, under the window and the threshold
+// the environment names.
+func TestRunExportsTheInstanceUsageGauges(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	seedInstance(t, reporting, "os-a", "vm-1", time.Now().AddDate(0, 0, -10))
+
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_METRICS_ENABLED"] = "true"
+	env["TALLY_REPORTING_VM_URL"] = metricsStore(t, "vm-1")
+	env["TALLY_REPORTING_INSTANCE_USAGE_DAYS"] = "3"
+	env["TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT"] = "7"
+	// The refresh at start may come before the first measured day.
+	env["TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S"] = "1"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	wanted := []string{
+		`tally_instance_usage_days 3`,
+		`tally_instance_usage_threshold{name="idle_cpu_percent"} 7`,
+		`tally_instance_usage_reserved_vcpus{cloud="os-a",platform="openstack",project_id="p-1"} 2`,
+		`tally_instance_usage_used_vcpus{cloud="os-a",platform="openstack",project_id="p-1"} 1`,
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/metrics", port)
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		body, status := get(t, url)
+		missing := slices.DeleteFunc(slices.Clone(wanted), func(series string) bool {
+			return strings.Contains(body, "\n"+series+"\n")
+		})
+		if status == http.StatusOK && len(missing) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /metrics = %d without %q 15s after the start:\n%s", status, missing, body)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	cancel()

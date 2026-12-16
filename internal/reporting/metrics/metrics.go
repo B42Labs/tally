@@ -12,7 +12,17 @@
 // tally_unattached_volume_cost, with the threshold they were counted under in
 // tally_unattached_volume_min_days and the projects the series limit left out
 // in tally_unattached_volume_projects_dropped; UnattachedRefresher writes them
-// from the unattached-volume report. It registers them together with the Go
+// from the unattached-volume report. Ten more report the OpenStack instances
+// that reserve more than they use, per project: tally_instance_usage_candidates
+// and tally_instance_usage_cost hold the findings,
+// tally_instance_usage_reserved_vcpus, tally_instance_usage_used_vcpus,
+// tally_instance_usage_reserved_ram_gb and tally_instance_usage_used_ram_gb the
+// capacity on the newest measured day, whose end is
+// tally_instance_usage_last_day_timestamp_seconds, with the window and the
+// thresholds in tally_instance_usage_days and tally_instance_usage_threshold
+// and the projects the series limit left out in
+// tally_instance_usage_projects_dropped; InstanceUsageRefresher writes them
+// from the instance usage report. It registers them together with the Go
 // runtime and process collectors on a registry of its own, which Handler then
 // serves.
 //
@@ -94,6 +104,21 @@ type Metrics struct {
 	unattachedVolumeCost      *prometheus.GaugeVec
 	unattachedMinDays         *prometheus.GaugeVec
 	unattachedProjectsDropped *prometheus.GaugeVec
+
+	// The instance usage gauges are written by the instance usage refresher
+	// alone. The days and the dropped projects carry no label, and are vectors
+	// for the reason the last three cost gauges are: a deployment that measures
+	// nothing has no series of any of the ten.
+	instanceUsageCandidates      *prometheus.GaugeVec
+	instanceUsageCost            *prometheus.GaugeVec
+	instanceUsageReservedVCPUs   *prometheus.GaugeVec
+	instanceUsageUsedVCPUs       *prometheus.GaugeVec
+	instanceUsageReservedRAM     *prometheus.GaugeVec
+	instanceUsageUsedRAM         *prometheus.GaugeVec
+	instanceUsageLastDay         *prometheus.GaugeVec
+	instanceUsageDays            *prometheus.GaugeVec
+	instanceUsageThreshold       *prometheus.GaugeVec
+	instanceUsageProjectsDropped *prometheus.GaugeVec
 }
 
 // New builds the instruments and registers them on reg, along with the Go
@@ -201,6 +226,46 @@ func New(reg *prometheus.Registry) *Metrics {
 			Name: "tally_unattached_volume_projects_dropped",
 			Help: "Projects with unattached volumes that the series limit left out.",
 		}, nil),
+		instanceUsageCandidates: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_candidates",
+			Help: "OpenStack instances of a project with one finding of the instance usage report.",
+		}, []string{"platform", "cloud", "project_id", "finding"}),
+		instanceUsageCost: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_cost",
+			Help: "Base rated cost of the idle or the oversized instances of a project within the window.",
+		}, []string{"platform", "cloud", "project_id", "finding", "currency"}),
+		instanceUsageReservedVCPUs: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_reserved_vcpus",
+			Help: "Mean vCPUs the instances of a project reserved on the newest measured day.",
+		}, []string{"platform", "cloud", "project_id"}),
+		instanceUsageUsedVCPUs: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_used_vcpus",
+			Help: "Mean vCPUs the instances of a project used on the newest measured day.",
+		}, []string{"platform", "cloud", "project_id"}),
+		instanceUsageReservedRAM: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_reserved_ram_gb",
+			Help: "Mean memory in GB the instances of a project reserved on the newest measured day.",
+		}, []string{"platform", "cloud", "project_id"}),
+		instanceUsageUsedRAM: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_used_ram_gb",
+			Help: "Mean memory in GB the instances of a project used on the newest measured day.",
+		}, []string{"platform", "cloud", "project_id"}),
+		instanceUsageLastDay: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_last_day_timestamp_seconds",
+			Help: "End of the newest day the instances of a cloud are measured for.",
+		}, []string{"platform", "cloud"}),
+		instanceUsageDays: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_days",
+			Help: "Days the instance usage gauges judge an instance over.",
+		}, nil),
+		instanceUsageThreshold: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_threshold",
+			Help: "Threshold the instance usage gauges were judged by, by the name of its query parameter.",
+		}, []string{"name"}),
+		instanceUsageProjectsDropped: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_usage_projects_dropped",
+			Help: "Projects with instances that the series limit left out of the instance usage gauges.",
+		}, nil),
 	}
 	// The alert rules and the Fleet Overview select state!="deleted", so the
 	// state deleted rows carry is admitted before any an event sends and is
@@ -232,6 +297,16 @@ func New(reg *prometheus.Registry) *Metrics {
 		m.unattachedVolumeCost,
 		m.unattachedMinDays,
 		m.unattachedProjectsDropped,
+		m.instanceUsageCandidates,
+		m.instanceUsageCost,
+		m.instanceUsageReservedVCPUs,
+		m.instanceUsageUsedVCPUs,
+		m.instanceUsageReservedRAM,
+		m.instanceUsageUsedRAM,
+		m.instanceUsageLastDay,
+		m.instanceUsageDays,
+		m.instanceUsageThreshold,
+		m.instanceUsageProjectsDropped,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
