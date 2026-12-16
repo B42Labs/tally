@@ -492,6 +492,45 @@ func (q *Queries) ListRatedRecordsPage(ctx context.Context, arg ListRatedRecords
 	return items, nil
 }
 
+const listRecordSnapshotPeriods = `-- name: ListRecordSnapshotPeriods :many
+SELECT s.period_from, s.as_of
+FROM cost_snapshots s
+WHERE EXISTS (SELECT 1
+              FROM cost_snapshot_records r
+              WHERE r.period_from = s.period_from
+                AND r.as_of = s.as_of
+                AND r.resource_type = $1)
+ORDER BY s.period_from, s.as_of
+`
+
+type ListRecordSnapshotPeriodsRow struct {
+	PeriodFrom pgtype.Timestamptz
+	AsOf       pgtype.Timestamptz
+}
+
+// The cost snapshots that hold per-draft rows of one resource type. The engine
+// keeps them on the newest snapshot of a period alone, which the order puts
+// last.
+func (q *Queries) ListRecordSnapshotPeriods(ctx context.Context, resourceType string) ([]ListRecordSnapshotPeriodsRow, error) {
+	rows, err := q.db.Query(ctx, listRecordSnapshotPeriods, resourceType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRecordSnapshotPeriodsRow
+	for rows.Next() {
+		var i ListRecordSnapshotPeriodsRow
+		if err := rows.Scan(&i.PeriodFrom, &i.AsOf); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRegularRunPeriods = `-- name: ListRegularRunPeriods :many
 SELECT DISTINCT ON (period_from) id, period_from, period_to
 FROM runs
@@ -714,6 +753,153 @@ func (q *Queries) ListStatementsPage(ctx context.Context, arg ListStatementsPage
 			&i.Document,
 			&i.Total,
 			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWindowRatedRecords = `-- name: ListWindowRatedRecords :many
+SELECT w.ord::bigint AS ord, ru.period_from, u.from_ts, u.to_ts, r.currency, sum(r.amount)::numeric AS amount
+FROM ROWS FROM (unnest($1::text[]), unnest($2::text[]),
+                unnest($3::timestamptz[]), unnest($4::timestamptz[]))
+     WITH ORDINALITY AS w(cloud, resource_id, window_from, window_to, ord)
+JOIN usage_records u
+  ON u.run_id = ANY($5::uuid[])
+ AND u.cloud = w.cloud
+ AND u.resource_type = $6
+ AND u.resource_id = w.resource_id
+ AND u.from_ts < w.window_to
+ AND u.to_ts > w.window_from
+JOIN rated_records r ON r.usage_record_id = u.id
+JOIN runs ru ON ru.id = u.run_id
+GROUP BY w.ord, ru.period_from, u.id, u.from_ts, u.to_ts, r.currency
+ORDER BY w.ord, u.from_ts, r.currency
+`
+
+type ListWindowRatedRecordsParams struct {
+	Clouds       []string
+	ResourceIds  []string
+	WindowFroms  []pgtype.Timestamptz
+	WindowTos    []pgtype.Timestamptz
+	RunIds       []pgtype.UUID
+	ResourceType string
+}
+
+type ListWindowRatedRecordsRow struct {
+	Ord        int64
+	PeriodFrom pgtype.Timestamptz
+	FromTs     pgtype.Timestamptz
+	ToTs       pgtype.Timestamptz
+	Currency   string
+	Amount     pgtype.Numeric
+}
+
+// The usage records of the given runs that overlap a window of their resource,
+// each with the sum of its rated amounts per currency. The windows arrive as
+// parallel arrays and ord is a window's position in them, the form
+// SumStateRunRatedByPeriod takes its state runs in, over the same two indexes.
+func (q *Queries) ListWindowRatedRecords(ctx context.Context, arg ListWindowRatedRecordsParams) ([]ListWindowRatedRecordsRow, error) {
+	rows, err := q.db.Query(ctx, listWindowRatedRecords,
+		arg.Clouds,
+		arg.ResourceIds,
+		arg.WindowFroms,
+		arg.WindowTos,
+		arg.RunIds,
+		arg.ResourceType,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWindowRatedRecordsRow
+	for rows.Next() {
+		var i ListWindowRatedRecordsRow
+		if err := rows.Scan(
+			&i.Ord,
+			&i.PeriodFrom,
+			&i.FromTs,
+			&i.ToTs,
+			&i.Currency,
+			&i.Amount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWindowSnapshotRecords = `-- name: ListWindowSnapshotRecords :many
+SELECT w.ord::bigint AS ord, c.period_from, c.from_ts, c.to_ts, c.currency, c.amount
+FROM ROWS FROM (unnest($1::text[]), unnest($2::text[]),
+                unnest($3::timestamptz[]), unnest($4::timestamptz[]))
+     WITH ORDINALITY AS w(cloud, resource_id, window_from, window_to, ord)
+JOIN cost_snapshot_records c
+  ON (c.period_from, c.as_of) IN (SELECT unnest($5::timestamptz[]),
+                                         unnest($6::timestamptz[]))
+ AND c.resource_type = $7
+ AND c.cloud = w.cloud
+ AND c.resource_id = w.resource_id
+ AND c.from_ts < w.window_to
+ AND c.to_ts > w.window_from
+ORDER BY w.ord, c.from_ts
+`
+
+type ListWindowSnapshotRecordsParams struct {
+	Clouds              []string
+	ResourceIds         []string
+	WindowFroms         []pgtype.Timestamptz
+	WindowTos           []pgtype.Timestamptz
+	SnapshotPeriodFroms []pgtype.Timestamptz
+	SnapshotAsOfs       []pgtype.Timestamptz
+	ResourceType        string
+}
+
+type ListWindowSnapshotRecordsRow struct {
+	Ord        int64
+	PeriodFrom pgtype.Timestamptz
+	FromTs     pgtype.Timestamptz
+	ToTs       pgtype.Timestamptz
+	Currency   string
+	Amount     pgtype.Numeric
+}
+
+// The per-draft rows of the given cost snapshots that overlap a window of their
+// resource. The arrays are those of the query above. The primary key reaches
+// the rows of one resource in one snapshot.
+func (q *Queries) ListWindowSnapshotRecords(ctx context.Context, arg ListWindowSnapshotRecordsParams) ([]ListWindowSnapshotRecordsRow, error) {
+	rows, err := q.db.Query(ctx, listWindowSnapshotRecords,
+		arg.Clouds,
+		arg.ResourceIds,
+		arg.WindowFroms,
+		arg.WindowTos,
+		arg.SnapshotPeriodFroms,
+		arg.SnapshotAsOfs,
+		arg.ResourceType,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWindowSnapshotRecordsRow
+	for rows.Next() {
+		var i ListWindowSnapshotRecordsRow
+		if err := rows.Scan(
+			&i.Ord,
+			&i.PeriodFrom,
+			&i.FromTs,
+			&i.ToTs,
+			&i.Currency,
+			&i.Amount,
 		); err != nil {
 			return nil, err
 		}
