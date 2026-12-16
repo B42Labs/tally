@@ -31,7 +31,7 @@ This lesson takes about 5 minutes.
 If you closed that shell, the first step of this lesson exports everything a
 run needs. `TALLY_REPORTING_DB_URL` and `TALLY_API_TOKEN`, the two variables
 lesson 1 exported, are not read by the engine, so a new shell may be missing
-both. Lesson 4 needs neither.
+both. Lesson 4 needs the first and exports it again for a new shell.
 
 ## Point the engine at both databases
 

@@ -85,7 +85,10 @@ metering scans whole event histories, and paging those over HTTP would buy
 nothing. The API stays the write path, and the event schema is the contract
 between the two. The second arrow into the engine leaves VictoriaMetrics: a
 counter metric is read back with a MetricsQL query rather than derived from the
-event history.
+event history. `tally-reporting` reads VictoriaMetrics as well, once per
+finished day and cloud, for what each OpenStack instance used of its size. It
+keeps the answer in its own database, so no API request waits for the metrics
+store.
 
 The arrow out of the engine database runs the other way, and it is a read as
 well. `tally-reporting` serves the rated cost of a run, its statements, credit

@@ -39,10 +39,10 @@ system you built yourself, and a name for each part of it.
 3. [Meter and rate your first month](/tutorials/meter-and-rate-your-first-month):
    import the pricing model, run the month, read the warnings, export the run
    as JSON and read one project's statement.
-4. [Watch the month in Grafana](/tutorials/watch-the-month-in-grafana): read the
-   five dashboards against the simulated cloud and the simulated month, find
-   the one alert the dev stack fires by design, and take the state the next
-   track continues from.
+4. [Watch the month in Grafana](/tutorials/watch-the-month-in-grafana): measure
+   what the instances used, read the six dashboards against the simulated cloud
+   and the simulated month, find the one alert the dev stack fires by design,
+   and take the state the next track continues from.
 
 The fourth lesson is where the core track ends, and the machine stays up: the
 billing track starts with

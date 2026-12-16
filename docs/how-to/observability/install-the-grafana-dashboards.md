@@ -1,13 +1,13 @@
 ---
 title: Install the Grafana dashboards
-description: "Publish Grafana with its five provisioned dashboards on a cluster, sign in, and check that it answers and renders."
+description: "Publish Grafana with its six provisioned dashboards on a cluster, sign in, and check that it answers and renders."
 quadrant: how-to
 audience: operator
 ---
 
 # Install the Grafana dashboards
 
-This guide publishes Grafana and the five dashboards the repository provisions
+This guide publishes Grafana and the six dashboards the repository provisions
 into the folder `Tally`. At the end the hostname answers, the dashboards are
 there, and an edit to a provisioned file reaches the pod. What the datasource
 may reach and what the route refuses is in
@@ -22,7 +22,7 @@ may reach and what the route refuses is in
 - `kubectl` against that cluster, and a shell at the repository root for
   `make up` and `make -s ca`.
 - The [Grafana dashboards](/reference/observability/dashboards) reference page,
-  which states the five dashboards, their panels and their variables.
+  which states the six dashboards, their panels and their variables.
 
 ## Publish Grafana
 
@@ -105,7 +105,7 @@ may reach and what the route refuses is in
    It answers 200 with a JSON body whose `database` member is `ok`.
 
 2. Open `https://grafana.tally.127-0-0-1.nip.io:8443` and go to the folder
-   `Tally`. The five dashboards it carries, with every panel and the expression
+   `Tally`. The six dashboards it carries, with every panel and the expression
    the panel reads, are on the
    [Grafana dashboards](/reference/observability/dashboards) page.
 
@@ -130,4 +130,6 @@ may reach and what the route refuses is in
    Reconciliation Drift without a cloud behind them, follow
    [fill the dashboards on a dev cluster](/how-to/observability/fill-the-dashboards).
    [Report unattached volumes](/how-to/observability/report-unattached-volumes)
-   fills the fifth, Unattached Volumes.
+   fills Unattached Volumes, and
+   [report idle and oversized instances](/how-to/observability/report-idle-and-oversized-instances)
+   fills Instance Usage.

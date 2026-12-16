@@ -28,7 +28,7 @@ This lesson takes about 5 minutes.
   - the compose stack with the simulator holding its 96 notifications, so
     `GET /clock` on `http://127.0.0.1:8091/clock` answers `holding` true;
   - the reporting database holding the month of July 2026 minus the held share,
-    with an empty project registry;
+    with an empty project registry, and the 31 measured days of that month;
   - the engine database holding the pricing model `2026-03` and one completed,
     not finalized run of `2026-07`;
   - the JSON export of that run under `~/tally-tutorial/2026-07`;
