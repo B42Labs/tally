@@ -492,6 +492,76 @@ func (q *Queries) CreateIngestCredential(ctx context.Context, arg CreateIngestCr
 	return id, err
 }
 
+const deleteInstanceUsageEarlyDay = `-- name: DeleteInstanceUsageEarlyDay :exec
+DELETE FROM instance_usage_measured_days m
+WHERE m.cloud = $1 AND m.day = $2
+  AND m.known_instances < $3
+  AND ($4::bool
+       OR NOT EXISTS (SELECT 1 FROM instance_usage_days d
+                      WHERE d.cloud = m.cloud AND d.day = m.day AND d.measured_seconds > 0))
+`
+
+type DeleteInstanceUsageEarlyDayParams struct {
+	Cloud          string
+	Day            pgtype.Date
+	KnownInstances int32
+	Sampled        bool
+}
+
+// Forgets a day that was recorded with fewer known instances and that a second
+// measurement leaves out: it has no row of the instances booked since, and the
+// report judges none without a row on a measured day. sampled says that the
+// metrics store holds samples of the day. Where it holds none, a day recorded
+// with samples is kept, because they cannot be read again.
+func (q *Queries) DeleteInstanceUsageEarlyDay(ctx context.Context, arg DeleteInstanceUsageEarlyDayParams) error {
+	_, err := q.db.Exec(ctx, deleteInstanceUsageEarlyDay,
+		arg.Cloud,
+		arg.Day,
+		arg.KnownInstances,
+		arg.Sampled,
+	)
+	return err
+}
+
+const deleteInstanceUsageMeasuredDay = `-- name: DeleteInstanceUsageMeasuredDay :exec
+DELETE FROM instance_usage_measured_days
+WHERE cloud = $1 AND day = $2
+  AND ($3::bool OR known_instances < $4)
+`
+
+type DeleteInstanceUsageMeasuredDayParams struct {
+	Cloud          string
+	Day            pgtype.Date
+	Replace        bool
+	KnownInstances int32
+}
+
+// Forgets one measured day, and with it the rows of its instances: any day with
+// replace, and without it one that was recorded with fewer known instances. Of
+// two processes that measured such a day again, the second finds it recorded
+// with as many and deletes nothing.
+func (q *Queries) DeleteInstanceUsageMeasuredDay(ctx context.Context, arg DeleteInstanceUsageMeasuredDayParams) error {
+	_, err := q.db.Exec(ctx, deleteInstanceUsageMeasuredDay,
+		arg.Cloud,
+		arg.Day,
+		arg.Replace,
+		arg.KnownInstances,
+	)
+	return err
+}
+
+const deleteInstanceUsageMeasuredDaysBefore = `-- name: DeleteInstanceUsageMeasuredDaysBefore :exec
+DELETE FROM instance_usage_measured_days
+WHERE day < $1::date
+`
+
+// Forgets the measured days of every cloud before one day, and with them the
+// rows of their instances.
+func (q *Queries) DeleteInstanceUsageMeasuredDaysBefore(ctx context.Context, before pgtype.Date) error {
+	_, err := q.db.Exec(ctx, deleteInstanceUsageMeasuredDaysBefore, before)
+	return err
+}
+
 const deleteSizeNames = `-- name: DeleteSizeNames :exec
 DELETE FROM size_names WHERE cloud = $1
 `
@@ -938,6 +1008,56 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) (pgtyp
 	return received_at, err
 }
 
+type InsertInstanceUsageDaysParams struct {
+	Cloud           string
+	Day             pgtype.Date
+	ResourceID      string
+	ProjectID       string
+	ActiveSeconds   int32
+	ShutoffSeconds  int32
+	MeasuredSeconds int32
+	ReservedVcpus   pgtype.Numeric
+	ReservedRamGb   pgtype.Numeric
+	SmallestVcpus   pgtype.Numeric
+	SmallestRamGb   pgtype.Numeric
+	UsedVcpus       pgtype.Numeric
+	UsedRamGb       pgtype.Numeric
+	PeakVcpus       pgtype.Numeric
+	PeakRamGb       pgtype.Numeric
+	PeakNetworkBps  pgtype.Numeric
+	PeakDiskBps     pgtype.Numeric
+}
+
+const insertInstanceUsageMeasuredDay = `-- name: InsertInstanceUsageMeasuredDay :execrows
+INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (cloud, day) DO NOTHING
+`
+
+type InsertInstanceUsageMeasuredDayParams struct {
+	Cloud          string
+	Day            pgtype.Date
+	Instances      int32
+	KnownInstances int32
+}
+
+// Records that a day of a cloud is measured. The row count is 0 for a day that
+// is recorded already, which tells the caller to write no rows: of two
+// processes that measured one day, the second waits here for the first to
+// commit.
+func (q *Queries) InsertInstanceUsageMeasuredDay(ctx context.Context, arg InsertInstanceUsageMeasuredDayParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertInstanceUsageMeasuredDay,
+		arg.Cloud,
+		arg.Day,
+		arg.Instances,
+		arg.KnownInstances,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertProject = `-- name: InsertProject :one
 INSERT INTO projects (platform, cloud, external_id, name, metadata)
 VALUES ($1, $2, $3, $4, $5)
@@ -1116,6 +1236,47 @@ func (q *Queries) ListActiveAttributingRelations(ctx context.Context, arg ListAc
 			&i.ValidTo,
 			&i.CreatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCloudsWithResources = `-- name: ListCloudsWithResources :many
+SELECT cloud, min(first_event_at)::timestamptz AS first_event_at
+FROM current_resources
+WHERE platform = $1 AND resource_type = $2
+GROUP BY cloud
+ORDER BY cloud
+`
+
+type ListCloudsWithResourcesParams struct {
+	Platform     string
+	ResourceType string
+}
+
+type ListCloudsWithResourcesRow struct {
+	Cloud        string
+	FirstEventAt pgtype.Timestamptz
+}
+
+// The clouds that hold a resource of one platform and type, deleted ones
+// included, each with the first event of any of them: the clouds the instance
+// measurement passes over, and where the history of each begins.
+func (q *Queries) ListCloudsWithResources(ctx context.Context, arg ListCloudsWithResourcesParams) ([]ListCloudsWithResourcesRow, error) {
+	rows, err := q.db.Query(ctx, listCloudsWithResources, arg.Platform, arg.ResourceType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCloudsWithResourcesRow
+	for rows.Next() {
+		var i ListCloudsWithResourcesRow
+		if err := rows.Scan(&i.Cloud, &i.FirstEventAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1450,6 +1611,77 @@ func (q *Queries) ListImageDescriptions(ctx context.Context, arg ListImageDescri
 	for rows.Next() {
 		var i ListImageDescriptionsRow
 		if err := rows.Scan(&i.ResourceID, &i.Size); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstanceUsageDueDays = `-- name: ListInstanceUsageDueDays :many
+WITH begun AS (
+    SELECT greatest((first_event_at AT TIME ZONE 'UTC')::date, $3::date) AS day,
+           count(*) AS instances
+    FROM current_resources
+    WHERE cloud = $1
+      AND platform = $4
+      AND resource_type = $5
+    GROUP BY 1
+), known AS (
+    SELECT d.day, sum(coalesce(b.instances, 0)) OVER (ORDER BY d.day) AS instances
+    FROM (SELECT $3::date + n AS day
+          FROM generate_series(0, $6::date - $3::date - 1) n) d
+    LEFT JOIN begun b ON b.day = d.day
+)
+SELECT k.day::date AS day, k.instances::int AS known_instances
+FROM known k
+LEFT JOIN instance_usage_measured_days m ON m.cloud = $1 AND m.day = k.day
+WHERE $2::bool OR m.day IS NULL OR m.known_instances < k.instances
+ORDER BY k.day
+`
+
+type ListInstanceUsageDueDaysParams struct {
+	Cloud        string
+	Replace      bool
+	FromDay      pgtype.Date
+	Platform     string
+	ResourceType string
+	ToDay        pgtype.Date
+}
+
+type ListInstanceUsageDueDaysRow struct {
+	Day            pgtype.Date
+	KnownInstances int32
+}
+
+// The days of [from_day, to_day) to measure for one cloud: the ones that are not
+// recorded, and the ones recorded while the projection held fewer instances that
+// began before the end of the day than it holds now. replace names every day.
+//
+// known_instances is that number as it is now. The caller reads it ahead of the
+// histories and stores it with the day, so an instance booked between the two is
+// measured once more and never missed. A projection row is not removed and its
+// first_event_at only moves back, so the number does not fall.
+func (q *Queries) ListInstanceUsageDueDays(ctx context.Context, arg ListInstanceUsageDueDaysParams) ([]ListInstanceUsageDueDaysRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceUsageDueDays,
+		arg.Cloud,
+		arg.Replace,
+		arg.FromDay,
+		arg.Platform,
+		arg.ResourceType,
+		arg.ToDay,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceUsageDueDaysRow
+	for rows.Next() {
+		var i ListInstanceUsageDueDaysRow
+		if err := rows.Scan(&i.Day, &i.KnownInstances); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2268,6 +2500,61 @@ func (q *Queries) ListResourceTypes(ctx context.Context) ([]ResourceType, error)
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listResourcesAliveIn = `-- name: ListResourcesAliveIn :many
+SELECT resource_id
+FROM current_resources
+WHERE cloud = $1
+  AND platform = $2
+  AND resource_type = $3
+  AND first_event_at < $4::timestamptz
+  AND (deleted_at IS NULL OR deleted_at > $5::timestamptz)
+  AND ($6::text IS NULL OR resource_id > $6::text)
+ORDER BY resource_id
+LIMIT $7
+`
+
+type ListResourcesAliveInParams struct {
+	Cloud            string
+	Platform         string
+	ResourceType     string
+	ToTs             pgtype.Timestamptz
+	FromTs           pgtype.Timestamptz
+	CursorResourceID pgtype.Text
+	PageSize         int32
+}
+
+// The resources of one cloud and type that were alive at some instant of
+// [from_ts, to_ts), a page at a time from after the cursor. first_event_at
+// stands in for the creation, which a history that starts mid-life does not
+// carry.
+func (q *Queries) ListResourcesAliveIn(ctx context.Context, arg ListResourcesAliveInParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listResourcesAliveIn,
+		arg.Cloud,
+		arg.Platform,
+		arg.ResourceType,
+		arg.ToTs,
+		arg.FromTs,
+		arg.CursorResourceID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var resource_id string
+		if err := rows.Scan(&resource_id); err != nil {
+			return nil, err
+		}
+		items = append(items, resource_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -129,9 +129,11 @@ var wantResourceTypes = map[string]string{
 
 // The SQLSTATEs and the constraint name the cases around migration 0010 read
 // their outcome off: a write the projection's rule refuses, and a lock the
-// bounded ALTER gave up on rather than queue for.
+// bounded ALTER gave up on rather than queue for. A foreign key violation is
+// what the case around migration 0015 reads.
 const (
 	checkViolation       = "23514"
+	foreignKeyViolation  = "23503"
 	lockNotAvailable     = "55P03"
 	projectionVirtualKey = "current_resources_virtual_key"
 )
@@ -453,7 +455,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want nil", err)
 		}
-		if want := []int64{14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 		if tableExists(t, s, "size_names") {
@@ -488,7 +490,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want the rollback to tolerate the table that is gone", err)
 		}
-		if want := []int64{14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 	})
@@ -516,7 +518,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(13) error = %v, want nil", err)
 		}
-		if want := []int64{14}; !slices.Equal(rolledBack, want) {
+		if want := []int64{15, 14}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(13) = %v, want %v", rolledBack, want)
 		}
 		if _, ok := columnNullable(t, s, "current_resources", "state_since"); ok {
@@ -532,6 +534,81 @@ func TestMigrate(t *testing.T) {
 		}
 		if functions != 0 {
 			t.Error("forget_stale_state_since survived the rollback to 13")
+		}
+	})
+
+	t.Run("the instance usage tables come and go with 0015", func(t *testing.T) {
+		usage := db.NewSiblingDB(t, "migrate_instance_usage")
+		if _, err := store.Migrate(t.Context(), usage); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), usage, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		for table, want := range map[string][]string{
+			"instance_usage_measured_days": {"cloud", "day"},
+			"instance_usage_days":          {"cloud", "day", "resource_id"},
+		} {
+			if got := primaryKey(t, s, table); !slices.Equal(got, want) {
+				t.Errorf("primary key of %s = %v, want %v", table, got, want)
+			}
+		}
+		if !indexExists(t, s, "idx_instance_usage_project") {
+			t.Error("idx_instance_usage_project is missing after the chain")
+		}
+
+		// What the metrics store did not answer is NULL, and what the history
+		// answers is not.
+		for column, want := range map[string]bool{
+			"reserved_vcpus": false, "reserved_ram_gb": false, "smallest_vcpus": true, "smallest_ram_gb": true,
+			"used_vcpus": true, "used_ram_gb": true, "peak_vcpus": true, "peak_ram_gb": true,
+			"peak_network_bps": true, "peak_disk_bps": true,
+		} {
+			if nullable, ok := columnNullable(t, s, "instance_usage_days", column); !ok || nullable != want {
+				t.Errorf("instance_usage_days.%s present = %t, nullable = %t, want nullable %t", column, ok, nullable, want)
+			}
+		}
+
+		// A row belongs to a measured day and goes with it.
+		const insertRow = `INSERT INTO instance_usage_days
+			     (cloud, day, resource_id, project_id, active_seconds, shutoff_seconds,
+			      measured_seconds, reserved_vcpus, reserved_ram_gb)
+			 VALUES ('os-a', '2026-07-01', 'i-1', 'p-1', 86400, 0, 86400, 2, 4)`
+		var pgErr *pgconn.PgError
+		if _, err := s.Pool().Exec(t.Context(), insertRow); !errors.As(err, &pgErr) || pgErr.Code != foreignKeyViolation {
+			t.Errorf("a row of a day that is not measured: error = %v, want SQLSTATE %s", err, foreignKeyViolation)
+		}
+		for _, statement := range []string{
+			`INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances) VALUES ('os-a', '2026-07-01', 1, 1)`,
+			insertRow,
+			`DELETE FROM instance_usage_measured_days`,
+		} {
+			if _, err := s.Pool().Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+		var left int
+		if err := s.Pool().QueryRow(t.Context(), `SELECT count(*) FROM instance_usage_days`).Scan(&left); err != nil {
+			t.Fatalf("counting the rows: %v", err)
+		}
+		if left != 0 {
+			t.Errorf("rows of the deleted day = %d, want none", left)
+		}
+
+		rolledBack, err := store.MigrateDownTo(t.Context(), usage, 14)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(14) error = %v, want nil", err)
+		}
+		if want := []int64{15}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(14) = %v, want %v", rolledBack, want)
+		}
+		for _, table := range []string{"instance_usage_measured_days", "instance_usage_days"} {
+			if tableExists(t, s, table) {
+				t.Errorf("%s survived the rollback to 14", table)
+			}
 		}
 	})
 
@@ -565,7 +642,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{14}; !slices.Equal(applied, want) {
+		if want := []int64{14, 15}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		var filled int
@@ -1079,7 +1156,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
 		}
-		if want := []int64{14, 13}; !slices.Equal(rolledBack, want) {
+		if want := []int64{15, 14, 13}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(12) = %v, want %v", rolledBack, want)
 		}
 		s, err := store.New(t.Context(), copies, 1)
@@ -1123,7 +1200,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{13, 14}; !slices.Equal(applied, want) {
+		if want := []int64{13, 14, 15}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 
