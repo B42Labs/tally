@@ -1,13 +1,13 @@
 ---
 title: Grafana dashboards
-description: The five provisioned Grafana dashboards, their uids, variables and every panel with the expression it reads.
+description: The six provisioned Grafana dashboards, their uids, variables and every panel with the expression it reads.
 quadrant: reference
 audience: operator
 ---
 
 # Grafana dashboards
 
-Grafana provisions five dashboard files from
+Grafana provisions six dashboard files from
 [`deploy/kubernetes/base/grafana/dashboards`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/dashboards),
 which reach the pod through a generated ConfigMap. The provider in
 [`provisioning/dashboards/tally.yaml`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/provisioning/dashboards/tally.yaml)
@@ -26,8 +26,9 @@ pins the file set the ConfigMap ships, that every file parses, the uids and the
 titles, the datasource uid on every query target, the variables the expressions
 read, the refresh of the `project_id` list, the `unlimited` reading of the quota
 gauges, the `state!="deleted"` filter of the two Fleet Overview count panels,
-the drift note of the reconciliation dashboard, and the link of the two
-Unattached Volumes tables.
+the drift note of the reconciliation dashboard, the link of the two Unattached
+Volumes tables, and the `project_id` query, the pairs of reserved and used
+capacity and the table link of Instance Usage.
 
 ## Dashboards
 
@@ -69,6 +70,31 @@ Title `Tally / Ingestion Health`, uid `tally-ingestion-health`.
 | Oldest buffered event age | `stat` | `tally_collector_oldest_buffered_seconds{platform=~"$platform", cloud=~"$cloud"}` |
 | Projection replays | `timeseries` | `sum by (cloud) (rate(tally_projection_replays_total{cloud=~"$cloud"}[15m]))` |
 | Scrape health | `stat` | `up` |
+
+### `instance-usage.json`
+
+Title `Tally / Instance Usage`, uid `tally-instance-usage`.
+
+| Variable | Multi | Query |
+| --- | --- | --- |
+| `platform` | yes | `label_values(tally_current_resources, platform)` |
+| `cloud` | yes | `label_values(tally_current_resources{platform=~"$platform"}, cloud)` |
+| `project_id` | yes | `label_values(tally_instance_usage_candidates, project_id)` |
+| `api_base` | no | `https://api.tally.example.com` |
+
+| Panel | Type | Expression |
+| --- | --- | --- |
+| Idle instances | `stat` | `sum(tally_instance_usage_candidates{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", finding="idle"})` |
+| Oversized instances | `stat` | `sum(tally_instance_usage_candidates{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", finding="oversized"})` |
+| Unmeasured instances | `stat` | `sum(tally_instance_usage_candidates{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", finding="unmeasured"})` |
+| Rated cost of idle and oversized instances | `stat` | `sum by (finding, currency) (tally_instance_usage_cost{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
+| Newest measured day | `stat` | `min by (cloud) (tally_instance_usage_last_day_timestamp_seconds{platform=~"$platform", cloud=~"$cloud"}) * 1000` |
+| Projects left out | `stat` | `tally_instance_usage_projects_dropped` |
+| Projects by cost of idle and oversized instances | `table` | `topk(25, sum by (cloud, project_id, currency) (tally_instance_usage_cost{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"}))` |
+| Reserved and used vCPUs | `timeseries` | `sum by (cloud, project_id) (tally_instance_usage_reserved_vcpus{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
+| Reserved and used vCPUs | `timeseries` | `sum by (cloud, project_id) (tally_instance_usage_used_vcpus{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
+| Reserved and used memory | `timeseries` | `sum by (cloud, project_id) (tally_instance_usage_reserved_ram_gb{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
+| Reserved and used memory | `timeseries` | `sum by (cloud, project_id) (tally_instance_usage_used_ram_gb{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
 
 ### `project-drilldown.json`
 
@@ -142,12 +168,14 @@ through one scrape job or push.
 | --- | --- | --- |
 | The Reporting API's `tally_` series | `reporting-api` | Fleet Overview: Resources by type and state, Resource count trend, Clouds reporting. Ingestion Health: Event ingest rate, Dedup rate, Rejected events, Projection replays. Project Drilldown: Recent lifecycle activity. Reconciliation Drift: Reconciled resources by action, Sync errors, Sync runs by status, and Drift interpretation, a text panel that reads no series. The `platform` and `cloud` variables of every dashboard. |
 | The OpenStack collector's `tally_collector_*` series | `openstack-collector` | Ingestion Health: Collector buffer depth, Oldest buffered event age. |
-| The database exporter's `openstack_*` series | `openstack-db-exporter`, or the simulator on a dev cluster | Fleet Overview: Projects (OpenStack), Top 10 projects by instance count. Project Drilldown: Resources by type, Volume capacity, Quota usage. The `project_id` variable. |
+| The database exporter's `openstack_*` series | `openstack-db-exporter`, or the simulator on a dev cluster | Fleet Overview: Projects (OpenStack), Top 10 projects by instance count. Project Drilldown: Resources by type, Volume capacity, Quota usage, and its `project_id` variable. |
 | The store's own `up` series | every scrape job | Ingestion Health: Scrape health. |
 | The Reporting API's `tally_unattached_volume*` series | `reporting-api` | Unattached Volumes: every panel. Rated cost since unattached and Projects by rated cost need `TALLY_REPORTING_ENGINE_DB_URL` as well, and stay empty without it. |
+| The Reporting API's `tally_instance_usage_*` series | `reporting-api` | Instance Usage: every panel, and its `project_id` variable. The Reporting API exports them with `TALLY_REPORTING_VM_URL` set, from the first refresh after a day was measured. Rated cost of idle and oversized instances and Projects by cost of idle and oversized instances need `TALLY_REPORTING_ENGINE_DB_URL` as well, and stay empty without it. |
 
 A deployment that runs notifications and reconciliation without the database
-exporter has every panel of the third row empty and an empty `project_id` list.
+exporter has every panel of the third row empty, and an empty `project_id` list
+on Project Drilldown.
 On a dev cluster,
 [fill the dashboards](/how-to/observability/fill-the-dashboards) pushes those
 series.
@@ -175,6 +203,13 @@ data link of each row of `Projects by unattached capacity` and
 `GET /api/v1/reports/unattached-volumes` for the row's cloud and project. That
 route takes a `read_all` token, so a browser that follows the link without one
 is answered 401.
+
+`instance-usage.json` carries `project_id` and `api_base`. Its `project_id` is
+multi-select with an `All` option, like `cloud`, and is read off
+`tally_instance_usage_candidates`, so it lists the projects the gauges carry.
+The data link of each row of `Projects by cost of idle and oversized instances`
+opens `GET /api/v1/reports/instance-usage` for the row's cloud and project,
+under the same `read_all` token.
 
 ## See also
 

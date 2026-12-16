@@ -2,10 +2,10 @@
 // the file set the ConfigMap ships, that every file parses, the fixed uids and
 // titles, the datasource each query target names, the template variables the
 // expressions read, the quota gauges' reading of an unlimited quota, the
-// deleted filter of the two Fleet Overview count panels, the drift note, and
-// the links of the two Unattached Volumes tables. Grafana loads these files at
-// startup
-// and reports a broken one only in its own log, so without this test a
+// deleted filter of the two Fleet Overview count panels, the drift note, the
+// links of the two Unattached Volumes tables, and the project list, the pairs
+// of reserved and used capacity and the link of Instance Usage. Grafana loads
+// these files at startup and reports a broken one only in its own log, so without this test a
 // truncated file or a renamed datasource reaches a cluster before anyone sees
 // it. The test reads the files from disk and needs no Grafana and no cluster.
 package grafana_test
@@ -45,6 +45,7 @@ var dashboards = map[string]struct {
 	"ingestion-health.json":     {uid: "tally-ingestion-health"},
 	"reconciliation-drift.json": {uid: "tally-reconciliation-drift"},
 	"unattached-volumes.json":   {uid: "tally-unattached-volumes", variables: []string{"api_base"}},
+	"instance-usage.json":       {uid: "tally-instance-usage", variables: []string{"project_id", "api_base"}},
 }
 
 // dashboard is the part of the Grafana model this test asserts over. Every
@@ -383,6 +384,63 @@ func TestUnattachedVolumes(t *testing.T) {
 			links := panels[i].FieldConfig.Defaults.Links
 			if !slices.ContainsFunc(links, func(l dataLink) bool { return l.URL == link }) {
 				t.Errorf("%s links to %v, want %s", title, links, link)
+			}
+		}
+	})
+}
+
+func TestInstanceUsage(t *testing.T) {
+	d := load(t, "instance-usage.json")
+	panels := flatten(d.Panels)
+	find := func(t *testing.T, title string) panel {
+		t.Helper()
+
+		i := slices.IndexFunc(panels, func(p panel) bool { return p.Title == title })
+		if i < 0 {
+			t.Fatalf("instance-usage.json carries no %s panel", title)
+		}
+		return panels[i]
+	}
+
+	t.Run("links the project table to the instances of the row's project", func(t *testing.T) {
+		// The gauges carry sums per project alone, as those of the unattached
+		// volumes do.
+		const link = "${api_base}/api/v1/reports/instance-usage" +
+			"?cloud=${__data.fields.cloud}&project_id=${__data.fields.project_id}"
+
+		links := find(t, "Projects by cost of idle and oversized instances").FieldConfig.Defaults.Links
+		if !slices.ContainsFunc(links, func(l dataLink) bool { return l.URL == link }) {
+			t.Errorf("the project table links to %v, want %s", links, link)
+		}
+	})
+
+	t.Run("offers several projects, read off the gauges themselves", func(t *testing.T) {
+		// Read off the exporter's nova series, the list would be empty on a
+		// deployment that measures instances and runs no database exporter.
+		i := slices.IndexFunc(d.Templating.List, func(v templateVar) bool { return v.Name == "project_id" })
+		if i < 0 {
+			t.Fatal("instance-usage.json carries no project_id variable")
+		}
+		const query = "label_values(tally_instance_usage_candidates, project_id)"
+		if v := d.Templating.List[i]; !v.Multi || v.Query != query {
+			t.Errorf("project_id has multi %t and the query %q, want true and %q", v.Multi, v.Query, query)
+		}
+	})
+
+	t.Run("draws the reserved beside the used capacity", func(t *testing.T) {
+		for title, series := range map[string][]string{
+			"Reserved and used vCPUs":  {"tally_instance_usage_reserved_vcpus{", "tally_instance_usage_used_vcpus{"},
+			"Reserved and used memory": {"tally_instance_usage_reserved_ram_gb{", "tally_instance_usage_used_ram_gb{"},
+		} {
+			targets := find(t, title).Targets
+			if len(targets) != len(series) {
+				t.Errorf("%s draws %d queries, want %d", title, len(targets), len(series))
+				continue
+			}
+			for i, want := range series {
+				if !strings.Contains(targets[i].Expr, want) {
+					t.Errorf("query %d of %s is %q, want it to read %s}", i, title, targets[i].Expr, want)
+				}
 			}
 		}
 	})

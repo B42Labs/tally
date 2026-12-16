@@ -24,3 +24,4 @@ configMapGenerator:
       - dashboards/ingestion-health.json
       - dashboards/reconciliation-drift.json
       - dashboards/unattached-volumes.json
+      - dashboards/instance-usage.json
