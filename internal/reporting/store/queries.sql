@@ -757,3 +757,103 @@ WHERE r.target_id = ANY(sqlc.arg('target_ids')::uuid[])
   AND r.valid_from <= sqlc.arg('at')
   AND (r.valid_to IS NULL OR r.valid_to > sqlc.arg('at'))
 ORDER BY r.target_id, p.cloud, p.external_id;
+
+-- The clouds that hold a resource of one platform and type, deleted ones
+-- included, each with the first event of any of them: the clouds the instance
+-- measurement passes over, and where the history of each begins.
+-- name: ListCloudsWithResources :many
+SELECT cloud, min(first_event_at)::timestamptz AS first_event_at
+FROM current_resources
+WHERE platform = sqlc.arg('platform') AND resource_type = sqlc.arg('resource_type')
+GROUP BY cloud
+ORDER BY cloud;
+
+-- The resources of one cloud and type that were alive at some instant of
+-- [from_ts, to_ts), a page at a time from after the cursor. first_event_at
+-- stands in for the creation, which a history that starts mid-life does not
+-- carry.
+-- name: ListResourcesAliveIn :many
+SELECT resource_id
+FROM current_resources
+WHERE cloud = sqlc.arg('cloud')
+  AND platform = sqlc.arg('platform')
+  AND resource_type = sqlc.arg('resource_type')
+  AND first_event_at < sqlc.arg('to_ts')::timestamptz
+  AND (deleted_at IS NULL OR deleted_at > sqlc.arg('from_ts')::timestamptz)
+  AND (sqlc.narg('cursor_resource_id')::text IS NULL OR resource_id > sqlc.narg('cursor_resource_id')::text)
+ORDER BY resource_id
+LIMIT sqlc.arg('page_size');
+
+-- The days of [from_day, to_day) to measure for one cloud: the ones that are not
+-- recorded, and the ones recorded while the projection held fewer instances that
+-- began before the end of the day than it holds now. replace names every day.
+--
+-- known_instances is that number as it is now. The caller reads it ahead of the
+-- histories and stores it with the day, so an instance booked between the two is
+-- measured once more and never missed. A projection row is not removed and its
+-- first_event_at only moves back, so the number does not fall.
+-- name: ListInstanceUsageDueDays :many
+WITH begun AS (
+    SELECT greatest((first_event_at AT TIME ZONE 'UTC')::date, sqlc.arg('from_day')::date) AS day,
+           count(*) AS instances
+    FROM current_resources
+    WHERE cloud = sqlc.arg('cloud')
+      AND platform = sqlc.arg('platform')
+      AND resource_type = sqlc.arg('resource_type')
+    GROUP BY 1
+), known AS (
+    SELECT d.day, sum(coalesce(b.instances, 0)) OVER (ORDER BY d.day) AS instances
+    FROM (SELECT sqlc.arg('from_day')::date + n AS day
+          FROM generate_series(0, sqlc.arg('to_day')::date - sqlc.arg('from_day')::date - 1) n) d
+    LEFT JOIN begun b ON b.day = d.day
+)
+SELECT k.day::date AS day, k.instances::int AS known_instances
+FROM known k
+LEFT JOIN instance_usage_measured_days m ON m.cloud = sqlc.arg('cloud') AND m.day = k.day
+WHERE sqlc.arg('replace')::bool OR m.day IS NULL OR m.known_instances < k.instances
+ORDER BY k.day;
+
+-- Records that a day of a cloud is measured. The row count is 0 for a day that
+-- is recorded already, which tells the caller to write no rows: of two
+-- processes that measured one day, the second waits here for the first to
+-- commit.
+-- name: InsertInstanceUsageMeasuredDay :execrows
+INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (cloud, day) DO NOTHING;
+
+-- Forgets one measured day, and with it the rows of its instances: any day with
+-- replace, and without it one that was recorded with fewer known instances. Of
+-- two processes that measured such a day again, the second finds it recorded
+-- with as many and deletes nothing.
+-- name: DeleteInstanceUsageMeasuredDay :exec
+DELETE FROM instance_usage_measured_days
+WHERE cloud = sqlc.arg('cloud') AND day = sqlc.arg('day')
+  AND (sqlc.arg('replace')::bool OR known_instances < sqlc.arg('known_instances'));
+
+-- Forgets a day that was recorded with fewer known instances and that a second
+-- measurement leaves out: it has no row of the instances booked since, and the
+-- report judges none without a row on a measured day. sampled says that the
+-- metrics store holds samples of the day. Where it holds none, a day recorded
+-- with samples is kept, because they cannot be read again.
+-- name: DeleteInstanceUsageEarlyDay :exec
+DELETE FROM instance_usage_measured_days m
+WHERE m.cloud = sqlc.arg('cloud') AND m.day = sqlc.arg('day')
+  AND m.known_instances < sqlc.arg('known_instances')
+  AND (sqlc.arg('sampled')::bool
+       OR NOT EXISTS (SELECT 1 FROM instance_usage_days d
+                      WHERE d.cloud = m.cloud AND d.day = m.day AND d.measured_seconds > 0));
+
+-- The rows of a measured day, over the COPY protocol.
+-- name: InsertInstanceUsageDays :copyfrom
+INSERT INTO instance_usage_days (
+    cloud, day, resource_id, project_id, active_seconds, shutoff_seconds, measured_seconds,
+    reserved_vcpus, reserved_ram_gb, smallest_vcpus, smallest_ram_gb, used_vcpus, used_ram_gb,
+    peak_vcpus, peak_ram_gb, peak_network_bps, peak_disk_bps)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17);
+
+-- Forgets the measured days of every cloud before one day, and with them the
+-- rows of their instances.
+-- name: DeleteInstanceUsageMeasuredDaysBefore :exec
+DELETE FROM instance_usage_measured_days
+WHERE day < sqlc.arg('before')::date;
