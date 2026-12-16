@@ -156,7 +156,8 @@
             { "text": "OpenStack collector settings", "link": "/reference/configuration/tally-openstack-collector" },
             { "text": "OpenStack simulator settings", "link": "/reference/configuration/tally-openstack-simulator" },
             { "text": "Clouds file", "link": "/reference/configuration/clouds-file" },
-            { "text": "Counter sources file", "link": "/reference/configuration/counter-sources-file" }
+            { "text": "Counter sources file", "link": "/reference/configuration/counter-sources-file" },
+            { "text": "Usage queries file", "link": "/reference/configuration/usage-queries-file" }
           ]
         },
         {

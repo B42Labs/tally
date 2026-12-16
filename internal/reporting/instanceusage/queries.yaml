@@ -1,0 +1,65 @@
+# The four expressions the daily instance measurement runs against
+# VictoriaMetrics, in MetricsQL. TALLY_REPORTING_USAGE_QUERIES names a file that
+# replaces this one. Such a file carries the same four keys and no other.
+#
+# Each expression yields one series per instance, labelled instance_id with the
+# instance id the lifecycle events carry. A series without that label is
+# ignored, and two series of one instance fail the measurement.
+#
+# {cloud} is the one placeholder, and every expression has to use it: it becomes
+# the cloud that is measured. Match it with = or !=, because =~ and !~ would
+# read the cloud name as a pattern.
+#
+# The series names are the ones the Tally simulator pushes, and a Ceilometer
+# that names its meters so is read as it is. One whose own publisher names them
+# cpu and memory_usage needs a file with those names.
+#
+# Ceilometer names the series of the four meters in different ways. cpu and
+# memory.usage carry the instance id as resource_id, disk.device.* the instance
+# id and a device behind it, and network.* a name, the instance id and a tap
+# device. label_replace reads the id out of each of those forms. A network
+# series named by a Neutron port id holds no instance id and is not matched.
+
+# vCPUs in use. The counter is in nanoseconds of CPU time.
+cpu: |
+  sum by (instance_id) (label_replace(
+    rate(ceilometer_cpu_total{cloud="{cloud}"}[15m]),
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  )) / 1e9
+
+# GiB in use. The gauge is in MiB.
+memory: |
+  sum by (instance_id) (label_replace(
+    ceilometer_memory_usage{cloud="{cloud}"},
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  )) / 1024
+
+# Bytes per second, in and out together.
+network: |
+  sum by (instance_id) (label_replace(
+    rate(ceilometer_network_incoming_bytes_total{cloud="{cloud}"}[15m]),
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  ))
+  +
+  sum by (instance_id) (label_replace(
+    rate(ceilometer_network_outgoing_bytes_total{cloud="{cloud}"}[15m]),
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  ))
+
+# Bytes per second, read and written together.
+disk: |
+  sum by (instance_id) (label_replace(
+    rate(ceilometer_disk_device_read_bytes_total{cloud="{cloud}"}[15m]),
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  ))
+  +
+  sum by (instance_id) (label_replace(
+    rate(ceilometer_disk_device_write_bytes_total{cloud="{cloud}"}[15m]),
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  ))

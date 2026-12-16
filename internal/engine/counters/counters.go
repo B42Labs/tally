@@ -60,23 +60,26 @@ const (
 // them: its value would replace a quantity the drafts already carry.
 var reservedMetrics = []string{"minutes", "count"}
 
-// The placeholders a metricsql query may use, and the pattern that finds them.
-// A label selector such as {cloud="{cloud}"} does not match the pattern; only
-// the placeholder inside it does.
+// The placeholders a metricsql query may use, and PlaceholderPattern, which
+// finds them. A label selector such as {cloud="{cloud}"} does not match the
+// pattern; only the placeholder inside it does.
 //
 // identityPlaceholder finds the three placeholders whose value a query may not
-// read as a pattern. regexMatchedIdentity finds a label matcher that reads its
-// value as one: =~ or !~ and the whole string literal behind it, in each of the
-// three forms MetricsQL writes a literal in. The literal is matched whole
-// rather than up to the placeholder, so a quantifier such as [0-9]{1,3} before
-// it cannot hide it behind a brace. regexArgumentFunc finds the MetricsQL
-// functions that read a bare string argument as a pattern, which carry no =~
-// for the matcher pattern to find.
+// read as a pattern. RegexMatcher finds a label matcher that reads its value as
+// one: =~ or !~ and the whole string literal behind it, in each of the three
+// forms MetricsQL writes a literal in. The literal is matched whole rather than
+// up to the placeholder, so a quantifier such as [0-9]{1,3} before it cannot
+// hide it behind a brace. regexArgumentFunc finds the MetricsQL functions that
+// read a bare string argument as a pattern, which carry no =~ for the matcher
+// pattern to find.
+//
+// The two exported patterns also check the instance usage queries of the
+// Reporting API.
 var (
-	placeholderPattern   = regexp.MustCompile(`\{([a-z_]+)\}`)
-	knownPlaceholders    = []string{"cloud", "resource_id", "project_id", "window"}
-	identityPlaceholder  = regexp.MustCompile(`\{(cloud|resource_id|project_id)\}`)
-	regexMatchedIdentity = regexp.MustCompile(
+	PlaceholderPattern  = regexp.MustCompile(`\{([a-z_]+)\}`)
+	knownPlaceholders   = []string{"cloud", "resource_id", "project_id", "window"}
+	identityPlaceholder = regexp.MustCompile(`\{(cloud|resource_id|project_id)\}`)
+	RegexMatcher        = regexp.MustCompile(
 		"[=!]~\\s*(?:\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|`[^`]*`)")
 	regexArgumentFunc = regexp.MustCompile(
 		`\b(label_replace|label_transform|label_match|label_mismatch)\s*\(`)
@@ -251,7 +254,7 @@ func validate(sources []Source) error {
 			if s.EventType != "" {
 				return fmt.Errorf("%s: event_type applies to events sources only", entry)
 			}
-			for _, match := range placeholderPattern.FindAllStringSubmatch(s.Query, -1) {
+			for _, match := range PlaceholderPattern.FindAllStringSubmatch(s.Query, -1) {
 				if !slices.Contains(knownPlaceholders, match[1]) {
 					return fmt.Errorf("%s: query uses the unknown placeholder {%s}", entry, match[1])
 				}
@@ -263,7 +266,7 @@ func validate(sources []Source) error {
 			// resource for theirs. Every matcher of the query is looked at, not
 			// only the first: one that reads its own literal is no reason to
 			// stop before the one that reads an identity.
-			for _, matcher := range regexMatchedIdentity.FindAllString(s.Query, -1) {
+			for _, matcher := range RegexMatcher.FindAllString(s.Query, -1) {
 				if id := identityPlaceholder.FindStringSubmatch(matcher); id != nil {
 					return fmt.Errorf(
 						"%s: query matches {%s} with =~ or !~, which reads the substituted value as a pattern; "+
