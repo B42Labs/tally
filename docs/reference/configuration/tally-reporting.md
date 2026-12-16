@@ -133,7 +133,7 @@ and nothing else: the CLI works on the database directly and serves no route.
 [`cmd/tally-reporting/.env.example`](https://github.com/B42Labs/tally/blob/main/cmd/tally-reporting/.env.example)
 lists every variable with its default and a comment.
 [`cmd/tally-reporting-admin/.env.example`](https://github.com/B42Labs/tally/blob/main/cmd/tally-reporting-admin/.env.example)
-lists the one the CLI needs.
+lists the one the CLI needs, and the two `measure-instance-usage` reads.
 
 One variable in the server's file is not Tally's. `OS_CLIENT_CONFIG_FILE` is
 gophercloud's, and it names the `clouds.yaml` the OpenStack reconciliation

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,9 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/b42labs/tally/internal/engine/counters"
 	enginestore "github.com/b42labs/tally/internal/engine/store"
 	enginestoretest "github.com/b42labs/tally/internal/engine/store/storetest"
 	"github.com/b42labs/tally/internal/reporting/config"
+	"github.com/b42labs/tally/internal/reporting/instanceusage"
+	"github.com/b42labs/tally/internal/reporting/instanceusage/measure"
 	"github.com/b42labs/tally/internal/reporting/store"
 	reportingstoretest "github.com/b42labs/tally/internal/reporting/store/storetest"
 )
@@ -256,6 +260,23 @@ func TestRunRefusesToStart(t *testing.T) {
 		setEnv(t, env)
 
 		assertRunFails(t, "TALLY_REPORTING_ENGINE_DB_MAX_CONNS")
+	})
+
+	t.Run("when the metrics store URL has no scheme", func(t *testing.T) {
+		env := serverEnv(freePort(t))
+		env["TALLY_REPORTING_VM_URL"] = "victoriametrics:8428"
+		setEnv(t, env)
+
+		assertRunFails(t, "TALLY_REPORTING_VM_URL")
+	})
+
+	t.Run("when the usage queries file cannot be read", func(t *testing.T) {
+		env := serverEnv(freePort(t))
+		env["TALLY_REPORTING_VM_URL"] = "http://127.0.0.1:1"
+		env["TALLY_REPORTING_USAGE_QUERIES"] = filepath.Join(t.TempDir(), "absent.yaml")
+		setEnv(t, env)
+
+		assertRunFails(t, "TALLY_REPORTING_USAGE_QUERIES")
 	})
 }
 
@@ -692,6 +713,310 @@ func TestFillStateSinceLogsTheRowsLeftOfAFailedKey(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), `"replayed":0,"left":1`) {
 		t.Errorf("failed pass logged:\n%s\nwant it to carry the 1 row left", logs.String())
+	}
+}
+
+// notMeasured is the line a deployment that names no metrics store logs once at
+// start.
+const notMeasured = "instance usage is not measured: TALLY_REPORTING_VM_URL is unset"
+
+// seedInstance writes the create event of an active instance and the projection
+// row it folds into.
+func seedInstance(t *testing.T, db reportingstoretest.DB, cloud, id string, created time.Time) {
+	t.Helper()
+
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
+		                     resource_type, resource_id, project_id, payload)
+		 VALUES ($2 || '-create', $3, 'instance.create', 'openstack', $1, 'instance', $2, 'p-1',
+		         '{"state": "active", "size": {"vcpus": 2, "ram_gb": 4}}')`, cloud, id, created); err != nil {
+		t.Fatalf("seeding the event of %s: %v", id, err)
+	}
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id, project_id, state, size,
+		                                last_event_type, last_event_at, first_event_at, state_since)
+		 VALUES ($1, 'openstack', 'instance', $2, 'p-1', 'active', '{"vcpus": 2, "ram_gb": 4}',
+		         'instance.create', $3, $3, $3)`, cloud, id, created); err != nil {
+		t.Fatalf("seeding the projection row of %s: %v", id, err)
+	}
+}
+
+// metricsStore is a VictoriaMetrics read endpoint that answers every query with
+// one series of value 1 for the instance, and the count of its samples with
+// every five-minute step of a day. It answers a cloud of the sampleless ones
+// with an empty vector.
+func metricsStore(t *testing.T, instance string, sampleless ...string) string {
+	t.Helper()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		value := "1"
+		if strings.HasPrefix(r.FormValue("query"), "count_over_time(") {
+			value = "288"
+		}
+		series := fmt.Sprintf(`{"metric": {"instance_id": %q}, "value": [0, %q]}`, instance, value)
+		for _, cloud := range sampleless {
+			if strings.Contains(r.FormValue("query"), `"`+cloud+`"`) {
+				series = ""
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"status": "success", "data": {"resultType": "vector", "result": [%s]}}`, series)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// TestRunMeasuresTheInstanceUsage holds the assembled process to measuring the
+// finished days at start with the instrumentation off, because the report
+// answers from the rows and not from a gauge, and to logging each of them.
+func TestRunMeasuresTheInstanceUsage(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	seedInstance(t, reporting, "os-a", "vm-1", time.Now().AddDate(0, 0, -10))
+
+	stdout := captureStdout(t)
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_LOG_LEVEL"] = "INFO"
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_METRICS_ENABLED"] = "false"
+	env["TALLY_REPORTING_VM_URL"] = metricsStore(t, "vm-1")
+	env["TALLY_REPORTING_INSTANCE_USAGE_DAYS"] = "3"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	// The day before yesterday has settled whatever the hour the test runs at.
+	day := time.Now().UTC().AddDate(0, 0, -2).Format(time.DateOnly)
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		var recorded bool
+		if err := reporting.Store.Pool().QueryRow(t.Context(),
+			`SELECT EXISTS (SELECT FROM instance_usage_days
+			                WHERE cloud = 'os-a' AND day = $1::date AND resource_id = 'vm-1' AND used_vcpus = 1)`, day,
+		).Scan(&recorded); err != nil {
+			t.Fatalf("reading the measured day: %v", err)
+		}
+		logged, err := os.ReadFile(stdout.Name())
+		if err != nil {
+			t.Fatalf("reading the captured log: %v", err)
+		}
+		line := fmt.Sprintf(`"msg":"measured instance usage","service":"tally-reporting","cloud":"os-a","day":%q,"instances":1`, day)
+		if recorded && strings.Contains(string(logged), line) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s recorded = %t 15s after the start, want the day recorded and logged:\n%s", day, recorded, logged)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+		}
+	case <-time.After(shutdownTimeout / 2):
+		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
+	}
+}
+
+// TestRunMeasuresOnceTheSchemaIsMigrated holds a process that starts ahead of
+// the migration of its own release to measuring soon after the migration ran,
+// and not an hour later on the next pass.
+func TestRunMeasuresOnceTheSchemaIsMigrated(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	seedInstance(t, reporting, "os-a", "vm-1", time.Now().AddDate(0, 0, -10))
+	if _, err := store.MigrateDownTo(t.Context(), reporting.URL, 14); err != nil {
+		t.Fatalf("MigrateDownTo(14) error = %v, want nil", err)
+	}
+
+	stdout := captureStdout(t)
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_LOG_LEVEL"] = "INFO"
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_METRICS_ENABLED"] = "false"
+	env["TALLY_REPORTING_VM_URL"] = metricsStore(t, "vm-1")
+	env["TALLY_REPORTING_INSTANCE_USAGE_DAYS"] = "3"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	// waitForLog returns the log once it holds the text that many times.
+	waitForLog := func(text string, times int) string {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			logged, err := os.ReadFile(stdout.Name())
+			if err != nil {
+				t.Fatalf("reading the captured log: %v", err)
+			}
+			if strings.Count(string(logged), text) >= times {
+				return string(logged)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%q logged fewer than %d times within 30s:\n%s", text, times, logged)
+			}
+		}
+	}
+	waitForLog(`"msg":"instance usage waits for the reporting schema"`, 1)
+	if _, err := store.Migrate(t.Context(), reporting.URL); err != nil {
+		t.Fatalf("Migrate() error = %v, want nil", err)
+	}
+	logged := waitForLog(`"msg":"measured instance usage"`, 1)
+	if failure := "could not measure instance usage"; strings.Contains(logged, failure) {
+		t.Errorf("the log says %q, want the pass to wait for the schema:\n%s", failure, logged)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+	}
+}
+
+// TestRunMeasuresNoInstanceUsageWithoutTheMetricsStore holds a deployment that
+// names no metrics store to starting, saying so once, and exporting no instance
+// usage gauge.
+func TestRunMeasuresNoInstanceUsageWithoutTheMetricsStore(t *testing.T) {
+	stdout := captureStdout(t)
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_LOG_LEVEL"] = "INFO"
+	// A file that does not exist is not read without a store to query.
+	env["TALLY_REPORTING_USAGE_QUERIES"] = filepath.Join(t.TempDir(), "absent.yaml")
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	exposition, status := get(t, fmt.Sprintf("http://127.0.0.1:%d/metrics", port))
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want 200", status)
+	}
+	if strings.Contains(exposition, "\ntally_instance_usage_") {
+		t.Errorf("the exposition carries an instance usage gauge, want none without a metrics store:\n%s", exposition)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+	}
+	logged, err := os.ReadFile(stdout.Name())
+	if err != nil {
+		t.Fatalf("reading the captured log: %v", err)
+	}
+	if got := strings.Count(string(logged), notMeasured); got != 1 {
+		t.Errorf("the log says %d times that nothing is measured, want once:\n%s", got, logged)
+	}
+	if strings.Contains(string(logged), "could not measure instance usage") {
+		t.Errorf("a pass ran without a metrics store:\n%s", logged)
+	}
+}
+
+// TestMeasureInstanceUsageLogsTheDaysWithoutSamples holds the measuring loop to
+// one warning per cloud and pass for the days it skipped, next to the days of
+// another cloud it recorded.
+func TestMeasureInstanceUsageLogsTheDaysWithoutSamples(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	seedInstance(t, reporting, "os-a", "vm-a", time.Now().AddDate(0, 0, -10))
+	seedInstance(t, reporting, "os-down", "vm-b", time.Now().AddDate(0, 0, -10))
+	seedInstance(t, reporting, "os-mute", "vm-c", time.Now().AddDate(0, 0, -10))
+
+	vm, err := counters.NewVMClient(metricsStore(t, "vm-a", "os-down", "os-mute"), nil)
+	if err != nil {
+		t.Fatalf("NewVMClient() error = %v, want nil", err)
+	}
+	queries, err := instanceusage.LoadQueries("")
+	if err != nil {
+		t.Fatalf("LoadQueries() error = %v, want nil", err)
+	}
+
+	// The window has five days, and yesterday has not settled in the first two
+	// hours of a UTC day.
+	days := 5
+	if time.Now().UTC().Hour() < 2 {
+		days = 4
+	}
+
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		measureInstanceUsage(ctx, measure.New(reporting.Store, vm, queries), 5, 400,
+			slog.New(slog.NewJSONHandler(logs, nil)), time.Hour)
+		close(done)
+	}()
+
+	// The clouds are passed over by name, so the line of os-mute comes last.
+	const skipped = `"level":"WARN","msg":"too few CPU samples for days with active instances","cloud":`
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(logs.String(), skipped+`"os-mute"`); {
+		if time.Now().After(deadline) {
+			t.Fatalf("no skipped day of os-mute logged 30s after the start:\n%s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("measureInstanceUsage() did not return within 5s of the cancellation")
+	}
+
+	for _, cloud := range []string{"os-down", "os-mute"} {
+		want := fmt.Sprintf(`%s%q,"days":%d}`, skipped, cloud, days)
+		if got := strings.Count(logs.String(), want); got != 1 {
+			t.Errorf("warnings %s = %d, want one:\n%s", want, got, logs.String())
+		}
+	}
+	if !strings.Contains(logs.String(), `"msg":"measured instance usage","cloud":"os-a"`) {
+		t.Errorf("no day of os-a logged, want the cloud with samples measured:\n%s", logs.String())
+	}
+}
+
+// TestMeasureInstanceUsageRetriesAFailedPass holds the measuring loop to logging
+// a pass that fails, running the next one on the next tick, and returning once
+// its context is done. Every pass fails on a store whose pool is closed.
+func TestMeasureInstanceUsageRetriesAFailedPass(t *testing.T) {
+	closed, err := store.New(t.Context(), "postgres://tally@127.0.0.1:1/tally_reporting", 1)
+	if err != nil {
+		t.Fatalf("store.New() error = %v, want nil", err)
+	}
+	closed.Close()
+
+	logs := &syncBuffer{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		measureInstanceUsage(ctx, measure.New(closed, nil, instanceusage.Queries{}), 30, 400,
+			slog.New(slog.NewJSONHandler(logs, nil)), 10*time.Millisecond)
+		close(done)
+	}()
+
+	const failed = `"level":"WARN","msg":"could not measure instance usage"`
+	for deadline := time.Now().Add(5 * time.Second); strings.Count(logs.String(), failed) < 2; {
+		if time.Now().After(deadline) {
+			t.Fatalf("failed passes logged 5s after the start = %d, want 2:\n%s",
+				strings.Count(logs.String(), failed), logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("measureInstanceUsage() did not return within 5s of the cancellation")
 	}
 }
 

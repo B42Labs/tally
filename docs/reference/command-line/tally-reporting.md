@@ -56,6 +56,33 @@ replayed and the count it left. A pass that fails logs
 `could not fill state_since` with its error and the count it replayed, and
 with the count it left when it got to count the rows.
 
+With `TALLY_REPORTING_VM_URL` set, a second background pass measures what each
+OpenStack instance used on the finished UTC days the report window holds and no
+row covers yet. It runs at start and then once an hour, whatever
+`TALLY_METRICS_ENABLED` says. After 30 minutes a pass finishes the days it is
+on, at most 31 of one cloud, and leaves the others to the next one, which
+starts with the cloud after that one. A day is measured two hours after it
+ended, so that late samples and late events count, and the days before the
+first instance event of a cloud are not measured. A sync that books older
+instances moves that first event back. The next pass measures the days from
+there on, and it measures a recorded day again when more instances are known
+that began by the end of it than when the day was recorded.
+
+Each recorded day logs `measured instance usage` with the cloud, the day and
+the number of instances. A day with active instances whose CPU samples cover
+less than half of it stores nothing and is tried again by the next pass: the
+metrics pipeline was down, and a window with that day in it would judge no
+instance. `too few CPU samples for days with active instances` warns of those
+days once per cloud and pass, with their number. If such a day was recorded
+before a sync booked older instances, its record is deleted, because the report
+would leave those instances out. The record stays if it holds samples and
+VictoriaMetrics has none of that day left. A pass that fails logs
+`could not measure instance usage` with the error of each cloud that failed. A
+server that starts ahead of its migration logs
+`instance usage waits for the reporting schema` and measures as soon as the
+migration has run. Without the variable the server logs
+`instance usage is not measured: TALLY_REPORTING_VM_URL is unset` once.
+
 The clouds file `TALLY_REPORTING_CLOUDS_CONFIG` names is read once at startup
 rather than per sync run. Every configured cloud's adapter name and platform is
 checked against the registered adapters there, so a cloud that names an
@@ -71,7 +98,8 @@ A configuration the server cannot honor exits 1 before the port is bound, with
 the message naming the variable. `TALLY_REPORTING_DB_URL` has to be set;
 `TALLY_REPORTING_INTERNAL_TOKEN` has to be set unless authentication is
 disabled; `TALLY_REPORTING_OIDC_JWKS_URL` is refused, because OIDC
-authentication is not implemented.
+authentication is not implemented. With `TALLY_REPORTING_VM_URL` set, that URL
+and the file `TALLY_REPORTING_USAGE_QUERIES` names are checked here too.
 
 ## Signals and exit status
 

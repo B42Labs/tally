@@ -10,7 +10,9 @@
 //
 // A background pass fills the state_since of the projection rows that carry
 // none, at start and then once an hour, whatever TALLY_METRICS_ENABLED says.
-// With metrics enabled, a second one sums the OpenStack volumes that stay
+// With TALLY_REPORTING_VM_URL set, another one measures what each OpenStack
+// instance used on the finished days, on the same schedule and under the same
+// rule. With metrics enabled, a third one sums the OpenStack volumes that stay
 // unattached into their gauges every TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S
 // seconds.
 //
@@ -33,11 +35,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/b42labs/tally/internal/engine/counters"
 	"github.com/b42labs/tally/internal/reporting/auth"
 	"github.com/b42labs/tally/internal/reporting/config"
 	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi"
 	"github.com/b42labs/tally/internal/reporting/ingest"
+	"github.com/b42labs/tally/internal/reporting/instanceusage"
+	"github.com/b42labs/tally/internal/reporting/instanceusage/measure"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/projection"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
@@ -72,6 +77,20 @@ const (
 	// at start. It catches the rows a pod of the previous release wrote during a
 	// rolling upgrade and the rows the guard of migration 0014 emptied.
 	stateSinceInterval = time.Hour
+	// instanceUsageInterval is how often the instance usage pass runs after the
+	// one at start. A day is measured once, so most passes find nothing to do,
+	// and the hour bounds how long after a day has settled its report is
+	// current.
+	instanceUsageInterval = time.Hour
+	// instanceUsageBudget is how long one instance usage pass goes on to further
+	// days and clouds. The first pass of a deployment measures every day of the
+	// window; what it does not get to is left to the next one.
+	instanceUsageBudget = 30 * time.Minute
+	// schemaPollInterval is how often the instance usage asks whether the
+	// reporting database carries the schema it needs, after the first answer at
+	// start said no. A deploy may start this process before its migration has
+	// run, and the hour to the next pass is long to wait for that.
+	schemaPollInterval = 5 * time.Second
 )
 
 func main() {
@@ -124,6 +143,24 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("opening the engine database pool: %w", err)
 		}
 		defer ratedCost.Close()
+	}
+
+	// The instance usage is measured only by a deployment that names its metrics
+	// store. The URL and the queries file are read here, so a bad value refuses
+	// the process instead of failing every pass.
+	var measurer *measure.Measurer
+	if cfg.VMURL == "" {
+		logger.Info("instance usage is not measured: TALLY_REPORTING_VM_URL is unset")
+	} else {
+		vm, err := counters.NewVMClient(cfg.VMURL, nil)
+		if err != nil {
+			return fmt.Errorf("TALLY_REPORTING_VM_URL: %w", err)
+		}
+		usageQueries, err := instanceusage.LoadQueries(cfg.UsageQueriesPath)
+		if err != nil {
+			return fmt.Errorf("TALLY_REPORTING_USAGE_QUERIES: %w", err)
+		}
+		measurer = measure.New(db, vm, usageQueries)
 	}
 
 	queries := sqlcgen.New(db.Pool())
@@ -190,6 +227,18 @@ func run(ctx context.Context) error {
 	// meanwhile, so two replicas wait for each other rather than replay a key
 	// twice.
 	go fillStateSince(ctx, db, m, logger, stateSinceInterval)
+
+	// The day rows are what the instance usage report answers from, not a gauge,
+	// so this pass runs with the instrumentation off as well. Every replica runs
+	// it: a day is written once, whichever of them gets to it first.
+	if measurer != nil {
+		go func() {
+			if awaitSchema(ctx, db, logger, schemaPollInterval) {
+				measureInstanceUsage(ctx, measurer, cfg.InstanceUsageDays, cfg.InstanceUsageRetentionDays, logger,
+					instanceUsageInterval)
+			}
+		}()
+	}
 
 	// The gauge reports what the projection holds rather than what passed
 	// through it, so a reader of its own keeps it current. It runs only while
@@ -273,6 +322,72 @@ func fillStateSince(ctx context.Context, db *store.Store, m *metrics.Metrics, lo
 		case replayed > 0:
 			logger.Info("filled state_since", "replayed", replayed, "left", left)
 		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// awaitSchema blocks until the reporting database carries the schema this build
+// needs, and asks again on every tick of interval. It logs that it waits, once,
+// and reports false when ctx ends first.
+func awaitSchema(ctx context.Context, db *store.Store, logger *slog.Logger, interval time.Duration) bool {
+	err := db.Ready(ctx)
+	if err == nil {
+		return true
+	}
+	logger.Info("instance usage waits for the reporting schema", "error", err)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ticker.C:
+			if db.Ready(ctx) == nil {
+				return true
+			}
+		}
+	}
+}
+
+// measureInstanceUsage measures the missing days of every cloud at once and then
+// on every tick of interval, until ctx is done. Each pass starts nothing further
+// after instanceUsageBudget. A pass that fails is logged and tried again on the
+// next tick, after the days it recorded are logged. A cloud whose metrics store
+// held too few CPU samples for days with active instances is logged once per
+// pass with the number of those days.
+func measureInstanceUsage(
+	ctx context.Context, m *measure.Measurer, days, retentionDays int, logger *slog.Logger, interval time.Duration,
+) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		measured, err := m.Pass(ctx, time.Now(), days, retentionDays, instanceUsageBudget)
+
+		// The days of one cloud follow each other, so a cloud's count is
+		// complete when the next one begins.
+		skipped := 0
+		for i, day := range measured {
+			if day.Measured {
+				logger.Info("measured instance usage", "cloud", day.Cloud, "day", day.Day.Format(time.DateOnly),
+					"instances", day.Instances)
+			} else {
+				skipped++
+			}
+			if last := i == len(measured)-1 || measured[i+1].Cloud != day.Cloud; last && skipped > 0 {
+				logger.Warn("too few CPU samples for days with active instances", "cloud", day.Cloud, "days", skipped)
+				skipped = 0
+			}
+		}
+		if err != nil {
+			logger.Warn("could not measure instance usage", "error", err)
+		}
+
 		select {
 		case <-ctx.Done():
 			return
