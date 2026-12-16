@@ -237,6 +237,30 @@ event collector already consumes drive
 `DELETE /metrics/job/ceilometer/resource_id/<id>` against the Pushgateway. The
 OTLP path has no gateway and needs none.
 
+### What the resource id names
+
+Ceilometer writes one label, `resource_id`, for things that are not all
+resources of Tally. What it names depends on the meter:
+
+| Meter | `resource_id` |
+| --- | --- |
+| `cpu`, `memory.usage` | the instance id |
+| `disk.device.*` | `<instance id>-<device>`, such as `<instance id>-vda` |
+| `network.*`, polled from the hypervisor | `<instance name>-<instance id>-<tap device>` |
+| `network.*`, where the deployment names the series by port | the Neutron port id |
+
+The daily measurement of the instances in `tally-reporting` needs one series
+per instance, so its queries read the instance id out of the first three forms
+with `label_replace` and sum what one instance has several of. The fourth form
+holds no instance id. A port id is a UUID of its own, and which instance the
+port belongs to is in Neutron and in no label, so no expression over the store
+can join the two. A port id read as an instance id does no harm: it matches no
+instance, and the instances behind those ports have no network value. The
+report then lists an instance whose CPU is low as `unmeasured` rather than as
+idle. A deployment with such series relabels them on the way into the store, or
+replaces the `network` expression in the
+[usage queries file](/reference/configuration/usage-queries-file).
+
 ### The recorded default
 
 The default is the `prometheus` publisher. The OTLP path is preferable, one hop

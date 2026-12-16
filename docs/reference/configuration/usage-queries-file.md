@@ -74,7 +74,7 @@ The series names are the ones `tally-openstack-simulator` pushes. A deployment
 whose Ceilometer publishes other names, such as `cpu` and `memory_usage`, sets
 the variable to a file with those names. Which `resource_id` each meter carries
 is on
-[the OpenStack metrics pipeline page](/explanation/the-openstack-metrics-pipeline).
+[the OpenStack metrics pipeline page](/explanation/the-openstack-metrics-pipeline#what-the-resource-id-names).
 
 <!-- refdoc:begin queries -->
 ```yaml

@@ -7,7 +7,7 @@ audience: all
 
 # Grafana and the read-only proxy
 
-The five dashboards, their uids and the series each of them reads are on
+The six dashboards, their uids and the series each of them reads are on
 [the dashboards reference page](/reference/observability/dashboards), and the
 steps are in
 [install the Grafana dashboards](/how-to/observability/install-the-grafana-dashboards).
@@ -58,7 +58,10 @@ read off `tally_current_resources` and both with an "All" option whose value is
 `tenant_id` label, and the `api_base` textbox its event link is built from.
 `unattached-volumes.json` carries `api_base` as well, for the links of its two
 project tables: the dashboard holds sums per project, and the volumes behind a
-row are a list the Reporting API serves, not a series.
+row are a list the Reporting API serves, not a series. `instance-usage.json`
+carries it for the same reason, and a `project_id` of its own, read off the
+gauges it draws, because the exporter's `tenant_id` label is missing where no
+database exporter runs.
 
 [`dashboards_test.go`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/dashboards_test.go)
 pins that contract in CI: the file set the ConfigMap ships, that every file
