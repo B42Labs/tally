@@ -18,8 +18,8 @@ import (
 // through.
 const defaultFactor = 744
 
-// defaultMetricsInterval is the grid a run samples its traffic counters and its
-// inventory on. It is the polling interval Ceilometer runs at out of the box,
+// defaultMetricsInterval is the grid a run samples its traffic counters, the
+// usage of its instances and its inventory on. It is the polling interval Ceilometer runs at out of the box,
 // which docs/explanation/openstack-as-the-reference-provider.md names, so a
 // simulated month carries as many points per series as a real one.
 const defaultMetricsInterval = 300 * time.Second
@@ -111,7 +111,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&opts.WaitForCollector, "wait-for-collector", defaultWaitForCollector,
 		"how long to wait for a consumer on the collector's queue before publishing; 0 disables the wait")
 	cmd.Flags().DurationVar(&opts.MetricsInterval, "metrics-interval", defaultMetricsInterval,
-		"grid the traffic and inventory samples lie on, counted from the period start; "+
+		"grid the traffic, usage and inventory samples lie on, counted from the period start; "+
 			"whole seconds, at least 30s and at most 24h; 300s is the interval Ceilometer polls at")
 	cmd.Flags().StringSliceVar(&opts.Faults, "faults", nil,
 		"fault switches to turn on, comma-separated: "+strings.Join(simulator.FaultNames, ", ")+

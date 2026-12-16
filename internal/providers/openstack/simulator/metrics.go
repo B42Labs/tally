@@ -12,7 +12,7 @@ import (
 // The metrics of a month are the second face of the simulated cloud. The
 // notifications say what the cloud did, and these say what a monitoring stack
 // would have seen while it did it: the network counters Ceilometer polls off
-// every instance, and the inventory gauges the OpenStack exporter scrapes off
+// every instance, the CPU, memory and disk of usage.go, and the inventory gauges the OpenStack exporter scrapes off
 // the services.
 //
 // Both faces are placed here rather than inside the pusher and the endpoint
@@ -46,7 +46,7 @@ type Sample struct {
 	Kind   SampleKind
 }
 
-// The two counters Ceilometer polls per instance. The names are the ones its
+// The two network counters Ceilometer polls per instance. The names are the ones its
 // Prometheus exporter publishes them under, so a dashboard written for a real
 // cloud reads a simulated one.
 const (
@@ -96,11 +96,11 @@ const secondsPerHour = 3600
 // room to spare. A run refuses a longer interval before it generates a month.
 const maxMetricsInterval = 24 * time.Hour
 
-// minMetricsInterval is the finest grid a month is placed on. TrafficOf places
-// the samples of the whole period before the first notification goes out and
-// holds them for the length of the run, and their count grows as the grid
-// shrinks: a July of seed 1 carries about 320,000 samples on Ceilometer's 300s
-// grid, ten times that at 30s, and about a hundred million at 1s, which is
+// minMetricsInterval is the finest grid a month is placed on. TrafficOf and
+// UsageOf place the samples of the whole period before the first notification
+// goes out and a run holds them for its length, and their count grows as the
+// grid shrinks: a July of seed 1 carries about 940,000 samples on Ceilometer's
+// 300s grid, ten times that at 30s, and about 280 million at 1s, which is
 // where the process is killed for its memory before it publishes anything. A
 // run refuses a shorter interval before it generates a month, the way it
 // refuses a longer one.
@@ -256,6 +256,12 @@ func TrafficOf(oracle Oracle, seed uint64, interval time.Duration) ([]Sample, []
 		rows = appendRows(rows, resource, steps)
 	}
 
+	sortSamples(samples)
+	return samples, rows, nil
+}
+
+// sortSamples orders samples by their instant, then by name and resource id.
+func sortSamples(samples []Sample) {
 	slices.SortFunc(samples, func(a, b Sample) int {
 		if c := a.At.Compare(b.At); c != 0 {
 			return c
@@ -265,7 +271,6 @@ func TrafficOf(oracle Oracle, seed uint64, interval time.Duration) ([]Sample, []
 		}
 		return strings.Compare(a.Labels["resource_id"], b.Labels["resource_id"])
 	})
-	return samples, rows, nil
 }
 
 // appendTraffic states the two counters of one instance over its steps. The

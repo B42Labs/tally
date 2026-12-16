@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -72,10 +73,10 @@ type RunOptions struct {
 	// notification published. What it needs is the environment, which Config
 	// checks through ValidateRegistration.
 	RegisterProjects bool
-	// MetricsInterval is the grid the traffic counters and the inventory are
-	// sampled on, counted from the period's start. It is a whole number of
-	// seconds, at least 30s and at most 24h; the flag defaults to Ceilometer's
-	// polling interval of 300s.
+	// MetricsInterval is the grid the traffic counters, the usage of the
+	// instances and the inventory are sampled on, counted from the period's
+	// start. It is a whole number of seconds, at least 30s and at most 24h; the
+	// flag defaults to Ceilometer's polling interval of 300s.
 	MetricsInterval time.Duration
 }
 
@@ -197,7 +198,7 @@ type queued struct {
 // flight there.
 //
 // The second face of the month goes out beside the notifications: the traffic
-// counters and the inventory gauges are pushed to the OTLP endpoint the
+// counters, the usage of the instances and the inventory gauges are pushed to the OTLP endpoint the
 // configuration names, on the clock the notifications are paced by, and the
 // inventory is served on GET /metrics of the same listener. A run without an
 // OTLP URL pushes nothing, and file mode pushes nothing either, but both write
@@ -253,6 +254,10 @@ func Run(ctx context.Context, cfg Config, opts RunOptions, publisher *Publisher,
 		return fmt.Errorf("placing the traffic of the month: %w", err)
 	}
 	month.Oracle.Traffic = rows
+	usage, err := UsageOf(month.Oracle, opts.MetricsInterval)
+	if err != nil {
+		return fmt.Errorf("placing the usage of the month: %w", err)
+	}
 	schedule := month.Schedule
 
 	logger.Info("starting",
@@ -269,6 +274,7 @@ func Run(ctx context.Context, cfg Config, opts RunOptions, publisher *Publisher,
 		"resources", len(month.Oracle.Resources),
 		"metrics_interval", opts.MetricsInterval,
 		"traffic_samples", len(traffic),
+		"usage_samples", len(usage),
 		// The bool and never the URL: a mistyped endpoint may carry userinfo, and
 		// a log line is read by whoever the log reaches.
 		"otlp", cfg.OTLPURL != "",
@@ -392,7 +398,7 @@ func Run(ctx context.Context, cfg Config, opts RunOptions, publisher *Publisher,
 		metrics = &metricsRun{
 			pusher:   NewPusher(cfg.OTLPURL, cfg.OTLPUser, cfg.OTLPPassword, cfg.Cloud, nil),
 			month:    month,
-			traffic:  traffic,
+			samples:  mergeByInstant(traffic, usage),
 			interval: opts.MetricsInterval,
 		}
 	}
@@ -496,14 +502,23 @@ func Replay(ctx context.Context, cfg Config, opts ReplayOptions, publisher *Publ
 }
 
 // metricsRun is what a run pushes: the pusher it posts through, the month the
-// samples are read off, the traffic samples the generator placed, and the grid
-// they lie on. The inventory is not held here, because it is folded per grid
+// samples are read off, the traffic and the usage samples the generator placed
+// in the order of their instants, and the grid they lie on. The inventory is not held here, because it is folded per grid
 // step out of the month.
 type metricsRun struct {
 	pusher   *Pusher
 	month    Month
-	traffic  []Sample
+	samples  []Sample
 	interval time.Duration
+}
+
+// mergeByInstant is the samples of both lists in the order of their instants,
+// which is the order each of the lists is in. At one instant the samples of a
+// come first.
+func mergeByInstant(a, b []Sample) []Sample {
+	merged := slices.Concat(a, b)
+	slices.SortStableFunc(merged, func(x, y Sample) int { return x.At.Compare(y.At) })
+	return merged
 }
 
 // broadcast puts the lines on the bus in the order they stand in, paced by the
@@ -723,7 +738,7 @@ func publishLines(ctx context.Context, clock *Clock, publisher *Publisher, logge
 }
 
 // pushSamples posts the metrics of the month, paced by the clock the
-// notifications are paced by: it waits for a grid instant, takes the traffic
+// notifications are paced by: it waits for a grid instant, takes the placed
 // samples that belong to it and the inventory that stands at it, and counts
 // every point the endpoint accepted.
 //
@@ -755,8 +770,8 @@ func pushSamples(ctx context.Context, clock *Clock, metrics *metricsRun,
 		}
 		// The samples are in instant order, so one cursor walks them: everything
 		// up to this instant belongs to this step.
-		for cursor < len(metrics.traffic) && !metrics.traffic[cursor].At.After(s) {
-			pending = append(pending, metrics.traffic[cursor])
+		for cursor < len(metrics.samples) && !metrics.samples[cursor].At.After(s) {
+			pending = append(pending, metrics.samples[cursor])
 			cursor++
 		}
 		pending = append(pending, inventoryAt(metrics.month, s, &routers)...)

@@ -93,7 +93,7 @@ tally-openstack-simulator run [flags]
 | `--allow-remote-broker` | boolean | `false` | no | publish to a broker that is not on this machine, knowing that a collector books what a run publishes as real usage |
 | `--factor` | number | `744` | no | virtual seconds per wall second; 0 publishes as fast as the broker confirms |
 | `--faults` | list, comma-separated | none | no | fault switches to turn on, comma-separated: pre-existing, missing-create, duplicates, reordering, refused-shapes, held-back; every switch is off by default |
-| `--metrics-interval` | duration | `5m0s` | no | grid the traffic and inventory samples lie on, counted from the period start; whole seconds, at least 30s and at most 24h; 300s is the interval Ceilometer polls at |
+| `--metrics-interval` | duration | `5m0s` | no | grid the traffic, usage and inventory samples lie on, counted from the period start; whole seconds, at least 30s and at most 24h; 300s is the interval Ceilometer polls at |
 | `--out` | string | none | no | directory to write notifications.jsonl, events.jsonl and oracle.json to, and held-back.jsonl when a switch holds notifications back |
 | `--period` | string | none | yes | billing month to simulate, YYYY-MM; it must have ended |
 | `--register-projects` | boolean | `false` | no | register every tenant of the month, the Gardener projects, and their infrastructure_tenant relations with the Reporting API TALLY_SIM_REPORTING_URL names; off by default |
@@ -259,6 +259,29 @@ the two, and a `replay` serves the control routes alone, because a recorded file
 holds notifications and no oracle to answer a listing out of.
 `POST /v3/auth/tokens` on a replay is a path no route claims and is answered
 404.
+
+## The pushed series
+
+With `TALLY_SIM_OTLP_URL` set, a `run` pushes the metrics of the month to it,
+on the grid `--metrics-interval` names: the series of the inventory endpoint
+below, and six Ceilometer series per instance.
+
+| Series | Kind | `resource_id` | Value |
+| --- | --- | --- | --- |
+| `ceilometer_network_outgoing_bytes_total` | counter | the instance id | bytes sent |
+| `ceilometer_network_incoming_bytes_total` | counter | the instance id | bytes received |
+| `ceilometer_cpu_total` | counter | the instance id | nanoseconds of CPU time |
+| `ceilometer_memory_usage` | gauge | the instance id | MiB in use, while the instance is `active` |
+| `ceilometer_disk_device_read_bytes_total` | counter | `<instance id>-vda` | bytes read |
+| `ceilometer_disk_device_write_bytes_total` | counter | `<instance id>-vda` | bytes written |
+
+Every one of the six carries `platform`, `cloud`, `resource_type="instance"`,
+`resource_id` and `project_id`. The counters stand still while the instance is
+not `active`. The network counters are what the oracle records under `traffic`
+and what a counter source bills; the other four reach no file and no bill. The
+line `starting` of the log counts the samples of the two groups as
+`traffic_samples` and `usage_samples`. What each instance uses is in
+[the simulated OpenStack world](/explanation/the-simulated-openstack-world#the-usage).
 
 ## The inventory endpoint
 
