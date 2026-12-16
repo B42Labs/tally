@@ -184,8 +184,8 @@ func newEnsureReportingRoleCmd() *cobra.Command {
 		Use:   "ensure-reporting-role",
 		Short: "Create the login role the Reporting API reads the engine database as, or set its password",
 		Long: "Create the login role the Reporting API reads the engine database as, or set its password.\n\n" +
-			"The role is tally_reporting, a member of tally_reporting_reader, which engine migrations 4, 6, 7 " +
-			"and 8 grant SELECT on the tables the Reporting API reads (a run's rated cost, the cost snapshots " +
+			"The role is tally_reporting, a member of tally_reporting_reader, which engine migrations 4, 6, 7, 8 " +
+			"and 9 grant SELECT on the tables the Reporting API reads (a run's rated cost, the cost snapshots " +
 			"and the pricing model) and nothing else. The password comes from " +
 			"TALLY_ENGINE_REPORTING_ROLE_PASSWORD and reaches the server as a SCRAM-SHA-256 verifier. Every run " +
 			"sets it, so running this on every deploy is safe and a new value rotates the password.",
@@ -847,7 +847,10 @@ func newTickCmd() *cobra.Command {
 			"Beside the totals, a snapshot stores every live resource of the types " +
 			"TALLY_ENGINE_TO_DATE_RESOURCE_TYPES names (volume by default) with its state, the instant that state " +
 			"began in the month, and what its usage was rated since. Only the newest snapshot of a month keeps " +
-			"these rows, and the unattached-volume report of the Reporting API reads them.",
+			"these rows, and the unattached-volume report of the Reporting API reads them.\n\n" +
+			"For the types TALLY_ENGINE_TO_DATE_RECORD_TYPES names (instance by default) it stores every rated " +
+			"record of each live resource with its interval and its amount. Only the newest snapshot of a month " +
+			"keeps them, and the instance usage report of the Reporting API prices the running month from them.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			p, err := openPipeline(cmd.Context())
@@ -870,6 +873,7 @@ func newTickCmd() *cobra.Command {
 					Counters:                 p.counterSources,
 					VM:                       p.vm,
 					ToDateResourceTypes:      p.cfg.ToDateResourceTypes,
+					ToDateRecordTypes:        p.cfg.ToDateRecordTypes,
 				}
 			}
 			report, tickErr := scheduler.Tick(cmd.Context(), p.engine.Pool(), time.Now().UTC(), scheduler.Options{

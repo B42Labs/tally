@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/b42labs/tally/internal/engine/counters"
 	"github.com/b42labs/tally/internal/engine/metering"
 	"github.com/b42labs/tally/internal/engine/pricing"
@@ -451,6 +453,154 @@ func TestRateToDateStoresStateRuns(t *testing.T) {
 			t.Errorf("the period holds per-resource rows %v, want none", got)
 		}
 	})
+}
+
+// TestRateToDateStoresLiveRecords is the per-draft half of a cost snapshot:
+// what every usage draft of a live instance was rated in the month, which the
+// instance usage report of the Reporting API prices the running month from.
+func TestRateToDateStoresLiveRecords(t *testing.T) {
+	f := newFixtureWith(t, volumePricingDocument)
+	instances := []string{resourceType}
+	const doubled = `{"state":"active","size":{"vcpus":8,"ram_gb":8,"disk_gb":80,"flavor":"m1.xlarge"}}`
+
+	t.Run("stores a row per draft of a live instance and nothing else", func(t *testing.T) {
+		from, to := month(-3)
+		const cloud = "os-todate-records"
+		f.seedProject(t, cloud, "proj-records")
+		live := wholeMonth(cloud, "i-live", "proj-records", from, to, standardSize)
+		f.seedResource(t, live)
+		resize := from.Add(48 * time.Hour)
+		f.seedEvent(t, live, "ev-resize-i-live", "compute.instance.resize.end", resize, doubled)
+		f.seedResource(t, instance(cloud, "i-gone", "proj-records", from, standardSize))
+		f.seedVolume(t, cloud, "vol-live", "proj-records",
+			volumeEvent{"volume.create.end", from.Add(-24 * time.Hour), `{"state":"available","size":{"size_gb":100}}`})
+		asOf := from.Add(5 * 24 * time.Hour)
+
+		if _, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, runs.Options{
+			PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud}, ToDateRecordTypes: instances,
+		}, asOf); err != nil {
+			t.Fatalf("RateToDate() error = %v, want nil", err)
+		}
+
+		// 48 hours of 4 vCPUs at 0.02 and 8 GB at 0.005, then 72 hours at twice
+		// the vCPUs.
+		want := []string{
+			"i-live " + stamp(from) + " " + stamp(resize) + " 5.76 EUR",
+			"i-live " + stamp(resize) + " " + stamp(asOf) + " 14.40 EUR",
+		}
+		if got := f.readSnapshotRecords(t, from); !slices.Equal(got, want) {
+			t.Errorf("the snapshot holds the records %q, want %q", got, want)
+		}
+		if got := f.readSnapshotResources(t, from); len(got) != 0 {
+			t.Errorf("the snapshot holds per-resource rows %v, want none without resource types", got)
+		}
+	})
+
+	t.Run("keeps the rows of the newest snapshot of a period", func(t *testing.T) {
+		from, to := month(-4)
+		const cloud = "os-todate-records-newest"
+		f.seedProject(t, cloud, "proj-newest")
+		f.seedResource(t, wholeMonth(cloud, "i-newest", "proj-newest", from, to, standardSize))
+		// A midnight first: it keeps its snapshot, but not its rows.
+		first, second := from.Add(2*24*time.Hour), from.Add(2*24*time.Hour+5*time.Hour)
+
+		for _, asOf := range []time.Time{first, second} {
+			if _, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, runs.Options{
+				PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud}, ToDateRecordTypes: instances,
+			}, asOf); err != nil {
+				t.Fatalf("RateToDate(%s) error = %v, want nil", asOf, err)
+			}
+		}
+
+		if got := f.snapshotInstants(t, from); !slices.EqualFunc(got, []time.Time{first, second}, time.Time.Equal) {
+			t.Errorf("the period holds snapshots as of %v, want the midnight and the newest", got)
+		}
+		want := []string{"i-newest " + stamp(from) + " " + stamp(second) + " 6.36 EUR"}
+		if got := f.readSnapshotRecords(t, from); !slices.Equal(got, want) {
+			t.Errorf("the period holds the records %q, want only the newest snapshot's %q", got, want)
+		}
+	})
+
+	t.Run("the rows of an instance add up to what a run rates for it", func(t *testing.T) {
+		from, to := month(-5)
+		const cloud = "os-todate-records-run"
+		f.seedProject(t, cloud, "proj-run")
+		live := wholeMonth(cloud, "i-run", "proj-run", from, to, standardSize)
+		f.seedResource(t, live)
+		// Instants off the hour, so that every record rounds.
+		for i, event := range []struct {
+			after   time.Duration
+			payload string
+		}{
+			{50*time.Hour + 7*time.Minute + 13*time.Second, `{"state":"shutoff"}`},
+			{91*time.Hour + 41*time.Minute + 2*time.Second, `{"state":"active"}`},
+			{213*time.Hour + 11*time.Minute + 59*time.Second, doubled},
+		} {
+			f.seedEvent(t, live, fmt.Sprintf("ev-run-%d", i), "compute.instance.update", from.Add(event.after), event.payload)
+		}
+		opts := runs.Options{PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud}, ToDateRecordTypes: instances}
+
+		run, err := f.execute(t, opts)
+		if err != nil {
+			t.Fatalf("Execute() error = %v, want nil", err)
+		}
+		if _, err := runs.RateToDate(t.Context(), f.engine.Store.Pool(), f.source, opts, to); err != nil {
+			t.Fatalf("RateToDate() error = %v, want nil", err)
+		}
+
+		rows, err := f.engine.Store.Pool().Query(t.Context(),
+			`SELECT u.resource_id, u.from_ts, u.to_ts, sum(r.amount)::text, max(r.currency)
+			 FROM usage_records u JOIN rated_records r ON r.usage_record_id = u.id
+			 WHERE u.run_id = $1 GROUP BY u.id ORDER BY u.resource_id, u.from_ts`, run.RunID)
+		if err != nil {
+			t.Fatalf("reading the rated records of the run: %v", err)
+		}
+		want := recordLines(t, rows)
+		if len(want) != 4 {
+			t.Fatalf("the run rated the records %q, want the four the events make", want)
+		}
+		if got := f.readSnapshotRecords(t, from); !slices.Equal(got, want) {
+			t.Errorf("the snapshot holds the records %q, want the run's %q", got, want)
+		}
+	})
+}
+
+// stamp renders an instant the way recordLines does.
+func stamp(at time.Time) string {
+	return at.UTC().Format(time.RFC3339)
+}
+
+// recordLines renders rows of a resource, the bounds of an interval, an amount
+// as text and a currency.
+func recordLines(t *testing.T, rows pgx.Rows) []string {
+	t.Helper()
+
+	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id, amount, currency string
+		var from, to time.Time
+		if err := row.Scan(&id, &from, &to, &amount, &currency); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s %s %s %s %s", id, stamp(from), stamp(to), amount, currency), nil
+	})
+	if err != nil {
+		t.Fatalf("reading the records: %v", err)
+	}
+	return lines
+}
+
+// readSnapshotRecords is every per-draft row the snapshots of the period hold,
+// ordered by instant, resource and interval.
+func (f fixture) readSnapshotRecords(t *testing.T, from time.Time) []string {
+	t.Helper()
+
+	rows, err := f.engine.Store.Pool().Query(t.Context(),
+		`SELECT resource_id, from_ts, to_ts, amount::text, currency
+		 FROM cost_snapshot_records WHERE period_from = $1 ORDER BY as_of, resource_id, from_ts`, from)
+	if err != nil {
+		t.Fatalf("reading the per-draft rows of %s: %v", from, err)
+	}
+	return recordLines(t, rows)
 }
 
 // volumeEvent is one event of a volume a case seeds. An empty payload is

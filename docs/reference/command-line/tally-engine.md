@@ -262,6 +262,13 @@ rows, so storing a snapshot deletes the rows of the older ones of its month,
 and the snapshot that rates last month to its end keeps them. The empty string
 stores no rows.
 
+For the types `TALLY_ENGINE_TO_DATE_RECORD_TYPES` names, `instance` by default,
+a snapshot stores every rated record of each live resource: its interval and the
+sum of its rated amounts. The records of one resource add up to what a run over
+the same interval rates for it. The instance usage report of the Reporting API
+reads them. They are kept and deleted like the rows above, and the empty string
+stores none.
+
 Each instant costs a metering pass the size of a run of the running month, so a
 tick runs at most two passes more than the walk does. A larger
 `TALLY_ENGINE_TO_DATE_INTERVAL_HOURS` rates fewer instants a day.
@@ -350,7 +357,7 @@ Create the login role the Reporting API reads the engine database as, or set its
 
 Create the login role the Reporting API reads the engine database as, or set its password.
 
-The role is tally_reporting, a member of tally_reporting_reader, which engine migrations 4, 6, 7 and 8 grant SELECT on the tables the Reporting API reads (a run's rated cost, the cost snapshots and the pricing model) and nothing else. The password comes from TALLY_ENGINE_REPORTING_ROLE_PASSWORD and reaches the server as a SCRAM-SHA-256 verifier. Every run sets it, so running this on every deploy is safe and a new value rotates the password.
+The role is tally_reporting, a member of tally_reporting_reader, which engine migrations 4, 6, 7, 8 and 9 grant SELECT on the tables the Reporting API reads (a run's rated cost, the cost snapshots and the pricing model) and nothing else. The password comes from TALLY_ENGINE_REPORTING_ROLE_PASSWORD and reaches the server as a SCRAM-SHA-256 verifier. Every run sets it, so running this on every deploy is safe and a new value rotates the password.
 
 ```text
 tally-engine ensure-reporting-role
@@ -556,6 +563,8 @@ It advances every billing period whose next step is due: a period whose grace wi
 After the walk it rates the running month to date and stores what each statement totals as a cost snapshot, which the budget and cost anomaly alerts of the Reporting API read. It rates up to the start of today, UTC, which on the 1st closes the previous month, and up to the last multiple of TALLY_ENGINE_TO_DATE_INTERVAL_HOURS since midnight. An instant whose snapshot is stored already is skipped. A cost snapshot is not a run: it writes no run and no record, and is never finalized or exported. TALLY_ENGINE_TO_DATE_INTERVAL_HOURS=0 turns this off and deletes every stored snapshot.
 
 Beside the totals, a snapshot stores every live resource of the types TALLY_ENGINE_TO_DATE_RESOURCE_TYPES names (volume by default) with its state, the instant that state began in the month, and what its usage was rated since. Only the newest snapshot of a month keeps these rows, and the unattached-volume report of the Reporting API reads them.
+
+For the types TALLY_ENGINE_TO_DATE_RECORD_TYPES names (instance by default) it stores every rated record of each live resource with its interval and its amount. Only the newest snapshot of a month keeps them, and the instance usage report of the Reporting API prices the running month from them.
 
 ```text
 tally-engine tick

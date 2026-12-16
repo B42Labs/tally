@@ -83,6 +83,9 @@ func TestLoadDefaults(t *testing.T) {
 	if want := []string{"volume"}; !slices.Equal(cfg.ToDateResourceTypes, want) {
 		t.Errorf("ToDateResourceTypes = %q, want %q", cfg.ToDateResourceTypes, want)
 	}
+	if want := []string{"instance"}; !slices.Equal(cfg.ToDateRecordTypes, want) {
+		t.Errorf("ToDateRecordTypes = %q, want %q", cfg.ToDateRecordTypes, want)
+	}
 }
 
 func TestLoadResolvesFileSecrets(t *testing.T) {
@@ -476,6 +479,46 @@ func TestToDateResourceTypes(t *testing.T) {
 
 		_, err := config.Load()
 		want := `TALLY_ENGINE_TO_DATE_RESOURCE_TYPES: "volume,,image" must not contain an empty resource type`
+		if err == nil || err.Error() != want {
+			t.Errorf("Load() error = %v, want %q", err, want)
+		}
+	})
+}
+
+func TestToDateRecordTypes(t *testing.T) {
+	t.Run("an explicitly empty value stores no row", func(t *testing.T) {
+		setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_RECORD_TYPES": ""})
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if cfg.ToDateRecordTypes == nil || len(cfg.ToDateRecordTypes) != 0 {
+			t.Errorf("ToDateRecordTypes = %#v, want the empty list", cfg.ToDateRecordTypes)
+		}
+		// The other list of a snapshot keeps its default.
+		if want := []string{"volume"}; !slices.Equal(cfg.ToDateResourceTypes, want) {
+			t.Errorf("ToDateResourceTypes = %q, want %q", cfg.ToDateResourceTypes, want)
+		}
+	})
+
+	t.Run("a named list replaces the default", func(t *testing.T) {
+		setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_RECORD_TYPES": "instance,volume"})
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		if want := []string{"instance", "volume"}; !slices.Equal(cfg.ToDateRecordTypes, want) {
+			t.Errorf("ToDateRecordTypes = %q, want %q", cfg.ToDateRecordTypes, want)
+		}
+	})
+
+	t.Run("a stray comma is rejected", func(t *testing.T) {
+		setEnv(t, map[string]string{"TALLY_ENGINE_TO_DATE_RECORD_TYPES": "instance,,volume"})
+
+		_, err := config.Load()
+		want := `TALLY_ENGINE_TO_DATE_RECORD_TYPES: "instance,,volume" must not contain an empty resource type`
 		if err == nil || err.Error() != want {
 			t.Errorf("Load() error = %v, want %q", err, want)
 		}

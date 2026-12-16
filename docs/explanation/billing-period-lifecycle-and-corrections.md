@@ -121,6 +121,16 @@ month's run exists, the report reads that month from the run instead.
 `TALLY_ENGINE_TO_DATE_RESOURCE_TYPES` names the resource types that get rows,
 `volume` by default.
 
+For each live instance a snapshot stores every rated record of the month so far:
+the interval it was rated over and the sum of its rated amounts. The instance
+usage report prices a window that ends yesterday, and the part of that window in
+the running month has no run to read. The sum since the current state began does
+not answer it, because an instance that is idle has usually been active for
+months. These rows follow the same rule: the newest snapshot of a month keeps
+them, and a finished month is read from its run.
+`TALLY_ENGINE_TO_DATE_RECORD_TYPES` names the resource types that get them,
+`instance` by default.
+
 ## Exports
 
 An export reads a completed or a finalized run and nothing else: the superseded,

@@ -39,6 +39,7 @@ const (
 	envCounterSources   = "TALLY_ENGINE_COUNTER_SOURCES"
 	envToDateInterval   = "TALLY_ENGINE_TO_DATE_INTERVAL_HOURS"
 	envToDateTypes      = "TALLY_ENGINE_TO_DATE_RESOURCE_TYPES"
+	envToDateRecords    = "TALLY_ENGINE_TO_DATE_RECORD_TYPES"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -63,6 +64,7 @@ var EnvNames = []string{
 	envCounterSources,
 	envToDateInterval,
 	envToDateTypes,
+	envToDateRecords,
 }
 
 // toDateIntervals are the accepted values of TALLY_ENGINE_TO_DATE_INTERVAL_HOURS:
@@ -160,6 +162,13 @@ type Config struct {
 	// string yields the empty list, which stores no row; an empty entry between
 	// two commas is refused.
 	ToDateResourceTypes []string `env:"TALLY_ENGINE_TO_DATE_RESOURCE_TYPES" envDefault:"volume"`
+	// ToDateRecordTypes are the resource types a cost snapshot stores every
+	// rated record of a live resource for: the interval of the record and the
+	// sum of its base rated amounts. The instance usage report of the Reporting
+	// API prices the running month from them, so the default is "instance".
+	// Setting the variable to the empty string yields the empty list, which
+	// stores no row; an empty entry between two commas is refused.
+	ToDateRecordTypes []string `env:"TALLY_ENGINE_TO_DATE_RECORD_TYPES" envDefault:"instance"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -233,14 +242,21 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("%s: %d must be 0 or one of 1, 2, 3, 4, 6, 8, 12, 24",
 			envToDateInterval, cfg.ToDateIntervalHours)
 	}
-	// The resource types of a cost snapshot are read the way the relation
-	// types are: only the explicit empty value stores no row.
+	// Both type lists of a cost snapshot are read the way the relation types
+	// are: only the explicit empty value stores no row.
 	toDateRaw, isSet := os.LookupEnv(envToDateTypes)
 	if isSet && toDateRaw == "" {
 		cfg.ToDateResourceTypes = []string{}
 	}
 	if slices.Contains(cfg.ToDateResourceTypes, "") {
 		return Config{}, fmt.Errorf("%s: %q must not contain an empty resource type", envToDateTypes, toDateRaw)
+	}
+	recordsRaw, isSet := os.LookupEnv(envToDateRecords)
+	if isSet && recordsRaw == "" {
+		cfg.ToDateRecordTypes = []string{}
+	}
+	if slices.Contains(cfg.ToDateRecordTypes, "") {
+		return Config{}, fmt.Errorf("%s: %q must not contain an empty resource type", envToDateRecords, recordsRaw)
 	}
 	// The counter sources path is read the same way: only the explicit empty
 	// value means no counter sources, which counters.Load honors by reading

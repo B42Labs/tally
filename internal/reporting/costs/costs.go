@@ -9,8 +9,9 @@
 // Nothing in this package writes: queries.sql holds SELECTs alone, the pricing
 // model is read through pricing.ForPeriod over the engine's own SELECT, and the
 // connection is meant to be tally_reporting, a member of
-// tally_reporting_reader, which engine migrations 4, 6, 7 and 8 grant SELECT on
-// eleven tables and nothing else, so the database refuses a write as well.
+// tally_reporting_reader, which engine migrations 4, 6, 7, 8 and 9 grant
+// SELECT on twelve tables and nothing else, so the database refuses a write as
+// well.
 //
 // Every amount comes from the engine's own code. A document is the bytes
 // export.RenderStatement renders, a settlement the bytes export.KickbacksJSON

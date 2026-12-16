@@ -1,6 +1,7 @@
 package runs
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -126,6 +127,67 @@ func TestTrailingStateRuns(t *testing.T) {
 					!g.Amount.Equal(w.Amount) {
 					t.Errorf("trailingStateRuns()[%d] = %+v, want %+v", i, g, w)
 				}
+			}
+		})
+	}
+}
+
+// TestLiveRecordAmounts covers the rows the running month is priced from: every
+// draft of a live resource of a listed type, and nothing of any other.
+func TestLiveRecordAmounts(t *testing.T) {
+	var (
+		periodFrom = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		stop       = time.Date(2026, 6, 3, 8, 0, 0, 0, time.UTC)
+		start      = time.Date(2026, 6, 5, 12, 0, 0, 0, time.UTC)
+		asOf       = time.Date(2026, 6, 10, 15, 0, 0, 0, time.UTC)
+	)
+	inst := func(id string) source.Resource {
+		return source.Resource{Cloud: "os-a", Platform: "openstack", ResourceType: "instance", ResourceID: id}
+	}
+	volume := source.Resource{Cloud: "os-a", Platform: "openstack", ResourceType: "volume", ResourceID: "vol-1"}
+	wholePeriod := []metering.UsageDraft{stateDraft("active", periodFrom, asOf)}
+
+	resources := []metering.ResourceUsage{
+		{Resource: inst("live"), Drafts: []metering.UsageDraft{
+			stateDraft("active", periodFrom, stop), stateDraft("shutoff", stop, start), stateDraft("active", start, asOf),
+		}},
+		{Resource: inst("deleted"), Drafts: []metering.UsageDraft{stateDraft("active", periodFrom, stop)}},
+		{Resource: inst("unrated"), Drafts: wholePeriod},
+		{Resource: inst("misaligned"), Drafts: []metering.UsageDraft{
+			stateDraft("active", periodFrom, stop), stateDraft("active", stop, asOf),
+		}},
+		{Resource: volume, Drafts: wholePeriod},
+	}
+	rated := rating.Result{Currency: "EUR", Resources: []rating.ResourceRating{
+		{Resource: inst("live"), Records: []rating.RecordRating{
+			ratedRecord("4.00", "1.00"), ratedRecord("0.50"), ratedRecord("3.10", "0.02"),
+		}},
+		{Resource: inst("deleted"), Records: []rating.RecordRating{ratedRecord("9.00")}},
+		{Resource: inst("misaligned"), Records: []rating.RecordRating{ratedRecord("9.00")}},
+		{Resource: volume, Records: []rating.RecordRating{ratedRecord("2.50")}},
+	}}
+
+	for _, tc := range []struct {
+		name  string
+		types []string
+		want  []recordAmount
+	}{
+		{name: "every draft of the live instance", types: []string{"instance"}, want: []recordAmount{
+			{Resource: inst("live"), FromTS: periodFrom, ToTS: stop, Amount: decimalOf("5.00")},
+			{Resource: inst("live"), FromTS: stop, ToTS: start, Amount: decimalOf("0.50")},
+			{Resource: inst("live"), FromTS: start, ToTS: asOf, Amount: decimalOf("3.12")},
+		}},
+		{name: "another type alone", types: []string{"volume"}, want: []recordAmount{
+			{Resource: volume, FromTS: periodFrom, ToTS: asOf, Amount: decimalOf("2.50")},
+		}},
+		{name: "an empty type list"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := liveRecordAmounts(resources, rated, asOf, tc.types)
+			if !slices.EqualFunc(got, tc.want, func(g, w recordAmount) bool {
+				return g.Resource == w.Resource && g.FromTS.Equal(w.FromTS) && g.ToTS.Equal(w.ToTS) && g.Amount.Equal(w.Amount)
+			}) {
+				t.Errorf("liveRecordAmounts() = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

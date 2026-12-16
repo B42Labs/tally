@@ -137,6 +137,10 @@ type Options struct {
 	// live resource for, with what its current state run was rated. An empty
 	// list stores none. Execute and Correct do not read it.
 	ToDateResourceTypes []string
+	// ToDateRecordTypes are the resource types RateToDate stores a row per
+	// usage draft of each live resource for, with what the draft was rated. An
+	// empty list stores none. Execute and Correct do not read it.
+	ToDateRecordTypes []string
 }
 
 // Result is what one call to Execute did.

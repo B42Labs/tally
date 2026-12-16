@@ -2669,7 +2669,8 @@ func (f pipelineFixture) statementTotalOf(t *testing.T, id uuid.UUID, key string
 //
 // TALLY_ENGINE_TO_DATE_RESOURCE_TYPES names instances, and one instance lives
 // through every instant the tick can rate, so the newest snapshot of each
-// month holds a row for it whatever the clock says.
+// month holds a row for it whatever the clock says. The same holds for its
+// rated records, which TALLY_ENGINE_TO_DATE_RECORD_TYPES names by default.
 func TestTickCLIRatesTheRunningMonthToDate(t *testing.T) {
 	f := newPipelineFixture(t)
 	t.Setenv("TALLY_ENGINE_TO_DATE_INTERVAL_HOURS", "1")
@@ -2733,6 +2734,80 @@ func TestTickCLIRatesTheRunningMonthToDate(t *testing.T) {
 		t.Errorf("%d of the %d newest snapshots of a month hold a row for the live instance, want all of them",
 			withRow, newest)
 	}
+
+	// newestWithRecords is how many of the newest snapshots of a month hold a
+	// rated record of the live instance. The fixture blanks the variable, which
+	// is the empty list, so each case below sets it or removes it.
+	newestWithRecords := func(t *testing.T) int {
+		t.Helper()
+		var found int
+		if err := f.engine.Store.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FILTER (WHERE EXISTS (
+			            SELECT 1 FROM cost_snapshot_records r
+			            WHERE r.period_from = s.period_from AND r.as_of = s.as_of
+			              AND r.resource_type = 'instance' AND r.resource_id = 'i-todate-live'))
+			 FROM (SELECT period_from, max(as_of) AS as_of FROM cost_snapshots GROUP BY period_from) s`,
+		).Scan(&found); err != nil {
+			t.Fatalf("reading the rated records of the snapshots: %v", err)
+		}
+		return found
+	}
+	// rate runs the tick again over a database without a snapshot, and reports
+	// how many newest snapshots it stored.
+	rate := func(t *testing.T) (int, error) {
+		t.Helper()
+		if _, err := f.engine.Store.Pool().Exec(t.Context(), "DELETE FROM cost_snapshots"); err != nil {
+			t.Fatalf("deleting the cost snapshots: %v", err)
+		}
+		_, _, tickErr := runCLI(t, "tick")
+		var stored int
+		if err := f.engine.Store.Pool().QueryRow(t.Context(),
+			`SELECT count(DISTINCT period_from) FROM cost_snapshots`).Scan(&stored); err != nil {
+			t.Fatalf("counting the cost snapshots: %v", err)
+		}
+		return stored, tickErr
+	}
+
+	const recordTypes = "TALLY_ENGINE_TO_DATE_RECORD_TYPES"
+	if got := newestWithRecords(t); got != 0 {
+		t.Errorf("%d newest snapshots hold records under the empty list, want none", got)
+	}
+
+	t.Run("an unset record type list stores the records of instances", func(t *testing.T) {
+		// Setenv first, so that the value comes back when the case ends.
+		t.Setenv(recordTypes, "")
+		if err := os.Unsetenv(recordTypes); err != nil {
+			t.Fatalf("Unsetenv(%s): %v", recordTypes, err)
+		}
+		stored, err := rate(t)
+		if err != nil {
+			t.Fatalf("tick error = %v, want nil", err)
+		}
+		if got := newestWithRecords(t); stored == 0 || got != stored {
+			t.Errorf("%d of the %d newest snapshots hold records of the live instance, want all of them", got, stored)
+		}
+	})
+
+	t.Run("another type stores none of the instance", func(t *testing.T) {
+		t.Setenv(recordTypes, "volume")
+		if _, err := rate(t); err != nil {
+			t.Fatalf("tick error = %v, want nil", err)
+		}
+		if got := newestWithRecords(t); got != 0 {
+			t.Errorf("%d newest snapshots hold records of the live instance, want none", got)
+		}
+	})
+
+	t.Run("an empty entry refuses the tick", func(t *testing.T) {
+		t.Setenv(recordTypes, "instance,,volume")
+		stored, err := rate(t)
+		if err == nil || !strings.Contains(err.Error(), recordTypes) {
+			t.Errorf("tick error = %v, want it to name %s", err, recordTypes)
+		}
+		if stored != 0 {
+			t.Errorf("the refused tick stored snapshots of %d months, want none", stored)
+		}
+	})
 }
 
 // seedLiveInstance writes the projection row and the create event of an
