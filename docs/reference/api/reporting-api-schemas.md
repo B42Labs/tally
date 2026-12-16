@@ -310,6 +310,114 @@ What one ingest call did with the batch it was given.
 | `duplicates` | integer | yes | How many items the database already held. |
 | `rejected` | array of [RejectedEvent](#rejectedevent) | yes | The items the call refused, one entry each. |
 
+### `InstanceUsage`
+
+One instance and what it used over the window it was judged over, with what the engine rated of it in that window.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `active_seconds` | integer, `int64` | yes | How long the instance was active on the measured days, in seconds. |
+| `cloud` | string | yes | The installation the instance lives in. |
+| `cost_through` | string or null, `date-time` | yes | The exclusive end of what `costs` covers, `window_to` at the latest. It is null when not even the month the window starts in is covered, or when no engine database is configured. |
+| `costs` | array of [StateRunAmount](#staterunamount) | yes | The base rated amounts of the instance within the window, one per currency and ordered by currency. It is the empty array when nothing was rated or no engine database is configured. |
+| `finding` | `idle`, `oversized`, `unmeasured` | yes | What the report says of the instance. |
+| `flavor` | string or null | yes | The `flavor` the instance last reported. It is null when its size carries no string under that member. |
+| `mean_cpu_percent` | number or null | yes | The mean over the measured days that hold a value, as a percentage of `vcpus`. A day the instance was shut off counts as 0. It is null when no day holds a value or the size names no vCPUs. |
+| `mean_memory_percent` | number or null | yes | The mean over the measured days that hold a value, as a percentage of `ram_gb`. A day the instance was shut off counts as 0. It is null when no day holds a value or the size names no memory. |
+| `measured_days` | integer | yes | How many days of the window are measured. |
+| `peak_cpu_percent` | number or null | yes | The busiest hour of the window as a percentage of `vcpus`. It is null when no day holds a value or the size names no vCPUs. |
+| `peak_disk_bps` | number or null | yes | The bytes per second read and written together in the busiest hour of the window, null when no day holds a value. |
+| `peak_memory_percent` | number or null | yes | The busiest hour of the window as a percentage of `ram_gb`. It is null when no day holds a value or the size names no memory. |
+| `peak_network_bps` | number or null | yes | The bytes per second in and out together in the busiest hour of the window, null when no day holds a value. |
+| `project_id` | string | yes | The project that owns the instance today. |
+| `ram_gb` | number or null | yes | The `ram_gb` the instance last reported. It is null when its size carries no number under that member. |
+| `resource_id` | string | yes | The instance as its cloud names it. |
+| `shutoff_seconds` | integer, `int64` | yes | How long the instance was shut off on the measured days, in seconds. |
+| `state` | string | yes | The state the instance is in today, `active` or `shutoff`. |
+| `vcpus` | number or null | yes | The `vcpus` the instance last reported. It is null when its size carries no number under that member. |
+| `window_from` | string, `date-time` | yes | The midnight UTC the window starts at. |
+| `window_to` | string, `date-time` | yes | The midnight UTC the window ends at, exclusive. It is the end of the newest day the cloud is measured for. |
+
+### `InstanceUsageFindingSum`
+
+What the instances of one project with one finding add up to.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `costs` | array of [StateRunAmount](#staterunamount) | yes | The sum of their `costs`, one per currency and ordered by currency. |
+| `instances` | integer | yes | How many instances of the project have the finding. |
+| `ram_gb` | number | yes | The sum of their `ram_gb`. An instance without one adds nothing. |
+| `vcpus` | number | yes | The sum of their `vcpus`. An instance without one adds nothing. |
+
+### `InstanceUsageList`
+
+One page of instances.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `as_of` | string, `date-time` | yes | The instant this page was read at. |
+| `days` | integer | yes | The length of the window applied: the request's `days`, or the deployment's setting when the request names none. |
+| `items` | array of [InstanceUsage](#instanceusage) | yes | The instances of this page, ordered by cloud and resource id. |
+| `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
+| `thresholds` | [InstanceUsageThresholds](#instanceusagethresholds) | yes | The five thresholds applied, each from the request or from the deployment's setting when the request names none. |
+
+### `InstanceUsageProject`
+
+What the report finds in one project.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the project lives in. |
+| `idle` | [InstanceUsageFindingSum](#instanceusagefindingsum) | yes | What the instances of one project with one finding add up to. |
+| `oversized` | [InstanceUsageFindingSum](#instanceusagefindingsum) | yes | What the instances of one project with one finding add up to. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `unmeasured` | integer | yes | How many instances of the project could not be judged. |
+
+### `InstanceUsageProjectList`
+
+The findings summed per project.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `as_of` | string, `date-time` | yes | The instant the sums were read at. |
+| `days` | integer | yes | The length of the window applied: the request's `days`, or the deployment's setting when the request names none. |
+| `items` | array of [InstanceUsageProject](#instanceusageproject) | yes | The sums, ordered by cloud and project id. |
+| `thresholds` | [InstanceUsageThresholds](#instanceusagethresholds) | yes | The five thresholds applied, each from the request or from the deployment's setting when the request names none. |
+
+### `InstanceUsageThresholds`
+
+The five thresholds applied, each from the request or from the deployment's setting when the request names none.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `idle_cpu_percent` | number, `double` | yes | The percentage of its vCPUs an idle instance stays below. |
+| `idle_disk_bps` | number, `double` | yes | The disk bytes per second an idle instance stays below. |
+| `idle_network_bps` | number, `double` | yes | The network bytes per second an idle instance stays below. |
+| `oversized_cpu_percent` | number, `double` | yes | The percentage of its vCPUs an oversized instance stays below. |
+| `oversized_memory_percent` | number, `double` | yes | The percentage of its memory an oversized instance stays below. |
+
+### `InstanceUsageTrend`
+
+The measured days of one project.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [InstanceUsageTrendDay](#instanceusagetrendday) | yes | One item per measured day, oldest first. |
+
+### `InstanceUsageTrendDay`
+
+What the instances of one project reserved and used on one day.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `day` | string, `date` | yes | The UTC day. |
+| `instances` | integer | yes | How many instances the project had at some time of the day. |
+| `reserved_ram_gb` | number | yes | The memory the instances reserved, as a mean over the day. |
+| `reserved_vcpus` | number | yes | The vCPUs the instances reserved, as a mean over the day. |
+| `unmeasured_instances` | integer | yes | How many of them lack a used value, so that `used_vcpus` or `used_ram_gb` is lower than what was used. |
+| `used_ram_gb` | number | yes | The memory the instances used, as a mean over the day. |
+| `used_vcpus` | number | yes | The vCPUs the instances used, as a mean over the day. |
+
 ### `Lifecycle`
 
 One resource, its event history, and the billable intervals that history folds into. `resource` is always there: a resource this API holds no projection row for is answered 404 rather than with an empty lifecycle.

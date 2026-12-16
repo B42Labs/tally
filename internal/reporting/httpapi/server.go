@@ -10,6 +10,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/costs"
 	"github.com/b42labs/tally/internal/reporting/httpapi/problem"
 	"github.com/b42labs/tally/internal/reporting/ingest"
+	"github.com/b42labs/tally/internal/reporting/instanceusage"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/store"
@@ -58,11 +59,19 @@ type server struct {
 	// unattachedMinDays is the threshold those operations apply when a request
 	// names none.
 	unattachedMinDays int
+	// instanceUsage is the report the instance usage operations answer from. A
+	// nil value is a deployment that measures none, which those operations
+	// answer 404.
+	instanceUsage *instanceusage.Report
+	// instanceUsageDays and instanceUsageThresholds are what those operations
+	// apply where a request names none.
+	instanceUsageDays       int
+	instanceUsageThresholds instanceusage.Thresholds
 	// now is the clock the project summary clips an open interval at, so that a
 	// window reaching into the future reports no time that has not been served
-	// yet, the one the unattached-volume report measures ages at, and the one
-	// the pricing operations resolve a billing period from when a request names
-	// no instant. It comes from Options.Now, which is what pins it in a test.
+	// yet, the one the unattached-volume report measures ages at, the one the
+	// instance usage report bounds its runs by, and the one the pricing
+	// operations resolve a billing period from when a request names no instant. It comes from Options.Now, which is what pins it in a test.
 	now func() time.Time
 }
 

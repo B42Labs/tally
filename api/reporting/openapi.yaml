@@ -2123,6 +2123,235 @@ paths:
         "500":
           $ref: "#/components/responses/Problem"
 
+  /api/v1/reports/instance-usage:
+    get:
+      operationId: listInstanceUsage
+      summary: List the idle and the oversized instances
+      description: >-
+        Serves the OpenStack instances that reserve more than they use, one
+        item per instance. The order is `(cloud, resource_id)` ascending.
+
+        An instance is judged over a window: the last `days` full UTC days that
+        end with the newest day its cloud is measured for. It is judged only
+        when it is `active` or `shutoff` today and was in one of the two states
+        for the whole of every measured day of the window. A cloud with fewer
+        than half of those days measured has no item.
+
+        `idle` is an instance that was shut off over the whole window, or whose
+        busiest hour of CPU, network and disk stayed below the three idle
+        thresholds. `oversized` is an instance that is not idle and whose
+        busiest hour of CPU and of memory stayed below the two oversized
+        thresholds. `unmeasured` is an instance that might be either and that
+        the metrics store holds too few samples of. An instance has one finding
+        at most, and a value equal to a threshold is not below it. Every share
+        in the answer is of the size the instance has today. A day before the
+        instance was enlarged is held to the size it had then, so one that was
+        full before has no finding.
+
+        One call answers one page. `items` carries the instances, and
+        `next_cursor` is what the next call passes as `cursor`; a null
+        `next_cursor` is the end of the walk. `thresholds` names the values the
+        page was judged by.
+
+        `costs` holds the base rated amounts of the instance within its window,
+        one per currency, before the discounts and kickbacks a statement
+        applies, and `cost_through` is the instant they reach. The months are
+        read from the engine's completed or finalized regular runs and, for a
+        month without one, from the newest cost snapshot of that month. A rated
+        interval the window cuts counts by the share of it that lies inside. A
+        deployment without `TALLY_REPORTING_ENGINE_DB_URL` answers every
+        instance with `costs: []` and `cost_through: null`.
+
+        A deployment without `TALLY_REPORTING_VM_URL` measures nothing and
+        answers 404. The answer carries rated cost, which has no project-scoped
+        view, so this operation takes a `read_all` token and a project token is
+        answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Serve only the instances of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Serve only the instances this project owns today, named the way
+            its cloud names it.
+          schema:
+            type: string
+        - name: finding
+          in: query
+          description: >-
+            Serve only the instances with this finding. Leaving it out serves
+            the idle and the oversized ones.
+          schema:
+            type: string
+            enum: [idle, oversized, unmeasured]
+        - $ref: "#/components/parameters/InstanceUsageDays"
+        - $ref: "#/components/parameters/IdleCPUPercent"
+        - $ref: "#/components/parameters/IdleNetworkBPS"
+        - $ref: "#/components/parameters/IdleDiskBPS"
+        - $ref: "#/components/parameters/OversizedCPUPercent"
+        - $ref: "#/components/parameters/OversizedMemoryPercent"
+        - name: limit
+          in: query
+          description: How many items one page carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of instances.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceUsageList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/reports/instance-usage/projects:
+    get:
+      operationId: listInstanceUsageProjects
+      summary: Sum the idle and the oversized instances per project
+      description: >-
+        Serves what the instances of `listInstanceUsage` add up to, one item
+        per cloud and project: how many are idle and how many oversized, their
+        summed vCPUs and memory, their costs per currency, and how many could
+        not be judged. A project without any of the three has no item. The
+        order is `(cloud, project_id)` ascending.
+
+        The answer is not paginated, and it sums at most 10,000 instances, the
+        unmeasured ones included. A request that more instances match is
+        answered 422 (`urn:tally:error:result_too_large`) rather than with a
+        short sum, and naming a cloud or a project is what narrows it.
+
+        A deployment without `TALLY_REPORTING_VM_URL` answers 404. The answer
+        carries rated cost, which has no project-scoped view, so this operation
+        takes a `read_all` token and a project token is answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Sum only the instances of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Sum only the instances this project owns today, named the way
+            its cloud names it.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/InstanceUsageDays"
+        - $ref: "#/components/parameters/IdleCPUPercent"
+        - $ref: "#/components/parameters/IdleNetworkBPS"
+        - $ref: "#/components/parameters/IdleDiskBPS"
+        - $ref: "#/components/parameters/OversizedCPUPercent"
+        - $ref: "#/components/parameters/OversizedMemoryPercent"
+      responses:
+        "200":
+          description: The sums, one item per project.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceUsageProjectList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/reports/instance-usage/trend:
+    get:
+      operationId: getInstanceUsageTrend
+      summary: Report what one project reserved and used per day
+      description: >-
+        Serves what the OpenStack instances of one project reserved and used on
+        each measured day, oldest first. The days are the last `days` days that
+        end with the newest day the cloud is measured for. A day that is not
+        measured, or on which the project had no instance, has no item, so a
+        gap stays visible. A project nothing is known of is answered with
+        `items: []`.
+
+        Every value is a mean over the 24 hours of the day, summed over the
+        instances. An instance whose CPU or memory the metrics store held too
+        few samples of is counted in `unmeasured_instances`: its reserved
+        capacity is in the sums and its used capacity is incomplete.
+
+        A deployment without `TALLY_REPORTING_VM_URL` answers 404. The
+        operation takes a `read_all` token, as the two beside it do, and a
+        project token is answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          required: true
+          description: The cloud the project lives in.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          required: true
+          description: The project, named the way its cloud names it.
+          schema:
+            type: string
+        - name: days
+          in: query
+          description: How many days the answer reaches back.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 400
+            default: 30
+      responses:
+        "200":
+          description: The measured days of the project.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceUsageTrend"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
   /api/v1/pricing/rates:
     get:
       operationId: getPricingRates
@@ -2393,7 +2622,7 @@ components:
         type: string
 
   parameters:
-    # The eight paginated lists declare this parameter verbatim, so it lives
+    # The nine paginated lists declare this parameter verbatim, so it lives
     # here once: the wording a caller reads about the cursor's opacity is the
     # same on every list, and it stays that way.
     Cursor:
@@ -2416,6 +2645,79 @@ components:
         The run, a completed or a finalized one. Any other id is answered 404.
       schema:
         $ref: "#/components/schemas/Uuid"
+
+    # The list and the sums of the instance usage report judge by the same
+    # window and the same five thresholds, so each parameter lives here once.
+    InstanceUsageDays:
+      name: days
+      in: query
+      description: >-
+        How many full UTC days an instance is judged over. Leaving it out
+        applies the deployment's `TALLY_REPORTING_INSTANCE_USAGE_DAYS`, and the
+        answer names the value applied either way.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 90
+    IdleCPUPercent:
+      name: idle_cpu_percent
+      in: query
+      description: >-
+        The percentage of its vCPUs an instance has to stay below in its
+        busiest hour to be idle. Leaving it out applies the deployment's
+        `TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT`.
+      schema:
+        type: number
+        format: double
+        minimum: 0
+        maximum: 100
+    IdleNetworkBPS:
+      name: idle_network_bps
+      in: query
+      description: >-
+        The network traffic, in bytes per second in and out together, an
+        instance has to stay below in its busiest hour to be idle. Leaving it
+        out applies the deployment's
+        `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS`.
+      schema:
+        type: number
+        format: double
+        minimum: 0
+    IdleDiskBPS:
+      name: idle_disk_bps
+      in: query
+      description: >-
+        The disk traffic, in bytes per second read and written together, an
+        instance has to stay below in its busiest hour to be idle. Leaving it
+        out applies the deployment's `TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS`.
+      schema:
+        type: number
+        format: double
+        minimum: 0
+    OversizedCPUPercent:
+      name: oversized_cpu_percent
+      in: query
+      description: >-
+        The percentage of its vCPUs an instance that is not idle has to stay
+        below in its busiest hour to be oversized. Leaving it out applies the
+        deployment's `TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT`.
+      schema:
+        type: number
+        format: double
+        minimum: 0
+        maximum: 100
+    OversizedMemoryPercent:
+      name: oversized_memory_percent
+      in: query
+      description: >-
+        The percentage of its memory an instance that is not idle has to stay
+        below in its busiest hour to be oversized. Leaving it out applies the
+        deployment's `TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT`.
+      schema:
+        type: number
+        format: double
+        minimum: 0
+        maximum: 100
 
   schemas:
     Problem:
@@ -4156,6 +4458,365 @@ components:
           type: string
           format: date-time
           description: The instant the ages are measured at.
+
+    InstanceUsage:
+      type: object
+      description: >-
+        One instance and what it used over the window it was judged over, with
+        what the engine rated of it in that window.
+      required:
+        - cloud
+        - project_id
+        - resource_id
+        - finding
+        - state
+        - flavor
+        - vcpus
+        - ram_gb
+        - window_from
+        - window_to
+        - measured_days
+        - active_seconds
+        - shutoff_seconds
+        - mean_cpu_percent
+        - peak_cpu_percent
+        - mean_memory_percent
+        - peak_memory_percent
+        - peak_network_bps
+        - peak_disk_bps
+        - costs
+        - cost_through
+      properties:
+        cloud:
+          type: string
+          description: The installation the instance lives in.
+        project_id:
+          type: string
+          description: The project that owns the instance today.
+        resource_id:
+          type: string
+          description: The instance as its cloud names it.
+        finding:
+          type: string
+          enum: [idle, oversized, unmeasured]
+          description: What the report says of the instance.
+        state:
+          type: string
+          description: The state the instance is in today, `active` or `shutoff`.
+        flavor:
+          type: string
+          nullable: true
+          description: >-
+            The `flavor` the instance last reported. It is null when its size
+            carries no string under that member.
+        vcpus:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The `vcpus` the instance last reported. It is null when its size
+            carries no number under that member.
+        ram_gb:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The `ram_gb` the instance last reported. It is null when its size
+            carries no number under that member.
+        window_from:
+          type: string
+          format: date-time
+          description: The midnight UTC the window starts at.
+        window_to:
+          type: string
+          format: date-time
+          description: >-
+            The midnight UTC the window ends at, exclusive. It is the end of the
+            newest day the cloud is measured for.
+        measured_days:
+          type: integer
+          description: How many days of the window are measured.
+        active_seconds:
+          type: integer
+          format: int64
+          description: >-
+            How long the instance was active on the measured days, in seconds.
+        shutoff_seconds:
+          type: integer
+          format: int64
+          description: >-
+            How long the instance was shut off on the measured days, in seconds.
+        mean_cpu_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The mean over the measured days that hold a value, as a percentage
+            of `vcpus`. A day the instance was shut off counts as 0. It is null
+            when no day holds a value or the size names no vCPUs.
+        peak_cpu_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The busiest hour of the window as a percentage of `vcpus`. It is
+            null when no day holds a value or the size names no vCPUs.
+        mean_memory_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The mean over the measured days that hold a value, as a percentage
+            of `ram_gb`. A day the instance was shut off counts as 0. It is
+            null when no day holds a value or the size names no memory.
+        peak_memory_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The busiest hour of the window as a percentage of `ram_gb`. It is
+            null when no day holds a value or the size names no memory.
+        peak_network_bps:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The bytes per second in and out together in the busiest hour of the
+            window, null when no day holds a value.
+        peak_disk_bps:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The bytes per second read and written together in the busiest hour
+            of the window, null when no day holds a value.
+        costs:
+          type: array
+          description: >-
+            The base rated amounts of the instance within the window, one per
+            currency and ordered by currency. It is the empty array when nothing
+            was rated or no engine database is configured.
+          items:
+            $ref: "#/components/schemas/StateRunAmount"
+        cost_through:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            The exclusive end of what `costs` covers, `window_to` at the latest.
+            It is null when not even the month the window starts in is covered,
+            or when no engine database is configured.
+
+    InstanceUsageList:
+      type: object
+      description: One page of instances.
+      required: [items, next_cursor, days, thresholds, as_of]
+      properties:
+        items:
+          type: array
+          description: The instances of this page, ordered by cloud and resource id.
+          items:
+            $ref: "#/components/schemas/InstanceUsage"
+        next_cursor:
+          type: string
+          nullable: true
+          description: >-
+            Where the next page starts, passed back as `cursor`. It is null on
+            the last page.
+        days:
+          type: integer
+          description: >-
+            The length of the window applied: the request's `days`, or the
+            deployment's setting when the request names none.
+        thresholds:
+          $ref: "#/components/schemas/InstanceUsageThresholds"
+        as_of:
+          type: string
+          format: date-time
+          description: The instant this page was read at.
+
+    InstanceUsageThresholds:
+      type: object
+      description: >-
+        The five thresholds applied, each from the request or from the
+        deployment's setting when the request names none.
+      required:
+        - idle_cpu_percent
+        - idle_network_bps
+        - idle_disk_bps
+        - oversized_cpu_percent
+        - oversized_memory_percent
+      properties:
+        idle_cpu_percent:
+          type: number
+          format: double
+          description: The percentage of its vCPUs an idle instance stays below.
+        idle_network_bps:
+          type: number
+          format: double
+          description: The network bytes per second an idle instance stays below.
+        idle_disk_bps:
+          type: number
+          format: double
+          description: The disk bytes per second an idle instance stays below.
+        oversized_cpu_percent:
+          type: number
+          format: double
+          description: The percentage of its vCPUs an oversized instance stays below.
+        oversized_memory_percent:
+          type: number
+          format: double
+          description: The percentage of its memory an oversized instance stays below.
+
+    InstanceUsageFindingSum:
+      type: object
+      description: What the instances of one project with one finding add up to.
+      required: [instances, vcpus, ram_gb, costs]
+      properties:
+        instances:
+          type: integer
+          description: How many instances of the project have the finding.
+        vcpus:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The sum of their `vcpus`. An instance without one adds nothing.
+        ram_gb:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The sum of their `ram_gb`. An instance without one adds nothing.
+        costs:
+          type: array
+          description: >-
+            The sum of their `costs`, one per currency and ordered by currency.
+          items:
+            $ref: "#/components/schemas/StateRunAmount"
+
+    InstanceUsageProject:
+      type: object
+      description: What the report finds in one project.
+      required: [cloud, project_id, idle, oversized, unmeasured]
+      properties:
+        cloud:
+          type: string
+          description: The installation the project lives in.
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        idle:
+          $ref: "#/components/schemas/InstanceUsageFindingSum"
+        oversized:
+          $ref: "#/components/schemas/InstanceUsageFindingSum"
+        unmeasured:
+          type: integer
+          description: How many instances of the project could not be judged.
+
+    InstanceUsageProjectList:
+      type: object
+      description: The findings summed per project.
+      required: [items, days, thresholds, as_of]
+      properties:
+        items:
+          type: array
+          description: The sums, ordered by cloud and project id.
+          items:
+            $ref: "#/components/schemas/InstanceUsageProject"
+        days:
+          type: integer
+          description: >-
+            The length of the window applied: the request's `days`, or the
+            deployment's setting when the request names none.
+        thresholds:
+          $ref: "#/components/schemas/InstanceUsageThresholds"
+        as_of:
+          type: string
+          format: date-time
+          description: The instant the sums were read at.
+
+    InstanceUsageTrendDay:
+      type: object
+      description: What the instances of one project reserved and used on one day.
+      required:
+        - day
+        - instances
+        - unmeasured_instances
+        - reserved_vcpus
+        - used_vcpus
+        - reserved_ram_gb
+        - used_ram_gb
+      properties:
+        day:
+          type: string
+          format: date
+          description: The UTC day.
+        instances:
+          type: integer
+          description: How many instances the project had at some time of the day.
+        unmeasured_instances:
+          type: integer
+          description: >-
+            How many of them lack a used value, so that `used_vcpus` or
+            `used_ram_gb` is lower than what was used.
+        reserved_vcpus:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The vCPUs the instances reserved, as a mean over the day.
+        used_vcpus:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The vCPUs the instances used, as a mean over the day.
+        reserved_ram_gb:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The memory the instances reserved, as a mean over the day.
+        used_ram_gb:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The memory the instances used, as a mean over the day.
+
+    InstanceUsageTrend:
+      type: object
+      description: The measured days of one project.
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: One item per measured day, oldest first.
+          items:
+            $ref: "#/components/schemas/InstanceUsageTrendDay"
 
     StateRunAmount:
       type: object
