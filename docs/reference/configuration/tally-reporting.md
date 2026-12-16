@@ -54,6 +54,16 @@ so a lower-case `info` is refused.
 | `TALLY_REPORTING_COST_ALERT_MAX_PROJECTS` | integer | `2000` | no | CostAlertMaxProjects bounds how many projects the cost per day, trend and anomaly factor gauges carry. Above it the projects whose last full day cost the most are kept, and tally_cost_projects_dropped counts the rest. The bound keeps the series count of /metrics apart from the number of projects a cloud bills. It must be positive. |
 | `TALLY_REPORTING_UNATTACHED_VOLUME_DAYS` | integer | `30` | no | UnattachedVolumeDays is how many days an OpenStack volume has to stay in a state other than in-use before the unattached-volume report lists it. The two report operations apply it to a request that names no min_days, and the unattached-volume gauges count under it. It must be between 0 and 3650. |
 | `TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S` | integer | `900` | no | UnattachedVolumeRefreshSeconds is the interval on which the unattached-volume gauges are summed again. One refresh reads and prices every unattached volume of the fleet, so it runs less often than the count of tally_current_resources. It must be positive. |
+| `TALLY_REPORTING_VM_URL` | string | none | no | VMURL is the base URL of the VictoriaMetrics read endpoint the instance usage is measured from, such as http://victoriametrics:8428. It is optional: left empty, nothing is measured, the instance usage gauges have no series, and the instance usage operations answer 404. counters.NewVMClient checks it at startup, and it must be http or https with a host. |
+| `TALLY_REPORTING_USAGE_QUERIES` | string | none | no | UsageQueriesPath is the path to the usage queries file, the four MetricsQL expressions the instance usage is measured with. Left empty, the file embedded in the binary is used, which reads the series names the simulator pushes. instanceusage.LoadQueries reads the file at startup, and only when TALLY_REPORTING_VM_URL is set. |
+| `TALLY_REPORTING_INSTANCE_USAGE_DAYS` | integer | `30` | no | InstanceUsageDays is how many full UTC days the instance usage report judges an instance over. The pass measures the missing ones among them, the two report operations apply it to a request that names no days, and the instance usage gauges count under it. It must be between 1 and 90. |
+| `TALLY_REPORTING_INSTANCE_USAGE_RETENTION_DAYS` | integer | `400` | no | InstanceUsageRetentionDays is how many days back a measured day is kept. The pass deletes the older ones. It must be between 90 and 3650. |
+| `TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S` | integer | `3600` | no | InstanceUsageRefreshSeconds is the interval on which the instance usage gauges are summed again. The rows behind them change once a day. It must be positive. |
+| `TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT` | number | `5` | no | InstanceIdleCPUPercent is the share of its vCPUs an instance has to stay below in its busiest hour to be idle. It must be between 0 and 100, and 0 finds no measured instance idle. |
+| `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS` | number | `10240` | no | InstanceIdleNetworkBPS is the network traffic, in bytes per second in and out together, an instance has to stay below in its busiest hour to be idle. It must be a finite number that is not negative. |
+| `TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS` | number | `10240` | no | InstanceIdleDiskBPS is the disk traffic, in bytes per second read and written together, an instance has to stay below in its busiest hour to be idle. It must be a finite number that is not negative. |
+| `TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT` | number | `30` | no | InstanceOversizedCPUPercent is the share of its vCPUs an instance that is not idle has to stay below in its busiest hour to be oversized. It must be between 0 and 100. |
+| `TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT` | number | `50` | no | InstanceOversizedMemoryPercent is the share of its memory an instance that is not idle has to stay below in its busiest hour to be oversized. It must be between 0 and 100. |
 <!-- refdoc:end settings -->
 
 ## What is checked
@@ -75,6 +85,14 @@ then checks:
 - `TALLY_REPORTING_COST_ANOMALY_MIN_DAILY_COST` is a finite number and not
   negative.
 - `TALLY_REPORTING_COST_ALERT_MAX_PROJECTS` is positive.
+- `TALLY_REPORTING_INSTANCE_USAGE_DAYS` is between 1 and 90.
+- `TALLY_REPORTING_INSTANCE_USAGE_RETENTION_DAYS` is between 90 and 3650.
+- `TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S` is positive.
+- `TALLY_REPORTING_INSTANCE_IDLE_CPU_PERCENT`,
+  `TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT` and
+  `TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT` are between 0 and 100.
+- `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS` and
+  `TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS` are finite numbers and not negative.
 - `TALLY_REPORTING_ATTRIBUTING_RELATION_TYPES` carries no empty entry. The
   variable set to the empty string is the empty list, which turns the cycle
   guard off; an empty entry anywhere else is a stray comma and is refused.
@@ -96,6 +114,16 @@ once at `INFO`, and answers the run, billing-period and pricing operations 404.
 A value that does not parse as a connection string refuses startup. The pool
 connects lazily and readiness does not read it, so an engine database that is
 down fails those operations alone.
+
+`TALLY_REPORTING_VM_URL` is optional. Left empty, the server starts, logs
+`instance usage is not measured: TALLY_REPORTING_VM_URL is unset` once at
+`INFO`, and answers the instance usage operations 404. With it set, the server
+checks two values before it listens, and the error names the variable: the URL
+has to be http or https with a host, and the file
+`TALLY_REPORTING_USAGE_QUERIES` names has to be a
+[usage queries file](/reference/configuration/usage-queries-file). The URL is
+not dialed at start, so a metrics store that is down delays the measurement and
+nothing else.
 
 `ValidateAdmin` is the admin CLI's gate. It asks for `TALLY_REPORTING_DB_URL`
 and nothing else: the CLI works on the database directly and serves no route.
