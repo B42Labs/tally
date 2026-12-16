@@ -58,6 +58,12 @@ spec:
             # rotation of this password must not roll the database.
             - name: TALLY_REPORTING_ENGINE_DB_URL_FILE
               value: /run/secrets/tally-reporting-engine/db-url
+            # Where the instances are measured from, once per finished day and
+            # cloud. A store that holds too few CPU samples of a day leaves
+            # that day unmeasured, and the report says so instead of calling
+            # an instance idle.
+            - name: TALLY_REPORTING_VM_URL
+              value: http://victoriametrics:8428
           volumeMounts:
             - name: db-credentials
               mountPath: /run/secrets/tally
