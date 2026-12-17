@@ -181,12 +181,14 @@ var cloudCatalog = []catalogEntry{
 
 // cloudAPI answers the listings of one month. The oracle is indexed by resource
 // type once, because every request walks one type and nothing about the month
-// changes while the run is up.
+// changes while the run is up. The routers and ports are indexed out of the
+// schedule once for the same reason (api_network.go).
 type cloudAPI struct {
 	clock    *Clock
 	periodTo time.Time
 	token    string
 	byType   map[string][]OracleResource
+	network  networkIndex
 }
 
 // NewCloudAPI serves a generated month as the OpenStack API a reconciliation
@@ -202,16 +204,21 @@ type cloudAPI struct {
 // never share one, and a client holding the token of a run that has ended is
 // told so rather than served the month that came after it.
 //
+// The routers and ports, and what each floating IP is bound to, come from the
+// schedule of the same month. A nil schedule serves a cloud without either, and
+// every address unbound.
+//
 // It fails on an oracle whose instances name a flavor this world does not hold.
 // That oracle was written by another build, and a server served without the
 // dimensions of its flavor would be observed sizeless: the sync would book a
 // correction for a resource nobody changed.
-func NewCloudAPI(clock *Clock, oracle Oracle) (http.Handler, error) {
+func NewCloudAPI(clock *Clock, oracle Oracle, schedule Schedule) (http.Handler, error) {
 	api := &cloudAPI{
 		clock:    clock,
 		periodTo: oracle.PeriodTo.UTC(),
 		token:    uuid.NewString(),
 		byType:   make(map[string][]OracleResource),
+		network:  newNetworkIndex(schedule),
 	}
 	for _, resource := range oracle.Resources {
 		api.byType[resource.ResourceType] = append(api.byType[resource.ResourceType], resource)
@@ -244,7 +251,9 @@ func NewCloudAPI(clock *Clock, oracle Oracle) (http.Handler, error) {
 	mux.HandleFunc("GET /volume/v3/backups/detail",
 		api.listing(typeVolumeBackup, "backups", backupDocument))
 	mux.HandleFunc("GET /network/v2.0/floatingips",
-		api.listing(typeFloatingIP, "floatingips", floatingIPDocument))
+		api.listing(typeFloatingIP, "floatingips", api.floatingIPDocument))
+	mux.HandleFunc("GET /network/v2.0/routers", api.authorized(api.serveRouters))
+	mux.HandleFunc("GET /network/v2.0/ports", api.authorized(api.servePorts))
 	mux.HandleFunc("GET /image/v2/images", api.authorized(api.serveImages))
 	mux.HandleFunc("GET /load-balancer/v2.0/lbaas/loadbalancers",
 		api.listing(typeLoadBalancer, "loadbalancers", loadBalancerDocument))
@@ -678,16 +687,19 @@ func backupDocument(resource OracleResource, interval OracleInterval) map[string
 // floatingIPDocument is one address as neutron reports it. The oracle keeps no
 // addresses, because the one thing an address is billed by is which protocol it
 // is an address of, so every one of them is served from the range no deployment
-// routes. Neutron names the owner twice and both members carry it.
-func floatingIPDocument(resource OracleResource, interval OracleInterval) map[string]any {
+// routes. Neutron names the owner twice and both members carry it. The port,
+// the fixed address and the router are the ones the address was created with,
+// which is a load balancer's VIP for the address of one and nothing otherwise.
+func (a *cloudAPI) floatingIPDocument(resource OracleResource, interval OracleInterval) map[string]any {
+	binding := a.network.bindings[resource.ResourceID]
 	return map[string]any{
 		"id":                  resource.ResourceID,
 		"status":              "ACTIVE",
 		"floating_ip_address": cloudAddress,
 		"floating_network_id": cloudNetworkID,
-		"fixed_ip_address":    nil,
-		"port_id":             nil,
-		"router_id":           nil,
+		"fixed_ip_address":    binding.fixedAddress,
+		"port_id":             binding.portID,
+		"router_id":           binding.routerID,
 		"project_id":          interval.ProjectID,
 		"tenant_id":           interval.ProjectID,
 		"created_at":          resource.Intervals[0].From.UTC().Format(zonelessLayout),

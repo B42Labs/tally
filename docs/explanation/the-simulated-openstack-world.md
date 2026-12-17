@@ -158,7 +158,10 @@ fake API reports them. The address of a balancer is associated from the moment
 it is allocated: it names its `port_id`, its `fixed_ip_address`, and its
 `router_id`, and its status is `ACTIVE`. The classic tenants' addresses are
 allocated unassociated instead, with the three members `null` and the status
-`DOWN`. Every octavia notification carries a `publisher_id` of `null`, the way
+`DOWN`. The fake API lists each address with the three members its create
+named, and lists the routers and ports the month's notifications left standing,
+so a sync that observes the network finds the classic tenants' addresses
+unbound and a balancer's address on a port nothing measures. Every octavia notification carries a `publisher_id` of `null`, the way
 the recorded samples do.
 
 The names are the shapes Gardener's OpenStack extension and the

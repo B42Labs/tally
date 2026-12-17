@@ -227,13 +227,26 @@ endpoint without a version in its path: `GET /compute/v2.1/`, `GET /image/`,
 2.47, so a client negotiates the microversion that embeds a server's flavor in
 the server rather than falling back to the flavor catalog.
 
-Nine routes answer a listing: `GET /compute/v2.1/servers/detail`,
+Eleven routes answer a listing: `GET /compute/v2.1/servers/detail`,
 `GET /compute/v2.1/flavors/detail`, `GET /volume/v3/volumes/detail`,
 `GET /volume/v3/snapshots/detail`, `GET /volume/v3/backups/detail`,
-`GET /volume/v3/types`, `GET /network/v2.0/floatingips`, `GET /image/v2/images`
+`GET /volume/v3/types`, `GET /network/v2.0/floatingips`,
+`GET /network/v2.0/routers`, `GET /network/v2.0/ports`, `GET /image/v2/images`
 and `GET /load-balancer/v2.0/lbaas/loadbalancers`. `GET /volume/v3/types`
 answers the three volume types of the world, `ssd`, `hdd` and `standard`, each
 under an id that is the same in every run.
+
+The router and port listings answer what the notifications of the month left
+standing, since the oracle states neither: a router from its
+`router.create.end` to its `router.delete.end`, and a port from its
+`port.create.end` to its `port.delete.end`, as its latest `port.update.end`
+left it. A router's interface is listed as a port with the device owner
+`network:router_interface` from `router.interface.create` to
+`router.interface.delete`. A classic tenant's network pre-exists the month and
+is never announced, so no router is listed for it. A floating IP is listed with
+the `port_id`, `fixed_ip_address` and `router_id` its `floatingip.create.end`
+names: a load balancer's address is bound to the balancer's VIP port, and every
+other address to nothing.
 
 Nova's server path serves two listings. A request carrying `deleted=true`
 together with a `changes-since` instant is answered with the instances the month

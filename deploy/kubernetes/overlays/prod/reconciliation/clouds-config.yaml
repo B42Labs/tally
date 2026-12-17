@@ -10,8 +10,10 @@
 # the ones the sync lists. application_key, a third setting of adapter_config,
 # belongs to a cloud that sets TALLY_OSC_APPLICATION_KEY, and has to name the
 # same metadata key. Leave the line out rather than empty: an empty key is
-# refused and fails every sync. docs/reference/configuration/clouds-file.md
-# lists every key.
+# refused and fails every sync. observe_network: true, a key of the entry
+# beside adapter_config, has every sync list the floating IPs, routers and
+# ports for the network usage report; the credential then needs the routers
+# and ports rules. docs/reference/configuration/clouds-file.md lists every key.
 #
 # The Makefile reads the cloud and os_cloud lines as text: keep each at its
 # indentation, unquoted, with no comment after the value.

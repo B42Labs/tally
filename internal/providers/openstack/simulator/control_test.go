@@ -529,7 +529,7 @@ func runMux(t *testing.T, month Month, withExporter bool) *httptest.Server {
 
 	wall := time.Unix(0, 0)
 	clock := NewClock(cloudDay(10), 744, func() time.Time { return wall })
-	api, err := NewCloudAPI(clock, month.Oracle)
+	api, err := NewCloudAPI(clock, month.Oracle, month.Schedule)
 	if err != nil {
 		t.Fatalf("NewCloudAPI() error = %v, want nil", err)
 	}
