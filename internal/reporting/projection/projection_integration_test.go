@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/projection"
@@ -54,11 +55,13 @@ type projectionRow struct {
 	lastEventAt   pgtype.Timestamptz
 	lastPayload   map[string]any
 	firstEventAt  pgtype.Timestamptz
+	application   string
 }
 
 // want is the row a step is expected to leave behind. A nil createdAt or
 // deletedAt is the NULL column; firstEventAt has none, because a row is written
-// only where there is a history to derive it from.
+// only where there is a history to derive it from. An empty application is the
+// row of a resource whose events name none, which reads untagged.
 type want struct {
 	state         string
 	size          map[string]any
@@ -68,6 +71,7 @@ type want struct {
 	lastEventType string
 	lastEventAt   time.Time
 	firstEventAt  time.Time
+	application   string
 }
 
 func TestApply(t *testing.T) {
@@ -209,6 +213,100 @@ func TestApply(t *testing.T) {
 		assertReplays(t, reg, map[string]float64{cloud: 1})
 	})
 
+	t.Run("follows the application and keeps the state's start", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		m := metrics.New(reg)
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-application"}
+
+		for i, step := range []struct {
+			eventType string
+			payload   event.PayloadEnvelope
+			want      string
+		}{
+			{"volume.create", payloadNaming("billing", payloadOf("available", sizeGB(10))), "billing"},
+			// The application is the one member the update carries, so the row
+			// takes it from an event that reports no size.
+			{"sync.update", payloadNaming("shop", event.PayloadEnvelope{}), "shop"},
+			{"volume.update", payloadOf("available", nil), "shop"},
+			{"sync.update", payloadNaming("", event.PayloadEnvelope{}), "untagged"},
+		} {
+			at := createTime.Add(time.Duration(i) * time.Minute)
+			meteredIngest(t, db, key, resourceEvent(key, fmt.Sprintf("vol-application-%d", i),
+				step.eventType, at, step.payload), m)
+
+			assertRow(t, db, key, want{
+				state:         "available",
+				size:          sizeGB(10),
+				projectID:     projectA,
+				createdAt:     &createTime,
+				firstEventAt:  createTime,
+				lastEventType: step.eventType,
+				lastEventAt:   at,
+				application:   step.want,
+			})
+			// The volume has been available since its create, whoever it is
+			// reported under.
+			assertTime(t, "state_since", stateSince(t, db, key), &createTime)
+		}
+		// Every event arrived in order, so it is the incremental fold that wrote
+		// each of these rows.
+		assertReplays(t, reg, map[string]float64{})
+	})
+
+	t.Run("ignores the application a delete names", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		m := metrics.New(reg)
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-delete-names"}
+
+		meteredIngest(t, db, key, resourceEvent(key, "vol-delete-names-create", "volume.create",
+			createTime, payloadNaming("billing", payloadOf("available", sizeGB(10)))), m)
+		meteredIngest(t, db, key, resourceEvent(key, "vol-delete-names-delete", "volume.delete",
+			deleteTime, payloadNaming("shop", event.PayloadEnvelope{})), m)
+
+		// The usage up to the delete is billed under the application of the
+		// create, so the row of the deleted volume keeps that name.
+		assertRow(t, db, key, want{
+			state:         "deleted",
+			size:          sizeGB(10),
+			projectID:     projectA,
+			createdAt:     &createTime,
+			firstEventAt:  createTime,
+			deletedAt:     &deleteTime,
+			lastEventType: "volume.delete",
+			lastEventAt:   deleteTime,
+			application:   "billing",
+		})
+		assertReplays(t, reg, map[string]float64{})
+	})
+
+	t.Run("replays when an application arrives after an event it precedes", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		m := metrics.New(reg)
+		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-late-application"}
+
+		meteredIngest(t, db, key, resourceEvent(key, "vol-late-application-create", "volume.create",
+			createTime, payloadNaming("billing", payloadOf("available", sizeGB(10)))), m)
+		meteredIngest(t, db, key, resourceEvent(key, "vol-late-application-resize", "volume.resize",
+			deleteTime, payloadOf("available", sizeGB(20))), m)
+		// The resize names no application, so the name this event brings is the
+		// newest one although the event is not.
+		meteredIngest(t, db, key, resourceEvent(key, "vol-late-application-sync", "sync.update",
+			resizeTime, payloadNaming("shop", event.PayloadEnvelope{})), m)
+
+		assertRow(t, db, key, want{
+			state:         "available",
+			size:          sizeGB(20),
+			projectID:     projectA,
+			createdAt:     &createTime,
+			firstEventAt:  createTime,
+			lastEventType: "volume.resize",
+			lastEventAt:   deleteTime,
+			application:   "shop",
+		})
+		assertTime(t, "state_since", stateSince(t, db, key), &createTime)
+		assertReplays(t, reg, map[string]float64{cloud: 1})
+	})
+
 	t.Run("lets the batch applied last win a timestamp tie", func(t *testing.T) {
 		for _, order := range [][2]string{{"paused", "active"}, {"active", "paused"}} {
 			first, second := order[0], order[1]
@@ -289,7 +387,7 @@ func TestReplay(t *testing.T) {
 		assertReplays(t, reg, map[string]float64{cloud: 1})
 	})
 
-	t.Run("keeps the size of a resource created and deleted at one instant", func(t *testing.T) {
+	t.Run("keeps the size and the application of a resource created and deleted at one instant", func(t *testing.T) {
 		key := projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-instantaneous"}
 
 		// A platform reporting whole seconds gives a short-lived resource a
@@ -297,8 +395,9 @@ func TestReplay(t *testing.T) {
 		// bills nothing and is dropped, but the size the history reported is
 		// still what the row has to carry: it is what the resource was billed
 		// for, and the events cannot un-lose it once the fold has dropped it.
+		// The same holds for the application it named.
 		ingest(t, db, key, resourceEvent(key, "vol-instantaneous-create", "volume.create",
-			createTime, payloadOf("available", sizeGB(10))))
+			createTime, payloadNaming("billing", payloadOf("available", sizeGB(10)))))
 		ingest(t, db, key, resourceEvent(key, "vol-instantaneous-delete", "volume.delete",
 			createTime, event.PayloadEnvelope{}))
 		folded, ok := readRow(t, db, key)
@@ -316,11 +415,142 @@ func TestReplay(t *testing.T) {
 			t.Errorf("size after the replay = %v, want the %v the history reported",
 				replayed.size, sizeGB(10))
 		}
+		if replayed.application != "billing" {
+			t.Errorf("application after the replay = %q, want the %q the history named",
+				replayed.application, "billing")
+		}
 		if !reflect.DeepEqual(replayed, folded) {
 			t.Errorf("row after the replay = %+v, want the %+v the incremental fold wrote",
 				replayed, folded)
 		}
 	})
+
+	type step struct {
+		eventType string
+		at        time.Time
+		payload   event.PayloadEnvelope
+	}
+	// foldBothWays writes one history for two keys, one folded event by event
+	// through Apply and one recorded and folded through Replay.
+	foldBothWays := func(t *testing.T, history []step) (applied, replayed projection.Key) {
+		t.Helper()
+
+		_, name, _ := strings.Cut(t.Name(), "/")
+		applied = projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-applied-" + name}
+		replayed = projection.Key{Cloud: cloud, ResourceType: "volume", ResourceID: "vol-replayed-" + name}
+		for i, st := range history {
+			ingest(t, db, applied, resourceEvent(applied,
+				fmt.Sprintf("%s-%d", applied.ResourceID, i), st.eventType, st.at, st.payload))
+			record(t, db, resourceEvent(replayed,
+				fmt.Sprintf("%s-%d", replayed.ResourceID, i), st.eventType, st.at, st.payload))
+		}
+		replay(t, db, replayed)
+		return applied, replayed
+	}
+	// assertNamed holds the row of key to an application and to the instant its
+	// state began. Two paths can agree on a wrong name, so comparing them is not
+	// enough.
+	assertNamed := func(t *testing.T, key projection.Key, name string, since time.Time) {
+		t.Helper()
+
+		row, ok := readRow(t, db, key)
+		if !ok {
+			t.Fatalf("no projection row for %s, want one", key.ResourceID)
+		}
+		if row.application != name {
+			t.Errorf("application of %s = %q, want %q", key.ResourceID, row.application, name)
+		}
+		assertTime(t, "state_since of "+key.ResourceID, stateSince(t, db, key), &since)
+	}
+	var (
+		untaggedCreate = step{"volume.create", createTime, payloadOf("available", sizeGB(10))}
+		taggedCreate   = step{"volume.create", createTime, payloadNaming("billing", payloadOf("available", sizeGB(10)))}
+		remove         = step{"volume.delete", deleteTime, event.PayloadEnvelope{}}
+		namingRemove   = step{"volume.delete", deleteTime, payloadNaming("shop", event.PayloadEnvelope{})}
+	)
+	for _, tc := range []struct {
+		name        string
+		history     []step
+		application string
+		stateSince  time.Time
+	}{
+		{
+			name:        "no application",
+			history:     []step{untaggedCreate, {"volume.resize", resizeTime, payloadOf("available", sizeGB(20))}},
+			application: "untagged",
+			stateSince:  createTime,
+		},
+		{
+			name:        "an application set after the create",
+			history:     []step{untaggedCreate, {"sync.update", resizeTime, payloadNaming("billing", event.PayloadEnvelope{})}},
+			application: "billing",
+			stateSince:  createTime,
+		},
+		{
+			name:        "an application changed",
+			history:     []step{taggedCreate, {"sync.update", resizeTime, payloadNaming("shop", event.PayloadEnvelope{})}},
+			application: "shop",
+			stateSince:  createTime,
+		},
+		{
+			name:        "an application removed",
+			history:     []step{taggedCreate, {"sync.update", resizeTime, payloadNaming("", event.PayloadEnvelope{})}},
+			application: "untagged",
+			stateSince:  createTime,
+		},
+		{
+			name:        "an application no later event names",
+			history:     []step{taggedCreate, {"volume.resize", resizeTime, payloadOf("available", sizeGB(20))}},
+			application: "billing",
+			stateSince:  createTime,
+		},
+		{
+			name:        "a delete naming another application",
+			history:     []step{taggedCreate, namingRemove},
+			application: "billing",
+			stateSince:  deleteTime,
+		},
+		{
+			name:        "a delete naming the only application",
+			history:     []step{untaggedCreate, namingRemove},
+			application: "untagged",
+			stateSince:  deleteTime,
+		},
+	} {
+		t.Run("writes the row of the incremental fold for "+tc.name, func(t *testing.T) {
+			applied, replayed := foldBothWays(t, tc.history)
+
+			assertNamed(t, applied, tc.application, tc.stateSince)
+			assertNamed(t, replayed, tc.application, tc.stateSince)
+			rows := snapshots(t, db)
+			if rows[replayed] != rows[applied] {
+				t.Errorf("row of the replay = %s, want the row of the incremental fold, %s",
+					rows[replayed], rows[applied])
+			}
+		})
+	}
+
+	// A create brings the resource back under the application it had, as it does
+	// for a state and a size it leaves out. The two rows are not compared as a
+	// whole here: created_at is the last create through Apply and the first one
+	// through Replay, whatever application the history names.
+	recreateTime := deleteTime.Add(time.Hour)
+	for _, tc := range []struct {
+		name   string
+		remove step
+	}{
+		{"a delete", remove},
+		{"a delete naming another application", namingRemove},
+	} {
+		t.Run("keeps the application past "+tc.name+" and a create", func(t *testing.T) {
+			applied, replayed := foldBothWays(t, []step{
+				taggedCreate, tc.remove, {"volume.create", recreateTime, payloadOf("available", sizeGB(10))},
+			})
+
+			assertNamed(t, applied, "billing", recreateTime)
+			assertNamed(t, replayed, "billing", recreateTime)
+		})
+	}
 }
 
 func TestRebuild(t *testing.T) {
@@ -333,8 +563,10 @@ func TestRebuild(t *testing.T) {
 	ingest(t, db, liveVolume, resourceEvent(liveVolume, "vol-live-create", "volume.create",
 		createTime, payloadOf("available", sizeGB(10))))
 
+	// The deleted volume is the tagged one: no event and no sync names its
+	// application again, so a rebuild is all that can repair it.
 	ingest(t, db, goneVolume, resourceEvent(goneVolume, "vol-gone-create", "volume.create",
-		createTime, payloadOf("available", sizeGB(10))))
+		createTime, payloadNaming("billing", payloadOf("available", sizeGB(10)))))
 	ingest(t, db, goneVolume, resourceEvent(goneVolume, "vol-gone-resize", "volume.resize",
 		resizeTime, payloadOf("available", sizeGB(20))))
 	ingest(t, db, goneVolume, resourceEvent(goneVolume, "vol-gone-delete", "volume.delete",
@@ -591,6 +823,14 @@ func TestStateSince(t *testing.T) {
 			history: []step{
 				{"volume.create", createTime, payloadOf("available", sizeGB(10)), ""},
 				transfer,
+			},
+			want: createTime,
+		},
+		{
+			name: "an application change inside the state keeps it",
+			history: []step{
+				{"volume.create", createTime, payloadNaming("billing", payloadOf("available", sizeGB(10))), ""},
+				{"sync.update", attachTime, payloadNaming("shop", payloadOf("available", nil)), ""},
 			},
 			want: createTime,
 		},
@@ -1041,6 +1281,14 @@ func payloadOf(state string, size map[string]any) event.PayloadEnvelope {
 	return event.PayloadEnvelope{State: &state, Size: size}
 }
 
+// payloadNaming is p naming an application, where the empty string is a resource
+// without the tag. A payload that does not go through it names none, which means
+// the application did not change.
+func payloadNaming(name string, p event.PayloadEnvelope) event.PayloadEnvelope {
+	p.Application = &name
+	return p
+}
+
 // sizeGB is the size of a volume of gb gigabytes. The number is a float64
 // because that is what it comes back as once it has been through JSON.
 func sizeGB(gb float64) map[string]any {
@@ -1156,14 +1404,15 @@ func replays(t *testing.T, reg *prometheus.Registry) map[string]float64 {
 	return found
 }
 
-// corrupt overwrites the state of every projection row, which is the drift a
-// rebuild has to remove. It returns the rows as they stand afterwards, so a test
-// can assert that a filtered run left the rows outside its filter alone.
+// corrupt overwrites the state and the application of every projection row,
+// which is the drift a rebuild has to remove. It returns the rows as they stand
+// afterwards, so a test can assert that a filtered run left the rows outside its
+// filter alone.
 func corrupt(t *testing.T, db storetest.DB) map[projection.Key]string {
 	t.Helper()
 
 	if _, err := db.Store.Pool().Exec(t.Context(),
-		`UPDATE current_resources SET state = 'corrupt'`); err != nil {
+		`UPDATE current_resources SET state = 'corrupt', application = 'corrupt'`); err != nil {
 		t.Fatalf("corrupting the projection rows: %v", err)
 	}
 	return snapshots(t, db)
@@ -1223,12 +1472,12 @@ func readRow(t *testing.T, db storetest.DB, key projection.Key) (projectionRow, 
 	var row projectionRow
 	err := db.Store.Pool().QueryRow(t.Context(),
 		`SELECT platform, project_id, state, size, created_at, deleted_at,
-		        last_event_type, last_event_at, last_payload, first_event_at
+		        last_event_type, last_event_at, last_payload, first_event_at, application
 		 FROM current_resources
 		 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3`,
 		key.Cloud, key.ResourceType, key.ResourceID,
 	).Scan(&row.platform, &row.projectID, &row.state, &row.size, &row.createdAt, &row.deletedAt,
-		&row.lastEventType, &row.lastEventAt, &row.lastPayload, &row.firstEventAt)
+		&row.lastEventType, &row.lastEventAt, &row.lastPayload, &row.firstEventAt, &row.application)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return projectionRow{}, false
 	}
@@ -1321,6 +1570,13 @@ func assertRow(t *testing.T, db storetest.DB, key projection.Key, w want) {
 		t.Errorf("last event type = %q, want %q", got.lastEventType, w.lastEventType)
 	}
 	assertTime(t, "last event at", got.lastEventAt, &w.lastEventAt)
+	wantApplication := w.application
+	if wantApplication == "" {
+		wantApplication = application.Untagged
+	}
+	if got.application != wantApplication {
+		t.Errorf("application = %q, want %q", got.application, wantApplication)
+	}
 }
 
 // assertTime fails the test unless got holds want, where a nil want is the NULL

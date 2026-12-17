@@ -455,7 +455,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want nil", err)
 		}
-		if want := []int64{15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 		if tableExists(t, s, "size_names") {
@@ -490,7 +490,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want the rollback to tolerate the table that is gone", err)
 		}
-		if want := []int64{15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 	})
@@ -518,7 +518,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(13) error = %v, want nil", err)
 		}
-		if want := []int64{15, 14}; !slices.Equal(rolledBack, want) {
+		if want := []int64{16, 15, 14}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(13) = %v, want %v", rolledBack, want)
 		}
 		if _, ok := columnNullable(t, s, "current_resources", "state_since"); ok {
@@ -602,7 +602,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(14) error = %v, want nil", err)
 		}
-		if want := []int64{15}; !slices.Equal(rolledBack, want) {
+		if want := []int64{16, 15}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(14) = %v, want %v", rolledBack, want)
 		}
 		for _, table := range []string{"instance_usage_measured_days", "instance_usage_days"} {
@@ -610,6 +610,107 @@ func TestMigrate(t *testing.T) {
 				t.Errorf("%s survived the rollback to 14", table)
 			}
 		}
+	})
+
+	t.Run("the application comes and goes with 0016", func(t *testing.T) {
+		tagged := db.NewSiblingDB(t, "migrate_application")
+		if _, err := store.Migrate(t.Context(), tagged); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), tagged, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		down := func(t *testing.T) {
+			t.Helper()
+
+			rolledBack, err := store.MigrateDownTo(t.Context(), tagged, 15)
+			if err != nil {
+				t.Fatalf("MigrateDownTo(15) error = %v, want nil", err)
+			}
+			if want := []int64{16}; !slices.Equal(rolledBack, want) {
+				t.Errorf("MigrateDownTo(15) = %v, want %v", rolledBack, want)
+			}
+			if _, ok := columnNullable(t, s, "current_resources", "application"); ok {
+				t.Error("current_resources.application survived the rollback to 15")
+			}
+		}
+		up := func(t *testing.T) {
+			t.Helper()
+
+			applied, err := store.Migrate(t.Context(), tagged)
+			if err != nil {
+				t.Fatalf("Migrate() error = %v, want nil", err)
+			}
+			if want := []int64{16}; !slices.Equal(applied, want) {
+				t.Errorf("Migrate() = %v, want %v", applied, want)
+			}
+			// Every row names an application, so the column takes no NULL.
+			if nullable, ok := columnNullable(t, s, "current_resources", "application"); !ok || nullable {
+				t.Errorf("current_resources.application present = %t, nullable = %t, want a column that takes no NULL",
+					ok, nullable)
+			}
+		}
+		// The upsert of the previous release, which does not name the column. A
+		// pod of it runs against version 15 before the upgrade and against
+		// version 16 during it.
+		upsertOfFifteen := func(t *testing.T, resourceID string) {
+			t.Helper()
+
+			if _, err := s.Pool().Exec(t.Context(),
+				`INSERT INTO current_resources
+				     (cloud, platform, resource_type, resource_id, project_id, state,
+				      last_event_type, last_event_at, first_event_at, state_since)
+				 VALUES ('os-legacy', 'openstack', 'volume', $1, 'p-1', 'available',
+				         'volume.create', now(), now(), now())
+				 ON CONFLICT (cloud, resource_type, resource_id) DO UPDATE
+				 SET last_event_type = EXCLUDED.last_event_type`, resourceID); err != nil {
+				t.Fatalf("writing %s the way the previous release does: %v", resourceID, err)
+			}
+		}
+		assertApplications := func(t *testing.T, want map[string]string) {
+			t.Helper()
+
+			rows, err := s.Pool().Query(t.Context(), `SELECT resource_id, application FROM current_resources`)
+			if err != nil {
+				t.Fatalf("reading the applications: %v", err)
+			}
+			got := map[string]string{}
+			var id, name string
+			if _, err := pgx.ForEachRow(rows, []any{&id, &name}, func() error {
+				got[id] = name
+				return nil
+			}); err != nil {
+				t.Fatalf("reading the applications: %v", err)
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("applications = %v, want %v", got, want)
+			}
+		}
+
+		down(t)
+		upsertOfFifteen(t, "vol-before")
+
+		up(t)
+		upsertOfFifteen(t, "vol-during")
+		assertApplications(t, map[string]string{"vol-before": "untagged", "vol-during": "untagged"})
+
+		// An old pod that folds an event of a tagged resource leaves the name as
+		// it was.
+		if _, err := s.Pool().Exec(t.Context(),
+			`UPDATE current_resources SET application = 'billing' WHERE resource_id = 'vol-before'`); err != nil {
+			t.Fatalf("naming an application: %v", err)
+		}
+		upsertOfFifteen(t, "vol-before")
+		assertApplications(t, map[string]string{"vol-before": "billing", "vol-during": "untagged"})
+
+		// The rollback keeps the rows and loses the name, so the repeated upgrade
+		// finds both rows untagged until the projection is rebuilt.
+		down(t)
+		up(t)
+		assertApplications(t, map[string]string{"vol-before": "untagged", "vol-during": "untagged"})
 	})
 
 	t.Run("rows written at 13 carry no state_since", func(t *testing.T) {
@@ -642,7 +743,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{14, 15}; !slices.Equal(applied, want) {
+		if want := []int64{14, 15, 16}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		var filled int
@@ -1156,7 +1257,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
 		}
-		if want := []int64{15, 14, 13}; !slices.Equal(rolledBack, want) {
+		if want := []int64{16, 15, 14, 13}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(12) = %v, want %v", rolledBack, want)
 		}
 		s, err := store.New(t.Context(), copies, 1)
@@ -1200,7 +1301,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{13, 14, 15}; !slices.Equal(applied, want) {
+		if want := []int64{13, 14, 15, 16}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 

@@ -47,6 +47,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/core/timeline"
 	"github.com/b42labs/tally/internal/reporting/metrics"
@@ -216,6 +217,7 @@ func Replay(ctx context.Context, tx pgx.Tx, key Key, m *metrics.Metrics) error {
 		platform:      last.Platform,
 		projectID:     last.ProjectID,
 		size:          []byte(emptySize),
+		application:   application.Untagged,
 		firstEventAt:  history[0].Timestamp,
 		createdAt:     tl.CreatedAt,
 		deletedAt:     tl.DeletedAt,
@@ -226,8 +228,14 @@ func Replay(ctx context.Context, tx pgx.Tx, key Key, m *metrics.Metrics) error {
 	// created and deleted at one instant leaves a zero-duration interval, which
 	// bills nothing and is therefore dropped, but the size its history reported
 	// is still what the row has to carry. The incremental fold takes the size of
-	// the last event that reported one, so this does too.
+	// the last event that reported one, so this does too. The application is
+	// taken the same way, from the last event that names one. A delete is left
+	// out of that: neither the incremental fold nor the timeline reads its
+	// payload, and the row has to name the application the usage is billed under.
 	for _, e := range history {
+		if e.Payload.Application != nil && event.Categorize(e.EventType) != event.CategoryDelete {
+			current.application = application.Name(*e.Payload.Application)
+		}
 		if e.Payload.Size == nil {
 			continue
 		}
@@ -267,9 +275,9 @@ func Replay(ctx context.Context, tx pgx.Tx, key Key, m *metrics.Metrics) error {
 
 // trailingRunStart is the start of the trailing run of intervals: walking back
 // from the last one while the interval before it has the same state and ends
-// where the next one starts. A size or project change inside one state splits
-// an interval and keeps the run; a gap, which a delete followed by a later
-// create leaves, ends it.
+// where the next one starts. A size, project or application change inside one
+// state splits an interval and keeps the run; a gap, which a delete followed by
+// a later create leaves, ends it.
 //
 // The engine's trailingStateRuns in internal/engine/runs applies the same rule
 // to the metering drafts of a cost snapshot, and the unattached-volume report
@@ -568,6 +576,8 @@ type snapshot struct {
 	projectID string
 	state     string
 	size      []byte
+	// application is the name the resource is reported under, never empty.
+	application string
 	// firstEventAt is the earliest event folded into the row. It is not
 	// optional the way createdAt is: a row is written only where there is a
 	// history to derive it from, so every row has one, whether or not that
@@ -638,12 +648,15 @@ func (s *snapshot) fold(e event.Stored) error {
 	return nil
 }
 
-// applyPayload takes over the state and the size the payload reports. A member
-// the payload leaves out means the resource kept it, which is how timeline reads
-// a payload as well.
+// applyPayload takes over the state, the application and the size the payload
+// reports. A member the payload leaves out means the resource kept it, which is
+// how timeline reads a payload as well.
 func (s *snapshot) applyPayload(p event.PayloadEnvelope) error {
 	if p.State != nil {
 		s.state = *p.State
+	}
+	if p.Application != nil {
+		s.application = application.Name(*p.Application)
 	}
 	if p.Size == nil {
 		return nil
@@ -671,7 +684,8 @@ func lock(ctx context.Context, q *sqlcgen.Queries, key Key) error {
 
 // loadRow reads the projection row of key FOR UPDATE and reports whether there
 // is one. A key without a row starts from an empty snapshot, whose size is the
-// empty object the NOT NULL column needs.
+// empty object the NOT NULL column needs and whose application is untagged until
+// an event names one.
 func loadRow(ctx context.Context, q *sqlcgen.Queries, key Key) (snapshot, bool, error) {
 	row, err := q.GetCurrentResourceForUpdate(ctx, sqlcgen.GetCurrentResourceForUpdateParams{
 		Cloud:        key.Cloud,
@@ -680,7 +694,7 @@ func loadRow(ctx context.Context, q *sqlcgen.Queries, key Key) (snapshot, bool, 
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return snapshot{size: []byte(emptySize)}, false, nil
+			return snapshot{size: []byte(emptySize), application: application.Untagged}, false, nil
 		}
 		return snapshot{}, false, fmt.Errorf("loading the projection row of %s: %w", key.id(), err)
 	}
@@ -690,6 +704,7 @@ func loadRow(ctx context.Context, q *sqlcgen.Queries, key Key) (snapshot, bool, 
 		projectID:     row.ProjectID,
 		state:         row.State,
 		size:          row.Size,
+		application:   row.Application,
 		firstEventAt:  row.FirstEventAt.Time,
 		createdAt:     timePtr(row.CreatedAt),
 		deletedAt:     timePtr(row.DeletedAt),
@@ -711,6 +726,7 @@ func upsert(ctx context.Context, q *sqlcgen.Queries, key Key, s snapshot) error 
 		ProjectID:     s.projectID,
 		State:         s.state,
 		Size:          s.size,
+		Application:   s.application,
 		FirstEventAt:  pgtype.Timestamptz{Time: s.firstEventAt, Valid: true},
 		CreatedAt:     timestamptz(s.createdAt),
 		DeletedAt:     timestamptz(s.deletedAt),

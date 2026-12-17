@@ -122,11 +122,12 @@ type CountCurrentResourcesGroupedRow struct {
 	Resources    int64
 }
 
-// The projection counted along all five dimensions the resource statistics can
-// group by. The route takes any non-empty combination of them, which is
-// thirty-one groupings and would be thirty-one static queries. A coarser
-// grouping is the sum of these rows over the dimensions it drops, so this one
-// query answers every combination and the handler adds the rows up in Go.
+// The projection counted along the five dimensions of the resource statistics
+// that idx_current_resources_stats holds. The route takes any combination of
+// them, which would be one static query each. A coarser grouping is the sum of
+// these rows over the dimensions it drops, so this one query answers every
+// combination and the handler adds the rows up in Go. A grouping by application
+// is the one it does not answer; the query below does.
 //
 // The status filter and the scope pair are the ones ListCurrentResources runs,
 // so the counts cover the rows the list serves and nothing else.
@@ -155,6 +156,72 @@ func (q *Queries) CountCurrentResourcesGrouped(ctx context.Context, arg CountCur
 			&i.ResourceType,
 			&i.State,
 			&i.ProjectID,
+			&i.Resources,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countCurrentResourcesGroupedByApplication = `-- name: CountCurrentResourcesGroupedByApplication :many
+SELECT cloud, platform, resource_type, state, project_id, application, count(*) AS resources
+FROM current_resources
+WHERE ($1::boolean IS NULL OR (state = 'deleted') = $1)
+  AND ($2::text[] IS NULL
+       OR (cloud, project_id) IN (SELECT unnest($2::text[]),
+                                         unnest($3::text[])))
+GROUP BY cloud, platform, resource_type, state, project_id, application
+LIMIT $4
+`
+
+type CountCurrentResourcesGroupedByApplicationParams struct {
+	Deleted       pgtype.Bool
+	ScopeClouds   []string
+	ScopeProjects []string
+	RowCap        int32
+}
+
+type CountCurrentResourcesGroupedByApplicationRow struct {
+	Cloud        string
+	Platform     string
+	ResourceType string
+	State        string
+	ProjectID    string
+	Application  string
+	Resources    int64
+}
+
+// The count above along a sixth dimension, the application. It runs only for a
+// request that names application: the column is in no index, so this reads the
+// table where the query above reads idx_current_resources_stats, and a tenant
+// chooses the values, so it can return many more rows than a grouping without
+// the application. The filter, the scope and the cap are the same.
+func (q *Queries) CountCurrentResourcesGroupedByApplication(ctx context.Context, arg CountCurrentResourcesGroupedByApplicationParams) ([]CountCurrentResourcesGroupedByApplicationRow, error) {
+	rows, err := q.db.Query(ctx, countCurrentResourcesGroupedByApplication,
+		arg.Deleted,
+		arg.ScopeClouds,
+		arg.ScopeProjects,
+		arg.RowCap,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountCurrentResourcesGroupedByApplicationRow
+	for rows.Next() {
+		var i CountCurrentResourcesGroupedByApplicationRow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.Platform,
+			&i.ResourceType,
+			&i.State,
+			&i.ProjectID,
+			&i.Application,
 			&i.Resources,
 		); err != nil {
 			return nil, err
@@ -620,7 +687,7 @@ func (q *Queries) GetAPITokenForUpdate(ctx context.Context, id uuid.UUID) (ApiTo
 const getCurrentResource = `-- name: GetCurrentResource :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at, state_since
+       first_event_at, state_since, application
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3
 `
@@ -651,6 +718,7 @@ func (q *Queries) GetCurrentResource(ctx context.Context, arg GetCurrentResource
 		&i.LastPayload,
 		&i.FirstEventAt,
 		&i.StateSince,
+		&i.Application,
 	)
 	return i, err
 }
@@ -658,7 +726,7 @@ func (q *Queries) GetCurrentResource(ctx context.Context, arg GetCurrentResource
 const getCurrentResourceForUpdate = `-- name: GetCurrentResourceForUpdate :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at, state_since
+       first_event_at, state_since, application
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3
 FOR UPDATE
@@ -688,6 +756,7 @@ func (q *Queries) GetCurrentResourceForUpdate(ctx context.Context, arg GetCurren
 		&i.LastPayload,
 		&i.FirstEventAt,
 		&i.StateSince,
+		&i.Application,
 	)
 	return i, err
 }
@@ -1290,7 +1359,7 @@ func (q *Queries) ListCloudsWithResources(ctx context.Context, arg ListCloudsWit
 const listCurrentResources = `-- name: ListCurrentResources :many
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at, state_since
+       first_event_at, state_since, application
 FROM current_resources
 WHERE ($1::text IS NULL OR cloud = $1)
   AND ($2::text IS NULL OR platform = $2)
@@ -1367,6 +1436,7 @@ func (q *Queries) ListCurrentResources(ctx context.Context, arg ListCurrentResou
 			&i.LastPayload,
 			&i.FirstEventAt,
 			&i.StateSince,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}
@@ -1379,7 +1449,7 @@ func (q *Queries) ListCurrentResources(ctx context.Context, arg ListCurrentResou
 }
 
 const listCurrentResourcesByCloud = `-- name: ListCurrentResourcesByCloud :many
-SELECT resource_type, resource_id, project_id, state, size, last_event_at
+SELECT resource_type, resource_id, project_id, state, size, application, last_event_at
 FROM current_resources
 WHERE cloud = $1
 `
@@ -1390,10 +1460,11 @@ type ListCurrentResourcesByCloudRow struct {
 	ProjectID    string
 	State        string
 	Size         []byte
+	Application  string
 	LastEventAt  pgtype.Timestamptz
 }
 
-// The stored side of the reconciliation diff, in the six columns the diff
+// The stored side of the reconciliation diff, in the seven columns the diff
 // reads. Deleted resources are part of the answer: one the adapter reports
 // again has come back, and telling that apart from a first sighting needs the
 // row. last_event_at is what a correction has to be dated past to reach the
@@ -1413,6 +1484,7 @@ func (q *Queries) ListCurrentResourcesByCloud(ctx context.Context, cloud string)
 			&i.ProjectID,
 			&i.State,
 			&i.Size,
+			&i.Application,
 			&i.LastEventAt,
 		); err != nil {
 			return nil, err
@@ -2185,12 +2257,12 @@ type ListOwnersInstanceFoldEventsRow struct {
 // state and three members of the size of each payload. The report reads the
 // image and the dimensions off the size, and whether a run accrued hours off
 // the state, so it cannot do without them the way the summary does. The rest of
-// the size is left in the database: the fold splits an interval on any member
-// that changes, and an interval split on a member the report does not read adds
-// up to the same hours. A size that is not an object is passed on whole, so
-// decoding it fails as it would have, and an absent one stays absent:
-// jsonb_build_object carries a null for a member the event lacks and is never
-// SQL NULL itself.
+// the size and the application are left in the database: the fold splits an
+// interval on any member that changes, and an interval split on a member the
+// report does not read adds up to the same hours. A size that is not an object
+// is passed on whole, so decoding it fails as it would have, and an absent one
+// stays absent: jsonb_build_object carries a null for a member the event lacks
+// and is never SQL NULL itself.
 func (q *Queries) ListOwnersInstanceFoldEvents(ctx context.Context, arg ListOwnersInstanceFoldEventsParams) ([]ListOwnersInstanceFoldEventsRow, error) {
 	rows, err := q.db.Query(ctx, listOwnersInstanceFoldEvents,
 		arg.Clouds,
@@ -2280,8 +2352,8 @@ type ListProjectFoldEventsRow struct {
 // idx_events_resource leads with and whose first two columns are what the
 // hypertable segments its compressed chunks by.
 //
-// No payload is read. The fold takes state and size out of it only to split a
-// run of intervals where the billable configuration changed, and the pieces of a
+// No payload is read. The fold takes state, size and application out of it only
+// to split a run of intervals where one of them changed, and the pieces of a
 // split run add up to the run itself, so no number this summary reports depends
 // on them. They are what this read would cost: the column is JSONB the schema
 // puts no bound on, and every row of it would be unmarshalled into a map.
@@ -3181,8 +3253,8 @@ const upsertCurrentResource = `-- name: UpsertCurrentResource :exec
 INSERT INTO current_resources (cloud, platform, resource_type, resource_id,
                                project_id, state, size, created_at, deleted_at,
                                last_event_type, last_event_at, last_payload,
-                               first_event_at, state_since)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                               first_event_at, state_since, application)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (cloud, resource_type, resource_id) DO UPDATE
 SET platform = EXCLUDED.platform,
     project_id = EXCLUDED.project_id,
@@ -3194,7 +3266,8 @@ SET platform = EXCLUDED.platform,
     last_event_at = EXCLUDED.last_event_at,
     last_payload = EXCLUDED.last_payload,
     first_event_at = EXCLUDED.first_event_at,
-    state_since = EXCLUDED.state_since
+    state_since = EXCLUDED.state_since,
+    application = EXCLUDED.application
 `
 
 type UpsertCurrentResourceParams struct {
@@ -3212,6 +3285,7 @@ type UpsertCurrentResourceParams struct {
 	LastPayload   []byte
 	FirstEventAt  pgtype.Timestamptz
 	StateSince    pgtype.Timestamptz
+	Application   string
 }
 
 func (q *Queries) UpsertCurrentResource(ctx context.Context, arg UpsertCurrentResourceParams) error {
@@ -3230,6 +3304,7 @@ func (q *Queries) UpsertCurrentResource(ctx context.Context, arg UpsertCurrentRe
 		arg.LastPayload,
 		arg.FirstEventAt,
 		arg.StateSince,
+		arg.Application,
 	)
 	return err
 }

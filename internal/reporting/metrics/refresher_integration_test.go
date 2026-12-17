@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
@@ -268,6 +269,7 @@ func seed(t *testing.T, db storetest.DB, g group, resourceID string) {
 		LastEventType: g.resourceType + ".create",
 		LastEventAt:   pgtype.Timestamptz{Time: lastEventAt, Valid: true},
 		FirstEventAt:  pgtype.Timestamptz{Time: lastEventAt, Valid: true},
+		Application:   application.Untagged,
 	}); err != nil {
 		t.Fatalf("seeding the projection row of %s: %v", resourceID, err)
 	}

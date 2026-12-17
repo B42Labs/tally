@@ -81,7 +81,7 @@ ORDER BY platform, resource_type;
 -- name: GetCurrentResourceForUpdate :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at, state_since
+       first_event_at, state_since, application
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3
 FOR UPDATE;
@@ -90,8 +90,8 @@ FOR UPDATE;
 INSERT INTO current_resources (cloud, platform, resource_type, resource_id,
                                project_id, state, size, created_at, deleted_at,
                                last_event_type, last_event_at, last_payload,
-                               first_event_at, state_since)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                               first_event_at, state_since, application)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (cloud, resource_type, resource_id) DO UPDATE
 SET platform = EXCLUDED.platform,
     project_id = EXCLUDED.project_id,
@@ -103,7 +103,8 @@ SET platform = EXCLUDED.platform,
     last_event_at = EXCLUDED.last_event_at,
     last_payload = EXCLUDED.last_payload,
     first_event_at = EXCLUDED.first_event_at,
-    state_since = EXCLUDED.state_since;
+    state_since = EXCLUDED.state_since,
+    application = EXCLUDED.application;
 
 -- The history of one resource. Two callers read it: the projection replay, which
 -- folds every event there is under no scope and no bound, and the two
@@ -206,7 +207,7 @@ LIMIT sqlc.arg('page_size');
 -- name: ListCurrentResources :many
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at, state_since
+       first_event_at, state_since, application
 FROM current_resources
 WHERE (sqlc.narg('cloud')::text IS NULL OR cloud = sqlc.narg('cloud'))
   AND (sqlc.narg('platform')::text IS NULL OR platform = sqlc.narg('platform'))
@@ -273,7 +274,7 @@ LIMIT sqlc.arg('page_size');
 -- name: GetCurrentResource :one
 SELECT cloud, platform, resource_type, resource_id, project_id, state, size,
        created_at, deleted_at, last_event_type, last_event_at, last_payload,
-       first_event_at, state_since
+       first_event_at, state_since, application
 FROM current_resources
 WHERE cloud = $1 AND resource_type = $2 AND resource_id = $3;
 
@@ -495,13 +496,13 @@ WHERE cloud = $1 AND status = 'completed'
 ORDER BY started_at DESC
 LIMIT 1;
 
--- The stored side of the reconciliation diff, in the six columns the diff
+-- The stored side of the reconciliation diff, in the seven columns the diff
 -- reads. Deleted resources are part of the answer: one the adapter reports
 -- again has come back, and telling that apart from a first sighting needs the
 -- row. last_event_at is what a correction has to be dated past to reach the
 -- row at all: one the fold orders before it replays the history instead.
 -- name: ListCurrentResourcesByCloud :many
-SELECT resource_type, resource_id, project_id, state, size, last_event_at
+SELECT resource_type, resource_id, project_id, state, size, application, last_event_at
 FROM current_resources
 WHERE cloud = $1;
 
@@ -541,11 +542,12 @@ SELECT platform, cloud, resource_type, state, COUNT(*) AS resources
 FROM current_resources
 GROUP BY platform, cloud, resource_type, state;
 
--- The projection counted along all five dimensions the resource statistics can
--- group by. The route takes any non-empty combination of them, which is
--- thirty-one groupings and would be thirty-one static queries. A coarser
--- grouping is the sum of these rows over the dimensions it drops, so this one
--- query answers every combination and the handler adds the rows up in Go.
+-- The projection counted along the five dimensions of the resource statistics
+-- that idx_current_resources_stats holds. The route takes any combination of
+-- them, which would be one static query each. A coarser grouping is the sum of
+-- these rows over the dimensions it drops, so this one query answers every
+-- combination and the handler adds the rows up in Go. A grouping by application
+-- is the one it does not answer; the query below does.
 --
 -- The status filter and the scope pair are the ones ListCurrentResources runs,
 -- so the counts cover the rows the list serves and nothing else.
@@ -562,6 +564,21 @@ WHERE (sqlc.narg('deleted')::boolean IS NULL OR (state = 'deleted') = sqlc.narg(
        OR (cloud, project_id) IN (SELECT unnest(sqlc.narg('scope_clouds')::text[]),
                                          unnest(sqlc.narg('scope_projects')::text[])))
 GROUP BY cloud, platform, resource_type, state, project_id
+LIMIT sqlc.arg('row_cap');
+
+-- The count above along a sixth dimension, the application. It runs only for a
+-- request that names application: the column is in no index, so this reads the
+-- table where the query above reads idx_current_resources_stats, and a tenant
+-- chooses the values, so it can return many more rows than a grouping without
+-- the application. The filter, the scope and the cap are the same.
+-- name: CountCurrentResourcesGroupedByApplication :many
+SELECT cloud, platform, resource_type, state, project_id, application, count(*) AS resources
+FROM current_resources
+WHERE (sqlc.narg('deleted')::boolean IS NULL OR (state = 'deleted') = sqlc.narg('deleted'))
+  AND (sqlc.narg('scope_clouds')::text[] IS NULL
+       OR (cloud, project_id) IN (SELECT unnest(sqlc.narg('scope_clouds')::text[]),
+                                         unnest(sqlc.narg('scope_projects')::text[])))
+GROUP BY cloud, platform, resource_type, state, project_id, application
 LIMIT sqlc.arg('row_cap');
 
 -- The event statistics route, as one row per bucket and group. The window is
@@ -633,8 +650,8 @@ FROM (
 -- idx_events_resource leads with and whose first two columns are what the
 -- hypertable segments its compressed chunks by.
 --
--- No payload is read. The fold takes state and size out of it only to split a
--- run of intervals where the billable configuration changed, and the pieces of a
+-- No payload is read. The fold takes state, size and application out of it only
+-- to split a run of intervals where one of them changed, and the pieces of a
 -- split run add up to the run itself, so no number this summary reports depends
 -- on them. They are what this read would cost: the column is JSONB the schema
 -- puts no bound on, and every row of it would be unmarshalled into a map.
@@ -690,12 +707,12 @@ FROM (
 -- state and three members of the size of each payload. The report reads the
 -- image and the dimensions off the size, and whether a run accrued hours off
 -- the state, so it cannot do without them the way the summary does. The rest of
--- the size is left in the database: the fold splits an interval on any member
--- that changes, and an interval split on a member the report does not read adds
--- up to the same hours. A size that is not an object is passed on whole, so
--- decoding it fails as it would have, and an absent one stays absent:
--- jsonb_build_object carries a null for a member the event lacks and is never
--- SQL NULL itself.
+-- the size and the application are left in the database: the fold splits an
+-- interval on any member that changes, and an interval split on a member the
+-- report does not read adds up to the same hours. A size that is not an object
+-- is passed on whole, so decoding it fails as it would have, and an absent one
+-- stays absent: jsonb_build_object carries a null for a member the event lacks
+-- and is never SQL NULL itself.
 -- name: ListOwnersInstanceFoldEvents :many
 SELECT e.event_id, e.timestamp, e.received_at, e.event_type, e.platform, e.cloud,
        e.resource_type, e.resource_id, e.project_id, e.source,
