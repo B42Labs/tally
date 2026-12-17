@@ -46,6 +46,7 @@ type CorrectionDelta struct {
 	NewAmount     pgtype.Numeric
 	Delta         pgtype.Numeric
 	Currency      string
+	Application   string
 }
 
 type CostSnapshot struct {

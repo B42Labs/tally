@@ -62,6 +62,11 @@ func TestIngestConverges(t *testing.T) {
 				len(rows), len(orders)+1)
 		}
 		want := rows[inOrder]
+		// The orders are compared with one row, so that row has to be right: the
+		// transfer took the tag away and nothing after it counts.
+		if !strings.Contains(want, `"application": "untagged"`) {
+			t.Errorf("row of in-order ingestion = %s, want it untagged after the transfer", want)
+		}
 		for id, row := range rows {
 			if row != want {
 				t.Errorf("row of %s = %s, want the row of in-order ingestion, %s", id, row, want)
@@ -208,21 +213,31 @@ func TestIngestConverges(t *testing.T) {
 
 // history is the five events one resource lives through, in the order they
 // happened: it is created, resized, paused, handed to another project, and
-// deleted. The event ids carry the cloud, so the same history can run in a
-// second cloud without meeting the first one's events as duplicates.
+// deleted. Its application is set by the create, changed by the resize, left
+// alone by the pause, and removed by the transfer. The delete names one as well,
+// which neither path of the projection reads. The event ids carry the cloud, so
+// the same history can run in a second cloud without meeting the first one's
+// events as duplicates.
 func history(res resource) []event.Event {
 	prefix := res.cloud + "-" + res.id
 	at := func(step int) time.Time { return createTime.Add(time.Duration(step) * time.Hour) }
 
+	naming := func(name string, p event.PayloadEnvelope) event.PayloadEnvelope {
+		p.Application = &name
+		return p
+	}
+
 	// The resource changes hands, which every event from then on reports.
-	transfer := res.event(prefix+"-transfer", "volume.update", at(3), payloadOf("paused", nil))
+	transfer := res.event(prefix+"-transfer", "volume.update", at(3), naming("", payloadOf("paused", nil)))
 	transfer.ProjectID = projectB
-	remove := res.event(prefix+"-delete", "volume.delete", at(4), event.PayloadEnvelope{})
+	remove := res.event(prefix+"-delete", "volume.delete", at(4), naming("archive", event.PayloadEnvelope{}))
 	remove.ProjectID = projectB
 
 	return []event.Event{
-		res.event(prefix+"-create", "volume.create", at(0), payloadOf("available", volumeSize(10))),
-		res.event(prefix+"-resize", "volume.resize", at(1), payloadOf("available", volumeSize(20))),
+		res.event(prefix+"-create", "volume.create", at(0),
+			naming("billing", payloadOf("available", volumeSize(10)))),
+		res.event(prefix+"-resize", "volume.resize", at(1),
+			naming("shop", payloadOf("available", volumeSize(20)))),
 		res.event(prefix+"-pause", "volume.update", at(2), payloadOf("paused", nil)),
 		transfer,
 		remove,
