@@ -527,6 +527,22 @@ func waitForHealthz(t *testing.T, port int, done <-chan error) {
 	t.Fatalf("the collector did not answer on port %d within %v", port, startupTimeout)
 }
 
+// TestEnvExampleListsEveryVariable keeps the example file complete: a variable
+// the collector reads but nobody documents is one an operator finds out about
+// from a failure.
+func TestEnvExampleListsEveryVariable(t *testing.T) {
+	example, err := os.ReadFile(".env.example")
+	if err != nil {
+		t.Fatalf("reading .env.example: %v", err)
+	}
+
+	for _, name := range openstack.EnvNames {
+		if !strings.Contains(string(example), name) {
+			t.Errorf(".env.example does not mention %s", name)
+		}
+	}
+}
+
 // TestReferencePageIsCurrent holds the command line reference page of this
 // binary to the flags it documents. A flag added here without the page being
 // regenerated fails this test rather than leaving a reader with a set the

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1472,6 +1474,182 @@ func TestMapNotificationProducesACopyEventFromAnEmptyPayload(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.Payload.Size, tc.wantSize) {
 				t.Errorf("payload.size = %v, want %v", got.Payload.Size, tc.wantSize)
+			}
+		})
+	}
+}
+
+// applicationText renders payload.application so that a failure tells a member
+// that is not set from one that says the resource has no tag.
+func applicationText(application *string) string {
+	if application == nil {
+		return "none"
+	}
+	return strconv.Quote(*application)
+}
+
+// mappedWithMetadata parses a notification of the given type and maps it. The
+// metadata is the JSON of payload.metadata, so the values a test reads are the
+// ones the decoder produces, and an empty string leaves the member out. The
+// payload names the resource under every id the mapping reads.
+func mappedWithMetadata(t *testing.T, eventType, metadata string) (event.Event, Notification) {
+	t.Helper()
+
+	member := ""
+	if metadata != "" {
+		member = `, "metadata": ` + metadata
+	}
+	notification, err := ParseEnvelope(wrap(t, fmt.Sprintf(`{
+		"message_id": "0d1c2b3a-4958-4677-8695-a4b3c2d1e0f9",
+		"event_type": %q,
+		"timestamp": "2026-03-01 10:00:00.000000",
+		"payload": {
+			"instance_id": "7c1e9a4b-3d5f-4a2c-8e6b-1f3a5c7e9b0d",
+			"volume_id": "1c38e4d1-42db-4271-bd32-9653e80a3603",
+			"snapshot_id": "5e6f7081-92a3-4beb-8c31-4d5e6f708192",
+			"backup_id": "708192a3-b4c5-4d0d-8e53-6f708192a3b4",
+			"tenant_id": "project-1"%s
+		}
+	}`, eventType, member)))
+	if err != nil {
+		t.Fatalf("ParseEnvelope() error = %v, want nil", err)
+	}
+	mapped, ok := MapNotification(notification, goldenCloud)
+	if !ok {
+		t.Fatalf("MapNotification() ok = false, want true for %s", eventType)
+	}
+	return mapped, notification
+}
+
+// TestSetApplication covers the one member of an event that is not read through
+// the mapping table. Nova publishes metadata as an object and cinder as a list
+// of objects, and both shapes are read for both resource types. The difference
+// between no member and an empty one decides what is billed: without the member
+// the resource keeps its application, and an empty one says the tag is gone.
+func TestSetApplication(t *testing.T) {
+	const key = "application"
+
+	// A create and an update of each type: the first is where a tag usually
+	// arrives, the second is how a change to it is learned of.
+	eventTypes := []string{
+		"compute.instance.create.end", "compute.instance.power_off.end",
+		"volume.create.end", "volume.attach.end",
+	}
+
+	tests := []struct {
+		name     string
+		metadata string
+		want     string
+	}{
+		{
+			name:     "nova's object holds the key",
+			metadata: `{"team": "payments", "application": "web"}`,
+			want:     `"web"`,
+		},
+		{
+			name:     "cinder's list holds the key",
+			metadata: `[{"key": "team", "value": "payments"}, {"key": "application", "value": "web"}]`,
+			want:     `"web"`,
+		},
+		{
+			name:     "the key's entry is not the last of the list",
+			metadata: `[{"key": "application", "value": "web"}, {"key": "team", "value": "payments"}]`,
+			want:     `"web"`,
+		},
+		// PostgreSQL stores no NUL and ingest refuses a whole event that carries
+		// one, so a tenant could take the resource off the bill with the value.
+		{name: "the object's value holds a NUL", metadata: `{"application": "we\u0000b\u0000"}`, want: `"web"`},
+		{
+			name:     "the list's value holds a NUL",
+			metadata: `[{"key": "application", "value": "we\u0000b\u0000"}]`,
+			want:     `"web"`,
+		},
+		{name: "the value is a NUL", metadata: `{"application": "\u0000"}`, want: `""`},
+		{name: "the object lacks the key", metadata: `{"team": "payments"}`, want: `""`},
+		{name: "the list lacks the key", metadata: `[{"key": "team", "value": "payments"}]`, want: `""`},
+		{name: "the object is empty", metadata: `{}`, want: `""`},
+		{name: "the list is empty", metadata: `[]`, want: `""`},
+		{name: "the object holds an empty value", metadata: `{"application": ""}`, want: `""`},
+		{
+			name:     "the list holds an empty value",
+			metadata: `[{"key": "application", "value": ""}]`,
+			want:     `""`,
+		},
+		{name: "the object holds a number", metadata: `{"application": 7}`, want: `""`},
+		{name: "the object holds null", metadata: `{"application": null}`, want: `""`},
+		{
+			name:     "the list holds a number",
+			metadata: `[{"key": "application", "value": 7}]`,
+			want:     `""`,
+		},
+		{name: "the list's entry holds no value", metadata: `[{"key": "application"}]`, want: `""`},
+		{
+			name:     "the object spells the key in another case",
+			metadata: `{"Application": "web", "APPLICATION": "web"}`,
+			want:     `""`,
+		},
+		{
+			name:     "the list spells the key in another case",
+			metadata: `[{"key": "Application", "value": "web"}]`,
+			want:     `""`,
+		},
+		{
+			name:     "an entry that is no object is skipped",
+			metadata: `["application", 7, null, {"key": "application", "value": "web"}, ["application", "web"]]`,
+			want:     `"web"`,
+		},
+		{name: "no entry is an object", metadata: `["application", 7, null]`, want: `""`},
+		{name: "the metadata is missing", metadata: "", want: "none"},
+		{name: "the metadata is null", metadata: `null`, want: "none"},
+		{name: "the metadata is a string", metadata: `"application"`, want: "none"},
+		{name: "the metadata is an empty string", metadata: `""`, want: "none"},
+		{name: "the metadata is a number", metadata: `7`, want: "none"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, eventType := range eventTypes {
+				mapped, notification := mappedWithMetadata(t, eventType, tc.metadata)
+
+				setApplication(&mapped, notification, key)
+
+				if got := applicationText(mapped.Payload.Application); got != tc.want {
+					t.Errorf("%s: payload.application = %s, want %s", eventType, got, tc.want)
+				}
+			}
+		})
+	}
+
+	// The metadata of every case holds the key, in both shapes, so that the
+	// reason the member stays unset is the case and not the payload.
+	skipped := []struct {
+		name      string
+		eventType string
+		key       string
+	}{
+		{name: "no key is configured for an instance", eventType: "compute.instance.create.end", key: ""},
+		{name: "no key is configured for a volume", eventType: "volume.create.end", key: ""},
+		{name: "an instance is deleted", eventType: "compute.instance.delete.end", key: key},
+		{name: "a volume is deleted", eventType: "volume.delete.end", key: key},
+		{name: "the event is a volume snapshot's", eventType: "snapshot.create.end", key: key},
+		{name: "the event is a volume backup's", eventType: "backup.create.end", key: key},
+	}
+
+	for _, tc := range skipped {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, metadata := range []string{
+				// The empty name is one a metadata object can hold, and an empty
+				// setting must not read it.
+				`{"application": "web", "": "web"}`,
+				`[{"key": "application", "value": "web"}, {"key": "", "value": "web"}]`,
+			} {
+				mapped, notification := mappedWithMetadata(t, tc.eventType, metadata)
+
+				setApplication(&mapped, notification, tc.key)
+
+				if got := applicationText(mapped.Payload.Application); got != "none" {
+					t.Errorf("metadata %s: payload.application = %s, want none", metadata, got)
+				}
 			}
 		})
 	}

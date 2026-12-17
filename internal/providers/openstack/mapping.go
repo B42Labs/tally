@@ -7,6 +7,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/core/ids"
 	"github.com/b42labs/tally/internal/core/money"
@@ -429,6 +430,41 @@ func MapNotification(n Notification, cloud string) (event.Event, bool) {
 		mapped.EventID = ids.DeterministicEventID(platform, cloud, resourceID, entry.eventType, n.Timestamp)
 	}
 	return mapped, true
+}
+
+// setApplication records on an instance or volume event the value the resource
+// carries under the configured metadata key. It stands outside the mapping table
+// because the key is the operator's, not the notification type's. An empty key
+// turns it off, and a delete says nothing about the resource's tags.
+//
+// Nova publishes metadata as an object, cinder as a list of objects that hold
+// one key and its value each. Metadata that is missing or has another shape
+// leaves the application unset, which means unchanged. Metadata that can be read
+// and does not hold the key as a string sets the empty string, which means the
+// resource has no tag: that is how a removed tag is reported.
+func setApplication(mapped *event.Event, n Notification, key string) {
+	if key == "" || event.Categorize(mapped.EventType) == event.CategoryDelete {
+		return
+	}
+	if mapped.ResourceType != "instance" && mapped.ResourceType != "volume" {
+		return
+	}
+
+	var value string
+	switch metadata := lookup(n.Payload, "metadata").(type) {
+	case map[string]any:
+		value, _ = metadata[key].(string)
+	case []any:
+		for _, element := range metadata {
+			if entry, ok := element.(map[string]any); ok && entry["key"] == key {
+				value, _ = entry["value"].(string)
+			}
+		}
+	default:
+		return
+	}
+	value = application.Clean(value)
+	mapped.Payload.Application = &value
 }
 
 // projectID resolves the project an event is booked to. The payload wins because

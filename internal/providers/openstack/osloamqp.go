@@ -555,6 +555,7 @@ func (c *Consumer) handle(ctx context.Context, delivery amqp091.Delivery) error 
 		c.metrics.Skipped(notification.EventType)
 		return ack(delivery)
 	}
+	setApplication(&mapped, notification, c.cfg.ApplicationKey)
 
 	eventJSON, err := json.Marshal(mapped)
 	if err != nil {
@@ -758,7 +759,9 @@ var secretNameParts = []string{"password", "token", "secret", "connection_info"}
 // that name: the name contains one of secretNameParts, in any letter case. The
 // name is all the rule reads, so it holds for whatever value stands under it.
 // The mapping table reads no member the rule matches, so the comparison the
-// dump exists for loses nothing.
+// dump exists for loses nothing. The one exception is nova's metadata object
+// where TALLY_OSC_APPLICATION_KEY itself contains one of the parts: the dump
+// withholds that value, and the collector records it all the same.
 func secretMember(name string) bool {
 	name = strings.ToLower(name)
 	return slices.ContainsFunc(secretNameParts, func(part string) bool {

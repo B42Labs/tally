@@ -118,3 +118,9 @@ TALLY_OSC_BUFFER_PATH=/var/lib/tally/collector/outbox.db
 # the project from keystone and registers it. Needs the keystone exchange in
 # TALLY_OSC_EXCHANGES and register_projects on the cloud in the clouds file.
 #TALLY_OSC_REFRESH_PROJECTS=false
+
+# The metadata key whose value is recorded as the application of an instance or
+# a volume, matched exactly. It has to be the application_key of the cloud's
+# entry in the clouds file: with two different keys, events and syncs overwrite
+# each other. Empty records no application.
+#TALLY_OSC_APPLICATION_KEY=

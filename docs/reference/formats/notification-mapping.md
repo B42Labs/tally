@@ -1,6 +1,6 @@
 ---
 title: OpenStack notification mapping
-description: Which oslo notification types the collector records, the Tally event each becomes, and how its state and size are read.
+description: Which oslo notification types the collector records, the Tally event each becomes, and how its state, size and application are read.
 quadrant: reference
 audience: integrator
 ---
@@ -226,6 +226,39 @@ full backup. A payload without the size still books the `type`.
 count as zero. The dictionary octavia's worker publishes names neither, whatever
 the load balancer holds, so a create books `{"listeners": 0, "pools": 0}`. A
 member that is not an array is left out.
+
+## The application
+
+`setApplication` in the same file reads `payload.application` once the table
+mapped a notification. It stands outside the table because the key it reads
+belongs to the deployment rather than to a notification type:
+`TALLY_OSC_APPLICATION_KEY` names it, and without one no event carries the
+member. It serves the instances and the volumes, and it leaves a delete alone.
+A snapshot, a backup, an image, a floating IP address and a load balancer name
+no application, so they are reported under `untagged`.
+
+The value comes out of the payload's `metadata`. Nova publishes it as an object,
+cinder as a list of objects that hold one `key` and its `value` each, and both
+shapes are read for both types. The key is matched exactly, case included.
+
+| `metadata` in the notification | `payload.application` |
+| --- | --- |
+| holds the key with a string | that string |
+| can be read and does not hold the key, or holds it with a value that is no string | the empty string, which means the resource carries no such tag |
+| is absent, or is neither an object nor a list | left out, which means unchanged |
+
+An element of cinder's list that is not an object is skipped. NUL characters are
+removed from the value, because the database stores none and the Reporting API
+refuses an event that holds one. A sync removes them as well.
+
+No notification the table books announces a changed tag on its own. The change
+reaches Tally with the next mapped notification of the resource or with the next
+sync, whichever comes first. The sync dates it at its own instant and counts it
+under `action="refreshed"`, as
+[how reconciliation observes a cloud](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed)
+explains.
+[Report cost by application](/how-to/openstack/report-cost-by-application) sets
+the key up.
 
 ## Skipped notifications
 

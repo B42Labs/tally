@@ -14,6 +14,8 @@ import (
 	"time"
 
 	amqp091 "github.com/rabbitmq/amqp091-go"
+
+	"github.com/b42labs/tally/internal/core/testkit"
 )
 
 // wrap builds a message body the way oslo.messaging does: the notification
@@ -1163,6 +1165,106 @@ func TestRequireQuorumBroker(t *testing.T) {
 			}
 			if err.Error() != tc.want {
 				t.Errorf("requireQuorumBroker() error = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// recordingAcknowledger stands in for the broker channel a delivery is settled
+// on and counts the answers, which is what lets a test hand the consumer a
+// delivery without a broker.
+type recordingAcknowledger struct{ acked, refused int }
+
+func (a *recordingAcknowledger) Ack(uint64, bool) error { a.acked++; return nil }
+
+func (a *recordingAcknowledger) Nack(uint64, bool, bool) error { a.refused++; return nil }
+
+func (a *recordingAcknowledger) Reject(uint64, bool) error { a.refused++; return nil }
+
+// TestConsumerRecordsTheApplication covers the path from a delivery to the
+// buffered event. The application is set by a call of its own beside the mapping
+// table, so TestSetApplication stays green when the consumer does not make it or
+// hands it another setting. The buffered JSON is what the sender posts, which is
+// why the test reads the member there.
+func TestConsumerRecordsTheApplication(t *testing.T) {
+	const (
+		instance = `{
+			"message_id": "8f1d3c5b-7a92-4e06-b4d8-2c6e9f0a1b37",
+			"event_type": "compute.instance.create.end",
+			"timestamp": "2026-03-01 12:00:00.000000",
+			"payload": {
+				"instance_id": "7c1e9a4b-3d5f-4a2c-8e6b-1f3a5c7e9b0d",
+				"tenant_id": "9c4a1b2d3e4f5061728394a5b6c7d8e9",
+				"state": "active",
+				"vcpus": 2,
+				"memory_mb": 2048,
+				"root_gb": 20,
+				"instance_type": "m1.small",
+				"metadata": {"application": "web"}
+			}
+		}`
+		volume = `{
+			"message_id": "b25e7d40-91c3-4f68-8a0d-5d7f1c3e9b26",
+			"event_type": "volume.create.end",
+			"timestamp": "2026-03-01 12:00:00.000000",
+			"payload": {
+				"volume_id": "1c38e4d1-42db-4271-bd32-9653e80a3603",
+				"tenant_id": "9c4a1b2d3e4f5061728394a5b6c7d8e9",
+				"status": "available",
+				"size": 50,
+				"volume_type": "ssd",
+				"metadata": [{"key": "application", "value": "database"}]
+			}
+		}`
+	)
+
+	tests := []struct {
+		name           string
+		document       string
+		applicationKey string
+		// want is the member as it is buffered, empty where the event carries none.
+		want string
+	}{
+		{name: "an instance with the key", document: instance, applicationKey: "application", want: `"web"`},
+		{name: "a volume with the key", document: volume, applicationKey: "application", want: `"database"`},
+		{name: "an instance without the key", document: instance, applicationKey: "service", want: `""`},
+		{name: "no key is configured", document: instance, applicationKey: "", want: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig("", nil, testBufferMax)
+			cfg.ApplicationKey = tc.applicationKey
+			box := newOutbox(t)
+			consumer := NewConsumer(cfg, box, freshMetrics(t), testLogger(t))
+			broker := &recordingAcknowledger{}
+
+			err := consumer.handle(t.Context(), amqp091.Delivery{
+				Acknowledger: broker,
+				Body:         wrap(t, tc.document),
+			})
+			if err != nil {
+				t.Fatalf("handle() error = %v, want nil", err)
+			}
+			if broker.acked != 1 || broker.refused != 0 {
+				t.Errorf("the delivery was acknowledged %d times and refused %d times, want 1 and 0",
+					broker.acked, broker.refused)
+			}
+
+			batch := readBatch(t, box, 10)
+			if len(batch) != 1 {
+				t.Fatalf("the outbox holds %d events, want 1", len(batch))
+			}
+			testkit.AssertValidEvent(t, batch[0].EventJSON)
+
+			var buffered struct {
+				Payload map[string]json.RawMessage `json:"payload"`
+			}
+			if err := json.Unmarshal(batch[0].EventJSON, &buffered); err != nil {
+				t.Fatalf("decoding the buffered event: %v", err)
+			}
+			if got := string(buffered.Payload["application"]); got != tc.want {
+				t.Errorf("the buffered event holds payload.application = %s, want %s", got, tc.want)
 			}
 		})
 	}

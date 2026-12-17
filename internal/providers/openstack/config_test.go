@@ -110,6 +110,9 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.RefreshProjects {
 		t.Error("RefreshProjects = true, want false")
 	}
+	if cfg.ApplicationKey != "" {
+		t.Errorf("ApplicationKey = %q, want it empty", cfg.ApplicationKey)
+	}
 	if err := cfg.ValidateServe(); err != nil {
 		t.Errorf("ValidateServe() error = %v, want nil", err)
 	}
@@ -131,6 +134,8 @@ func TestLoadReadsExplicitValues(t *testing.T) {
 		"TALLY_OSC_UNHEALTHY_THRESHOLD_S": "30",
 		"TALLY_OSC_SUMMARY_INTERVAL_S":    "15",
 		"TALLY_OSC_REFRESH_PROJECTS":      "true",
+		// Padded, because no metadata key matches a name with a space around it.
+		"TALLY_OSC_APPLICATION_KEY": " application\t",
 	}))
 
 	cfg, err := Load()
@@ -179,6 +184,9 @@ func TestLoadReadsExplicitValues(t *testing.T) {
 	}
 	if !cfg.RefreshProjects {
 		t.Error("RefreshProjects = false, want true")
+	}
+	if cfg.ApplicationKey != "application" {
+		t.Errorf("ApplicationKey = %q, want %q", cfg.ApplicationKey, "application")
 	}
 }
 
@@ -707,6 +715,22 @@ func TestLoadRejectsAnEmptyTopic(t *testing.T) {
 				t.Fatalf("Load() error = %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+// TestLoadReadsABlankApplicationKeyAsNone covers the variable that holds nothing
+// but whitespace. Kept as it is, it would be a key no resource carries, and every
+// instance and volume would be recorded as untagged instead of not at all.
+func TestLoadReadsABlankApplicationKeyAsNone(t *testing.T) {
+	setEnv(t, withVars(map[string]string{"TALLY_OSC_APPLICATION_KEY": " \t "}))
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil", err)
+	}
+
+	if cfg.ApplicationKey != "" {
+		t.Errorf("ApplicationKey = %q, want it empty", cfg.ApplicationKey)
 	}
 }
 
