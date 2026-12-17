@@ -405,6 +405,7 @@ func resourceOf(row sqlcgen.CurrentResource) (Resource, error) {
 		ProjectId:     row.ProjectID,
 		State:         row.State,
 		Size:          size,
+		Application:   row.Application,
 		FirstEventAt:  row.FirstEventAt.Time.UTC(),
 		LastEventType: row.LastEventType,
 		LastEventAt:   row.LastEventAt.Time.UTC(),
@@ -436,10 +437,11 @@ func resourceOf(row sqlcgen.CurrentResource) (Resource, error) {
 // projection's size column does.
 func lifecycleIntervalOf(interval timeline.Interval) LifecycleInterval {
 	item := LifecycleInterval{
-		From:      interval.Start.UTC(),
-		State:     interval.State,
-		Size:      interval.Size,
-		ProjectId: interval.ProjectID,
+		From:        interval.Start.UTC(),
+		State:       interval.State,
+		Size:        interval.Size,
+		ProjectId:   interval.ProjectID,
+		Application: interval.Application,
 	}
 	if item.Size == nil {
 		item.Size = map[string]any{}

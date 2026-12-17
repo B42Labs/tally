@@ -166,9 +166,11 @@ No credential.
 
 Count the current resources per group
 
-Returns the projection counted along the dimensions `group_by` names, one item per combination of values that carries at least one resource. A combination no resource carries is left out rather than served as a zero. The order is `(cloud, resource_type, state, platform, project_id)` ascending, where a dimension outside the grouping compares as the empty string.
+Returns the projection counted along the dimensions `group_by` names, one item per combination of values that carries at least one resource. A combination no resource carries is left out rather than served as a zero. The order is `(cloud, resource_type, state, platform, project_id, application)` ascending, where a dimension outside the grouping compares as the empty string.
 
-The answer is never paginated: one item stands for however many resources the group holds, so the answer grows with the number of combinations the fleet shows rather than with the fleet. Four of the five dimensions carry a handful of values each; `project_id` carries one per tenant, so a fleet showing more combinations than one answer holds is refused 422 (`urn:tally:error:result_too_large`) rather than served truncated. The counts are taken along all five dimensions whatever `group_by` names, so a coarser grouping does not lower that bound; the part of the fleet `status` selects is what does.
+The answer is never paginated: one item stands for however many resources the group holds, so the answer grows with the number of combinations the fleet shows rather than with the fleet. Four of the six dimensions carry a handful of values each; `project_id` carries one per tenant and `application` whatever names the tenants chose, so a fleet showing more combinations than one answer holds is refused 422 (`urn:tally:error:result_too_large`) rather than served truncated. The counts are taken along the five dimensions other than `application` whatever `group_by` names, and along all six when it names `application`. Of the coarser groupings, only one that leaves `application` out therefore lowers the number of combinations; a narrower `status` always does.
+
+Naming `application` counts the table rather than an index, so such a request costs more the larger the fleet is.
 
 A project token counts the resources whose (cloud, project_id) pair one of its projects names, which is the pair the resource list narrows its rows by.
 
@@ -176,7 +178,7 @@ Security: `apiToken`
 
 | Name | In | Required | Type | Description |
 | --- | --- | --- | --- | --- |
-| `group_by` | `query` | yes | array of `cloud`, `resource_type`, `state`, `platform`, `project_id` | Which dimensions the counts are grouped by, as a comma-separated list. The parameter is given once: a request that repeats it, such as `group_by=cloud&group_by=resource_type`, is answered 400. `cloud` and `resource_type` have to be among them, because they are what an item is read by; a grouping that leaves either out is answered 400. The rule spans the members of one list, which this schema cannot express, so the handler is what enforces it. |
+| `group_by` | `query` | yes | array of `cloud`, `resource_type`, `state`, `platform`, `project_id`, `application` | Which dimensions the counts are grouped by, as a comma-separated list. The parameter is given once: a request that repeats it, such as `group_by=cloud&group_by=resource_type`, is answered 400. `cloud` and `resource_type` have to be among them, because they are what an item is read by; a grouping that leaves either out is answered 400. The rule spans the members of one list, which this schema cannot express, so the handler is what enforces it. |
 | `status` | `query` | no | `active`, `deleted`, `all`, default `active` | Which part of the fleet to count. `active` counts the rows whose state is not deleted, `deleted` counts those alone, and `all` counts both. |
 | `at` | `query` | no | string, `date-time` | The instant the counts describe. Leaving it out asks for the current counts, which is what the projection holds. Any value at all is answered 501 (`urn:tally:error:not_implemented`): counting a past instant means replaying the histories, and the Phase 3 usage records are what answer that. A value meaning "now" cannot be told from a historic one, because the two differ by however long the request took, so omitting the parameter rather than sending a timestamp is how the current counts are asked for. |
 
@@ -801,9 +803,9 @@ Security: `apiToken`
 
 List the cost of every project a run billed
 
-Serves one item per statement or credit note the run stored, ordered by the statement key, which is the cloud and the project id joined by a slash. An item carries what the project was billed and the amounts per platform and resource type that add up to it.
+Serves one item per statement or credit note the run stored, ordered by the statement key, which is the cloud and the project id joined by a slash. An item carries what the project was billed, the amounts per platform and resource type that add up to it, and the amounts per application that do.
 
-The amounts per resource type are summed from the line items of the stored document, the related costs included, so they add up to `base`, what the document shows before adjustments. `total` is what the document bills after them. For a correction run every amount is a difference to the run it corrects, negative for a credit.
+The amounts per resource type and per application are summed from the line items of the stored document, the related costs included, so each of the two arrays adds up to `base`, what the document shows before adjustments. `total` is what the document bills after them. For a correction run every amount is a difference to the run it corrects, negative for a credit.
 
 A page holds at most 200 items, because every item decodes one stored document.
 

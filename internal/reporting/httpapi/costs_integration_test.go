@@ -85,7 +85,7 @@ const (
 const goldenDRDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
 	`"project_id":"proj-789","platform":"openstack",` +
 	`"line_items":[{"resource_type":"volume","resource_id":"vol-789","platform":"openstack",` +
-	`"description":"200 GB volume","periods":[{"state":"in-use","hours":744.00,` +
+	`"application":"untagged","description":"200 GB volume","periods":[{"state":"in-use","hours":744.00,` +
 	`"usage":{"disk_gb":200.0000},"cost":{"disk_gb":22.32,"total":22.32},"state_modifier":1.0000}],` +
 	`"total":22.32}],"related_costs":[],"total":22.32,"currency":"EUR"}`
 
@@ -95,7 +95,9 @@ const goldenDRDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":
 const adjustedKey = "os-prod/proj-adj"
 
 // adjustedDocument is that statement: two resource types, one of them on two
-// lines, a base cost of 150.00 and a net cost of 135.00.
+// lines, a base cost of 150.00 and a net cost of 135.00. Its lines name no
+// application, the way every document stored before engine migration 10 holds
+// them.
 const adjustedDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
 	`"project_id":"proj-adj","platform":"openstack","line_items":[` +
 	`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","description":"an instance","periods":[],"total":100.00},` +
@@ -105,6 +107,40 @@ const adjustedDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":
 	`"total":30.00}],"base_cost":150.00,"adjustments":[{"type":"discount","relation_type":"member_of",` +
 	`"relation_target":"customer-alpha","relation_id":"11111111-1111-1111-1111-111111111111","scope":"all",` +
 	`"rate":-0.100000,"base":150.00,"amount":-15.00}],"net_cost":135.00,"total":135.00,"currency":"EUR"}`
+
+// The documents of the month seedTaggedMonth bills.
+const (
+	// taggedDocument is a statement whose lines name their application: an
+	// instance on two lines because its application changed, a volume that names
+	// none, and a related cost under one of the instance's two. The lines add up
+	// to 31.00 + 62.00 + 7.00 + 30.00 = 130.00, and a discount of ten percent
+	// takes 13.00 off.
+	taggedDocument = `{"billing_period":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z"},` +
+		`"project_id":"proj-tagged","platform":"openstack","line_items":[` +
+		`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"billing","description":"an instance","periods":[],"total":31.00},` +
+		`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"shop","description":"an instance","periods":[],"total":62.00},` +
+		`{"resource_type":"volume","resource_id":"v-1","platform":"openstack","application":"untagged","description":"a volume","periods":[],"total":7.00}],` +
+		`"related_costs":[{"relation_type":"infrastructure_tenant","project_id":"tenant-1","platform":"openstack","line_items":[` +
+		`{"resource_type":"instance","resource_id":"i-2","platform":"openstack","application":"shop","description":"an instance","periods":[],"total":30.00}],` +
+		`"total":30.00}],"base_cost":130.00,"adjustments":[{"type":"discount","relation_type":"member_of",` +
+		`"relation_target":"customer-alpha","relation_id":"11111111-1111-1111-1111-111111111111","scope":"all",` +
+		`"rate":-0.100000,"base":130.00,"amount":-13.00}],"net_cost":117.00,"total":117.00,"currency":"EUR"}`
+
+	// emptyDocument is a statement that bills nothing.
+	emptyDocument = `{"billing_period":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z"},` +
+		`"project_id":"proj-empty","platform":"openstack","line_items":null,"related_costs":[],"total":0.00,"currency":"EUR"}`
+
+	// movedNote is the credit note of five days that moved from shop to billing.
+	// What one line debits the other credits, 5.00 + 10.50 = 15.50, so it is a
+	// note over 0.00. It takes the id of the run it corrects.
+	movedNote = `{"billing_period":{"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z"},` +
+		`"project_id":"proj-tagged","platform":"openstack","corrects_run_id":"%s","line_items":[` +
+		`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"billing","dimensions":` +
+		`{"ram_gb":{"old":10.00,"new":15.00,"delta":5.00},"vcpus":{"old":21.00,"new":31.50,"delta":10.50}},"total":15.50},` +
+		`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"shop","dimensions":` +
+		`{"ram_gb":{"old":20.00,"new":15.00,"delta":-5.00},"vcpus":{"old":42.00,"new":31.50,"delta":-10.50}},"total":-15.50}],"related_costs":[],` +
+		`"total":0.00,"currency":"EUR"}`
+)
 
 // slashedProjectID is a project id that holds a slash, which a client sends
 // percent-encoded.
@@ -356,6 +392,69 @@ func seedGoldenMonth(t *testing.T, engine enginestoretest.DB) {
 		`INSERT INTO billing_periods (period_from, period_to, status, finalized_run_id, finalized_at)
 		 VALUES ($1, $2, 'finalized', $3, $4), ($2, $5, 'open', NULL, NULL)`,
 		costMarch, costApril, regular, time.Date(2026, 4, 5, 0, 0, 0, 0, time.UTC), costMay)
+}
+
+// seedTaggedMonth writes a September that is billed per application and returns
+// its regular run and the correction of it.
+//
+// The regular run holds taggedDocument and emptyDocument, and the rated records
+// of the instance on both sides of the change: ten days under billing, then
+// twenty under shop. The correction dates the change five days later. It holds
+// movedNote and the four deltas of the instance, which come in pairs that agree
+// in everything but the application and the amounts.
+func seedTaggedMonth(t *testing.T, engine enginestoretest.DB) (regular, correction uuid.UUID) {
+	t.Helper()
+
+	regular = seedCostRun(t, engine, costRun{from: costSept, status: "completed"})
+	seedCostStatement(t, engine, regular, "os-prod/proj-empty", emptyDocument, "0.00", "EUR")
+	seedCostStatement(t, engine, regular, "os-prod/proj-tagged", taggedDocument, "117.00", "EUR")
+	changed := time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC)
+	for _, period := range []struct {
+		from, to                  time.Time
+		application, ramGB, vcpus string
+	}{
+		{costSept, changed, "billing", "10.00", "21.00"},
+		{changed, costOctober, "shop", "20.00", "42.00"},
+	} {
+		var usageID uuid.UUID
+		if err := engine.Store.Pool().QueryRow(t.Context(),
+			`INSERT INTO usage_records (run_id, cloud, platform, resource_type, resource_id, project_id,
+			                            state, from_ts, to_ts, seconds, usage, application)
+			 VALUES ($1, 'os-prod', 'openstack', 'instance', 'i-1', 'proj-tagged', 'active', $2, $3, $4,
+			         '{"ram_gb": 8, "vcpus": 4}'::jsonb, $5)
+			 RETURNING id`,
+			regular, period.from, period.to, int64(period.to.Sub(period.from)/time.Second),
+			period.application).Scan(&usageID); err != nil {
+			t.Fatalf("seeding the usage from %s: %v", period.from, err)
+		}
+		execEngine(t, engine,
+			`INSERT INTO rated_records (run_id, usage_record_id, dimension, amount, currency)
+			 VALUES ($1, $2, 'ram_gb', $3, 'EUR'), ($1, $2, 'vcpus', $4, 'EUR')`,
+			regular, usageID, costNumeric(t, period.ramGB), costNumeric(t, period.vcpus))
+	}
+
+	correction = seedCostRun(t, engine, costRun{
+		from: costSept, status: "completed", kind: "correction", corrects: regular,
+		startedAt: costOctober.Add(2 * time.Hour),
+	})
+	seedCostStatement(t, engine, correction, "os-prod/proj-tagged", fmt.Sprintf(movedNote, regular), "0.00", "EUR")
+	// Seeded out of the order they are served in, which is by dimension and then
+	// by application.
+	for _, delta := range []struct{ dimension, application, old, current, delta string }{
+		{"vcpus", "shop", "42.00", "31.50", "-10.50"},
+		{"ram_gb", "shop", "20.00", "15.00", "-5.00"},
+		{"vcpus", "billing", "21.00", "31.50", "10.50"},
+		{"ram_gb", "billing", "10.00", "15.00", "5.00"},
+	} {
+		execEngine(t, engine,
+			`INSERT INTO correction_deltas (run_id, corrects_run_id, cloud, platform, resource_type,
+			                                resource_id, project_id, dimension, old_amount, new_amount,
+			                                delta, currency, application)
+			 VALUES ($1, $2, 'os-prod', 'openstack', 'instance', 'i-1', 'proj-tagged', $3, $4, $5, $6, 'EUR', $7)`,
+			correction, regular, delta.dimension, costNumeric(t, delta.old), costNumeric(t, delta.current),
+			costNumeric(t, delta.delta), delta.application)
+	}
+	return regular, correction
 }
 
 // costRun is one run a case seeds. A zero id is generated, a zero start is the
@@ -643,11 +742,11 @@ func textual(items []map[string]any, columns ...string) []string {
 var (
 	ratedColumns = []string{
 		"cloud", "platform", "resource_type", "resource_id", "project_id", "state",
-		"from_ts", "to_ts", "dimension", "quantity", "amount", "currency",
+		"from_ts", "to_ts", "dimension", "quantity", "amount", "currency", "application",
 	}
 	deltaColumns = []string{
 		"cloud", "platform", "resource_type", "resource_id", "project_id", "dimension",
-		"old_amount", "new_amount", "delta", "currency",
+		"old_amount", "new_amount", "delta", "currency", "application",
 	}
 )
 
@@ -806,12 +905,19 @@ func TestRatedCost(t *testing.T) {
 			t.Errorf("costs = %v, want %v", got, want)
 		}
 		for _, item := range p.Items {
-			assertTypesAddUp(t, item)
+			assertAddsUp(t, item)
 		}
 		adjusted := p.Items[2]["resource_types"]
 		if got := fmt.Sprint(adjusted); got != "[map[amount:130.00 platform:openstack resource_type:instance] "+
 			"map[amount:20.00 platform:openstack resource_type:volume]]" {
 			t.Errorf("the resource types of %s = %s, want instance 130.00 and volume 20.00", adjustedKey, got)
+		}
+		// The lines of the two golden statements name untagged, and the ones of the
+		// adjusted one, which was stored before they named any, count as it.
+		for i, want := range []string{goldenDRTotal, goldenProdTotal, "150.00"} {
+			if got := applicationsOf(p.Items[i]); got != "untagged="+want {
+				t.Errorf("the applications of %v = %s, want untagged=%s", p.Items[i]["project_id"], got, want)
+			}
 		}
 	})
 
@@ -823,7 +929,52 @@ func TestRatedCost(t *testing.T) {
 			t.Errorf("costs = %v, want %v", got, want)
 		}
 		for _, item := range p.Items {
-			assertTypesAddUp(t, item)
+			assertAddsUp(t, item)
+		}
+	})
+
+	// A month of its own, after the cases that list every run there is.
+	taggedRun, taggedCorrection := seedTaggedMonth(t, f.engine)
+
+	t.Run("sums the cost of a project per application", func(t *testing.T) {
+		rec := f.get(t, runPath(taggedRun, "/costs"))
+		p := pageOf(t, rec)
+		if got, want := textual(p.Items, "project_id", "base", "total"),
+			[]string{"proj-empty,0.00,0.00", "proj-tagged,130.00,117.00"}; !slices.Equal(got, want) {
+			t.Fatalf("costs = %v, want %v", got, want)
+		}
+		// The raw body for the statement that bills nothing: a client iterates the
+		// two arrays without a nil check, which null would break and [] does not.
+		for _, member := range []string{`"applications":[]`, `"resource_types":[]`} {
+			if body := rec.Body.String(); !strings.Contains(body, member) {
+				t.Errorf("body = %s, want it to carry %s", body, member)
+			}
+		}
+		// 62.00 of the instance and the related cost's 30.00 under shop, by name.
+		tagged := p.Items[1]
+		if got, want := applicationsOf(tagged), "billing=31.00 shop=92.00 untagged=7.00"; got != want {
+			t.Errorf("the applications of proj-tagged = %s, want %s", got, want)
+		}
+		assertAddsUp(t, tagged)
+
+		// The note over 0.00 says what each application is debited or credited.
+		p = pageOf(t, f.get(t, runPath(taggedCorrection, "/costs")))
+		if got, want := textual(p.Items, "project_id", "base", "total"),
+			[]string{"proj-tagged,0.00,0.00"}; !slices.Equal(got, want) {
+			t.Fatalf("costs of the correction = %v, want %v", got, want)
+		}
+		if got, want := applicationsOf(p.Items[0]), "billing=15.50 shop=-15.50"; got != want {
+			t.Errorf("the applications of the credit note = %s, want %s", got, want)
+		}
+		assertAddsUp(t, p.Items[0])
+
+		// The documents themselves, which get holds to the contract: a line item
+		// may carry no member the contract does not name.
+		for _, run := range []uuid.UUID{taggedRun, taggedCorrection} {
+			rec := f.get(t, runPath(run, "/documents/os-prod/proj-tagged"))
+			if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"application": "shop"`) {
+				t.Errorf("the document of %s = %d %s, want 200 and a line under shop", run, rec.Code, body)
+			}
 		}
 	})
 
@@ -1002,6 +1153,18 @@ func TestRatedCost(t *testing.T) {
 			t.Errorf("the walk served %v over %d pages, want %v over 2", got, pages, want)
 		}
 
+		// A resource whose application changed: the records on either side of the
+		// change name their own.
+		items, pages = f.walk(t, runPath(taggedRun, "/rated-records?limit=1"))
+		if got, want := textual(items, "from_ts", "dimension", "amount", "application"), []string{
+			"2026-09-01T00:00:00Z,ram_gb,10.00,billing",
+			"2026-09-01T00:00:00Z,vcpus,21.00,billing",
+			"2026-09-11T00:00:00Z,ram_gb,20.00,shop",
+			"2026-09-11T00:00:00Z,vcpus,42.00,shop",
+		}; !slices.Equal(got, want) || pages != 4 {
+			t.Errorf("the walk served %v over %d pages, want %v over 4", got, pages, want)
+		}
+
 		cursor := encodeCursor([]string{"os-prod", "openstack", "instance", "abc-123", "yesterday", "vcpus"})
 		rec := f.get(t, runPath(goldenRegularRunID, "/rated-records?cursor="+cursor))
 		assertProblem(t, rec, http.StatusBadRequest, problem.TypeValidation)
@@ -1050,11 +1213,42 @@ func TestRatedCost(t *testing.T) {
 			t.Errorf("the walk served %v over %d pages, want the orphaned delta, then proj-456, over 2", got, pages)
 		}
 
+		// Deltas that agree in everything but the application and the amounts: a
+		// page that ends on the first of such a pair resumes at the second, so each
+		// of the four is served exactly once, by dimension and then by application.
+		items, pages = f.walk(t, runPath(taggedCorrection, "/deltas?limit=1"))
+		if got, want := textual(items, "dimension", "application", "old_amount", "new_amount", "delta"), []string{
+			"ram_gb,billing,10.00,15.00,5.00",
+			"ram_gb,shop,20.00,15.00,-5.00",
+			"vcpus,billing,21.00,31.50,10.50",
+			"vcpus,shop,42.00,31.50,-10.50",
+		}; !slices.Equal(got, want) || pages != 4 {
+			t.Errorf("the walk served %v over %d pages, want %v over 4", got, pages, want)
+		}
+
+		// A position of this list has seven parts. Both refusals below differ from
+		// it in one place, so it being served is what says which place they are
+		// refused for.
+		position := []string{"os-prod", "openstack", "instance", "abc-123", "os-prod/proj-456", "disk_gb", "untagged"}
+		rest := pageOf(t, f.get(t, runPath(goldenCorrectionRunID, "/deltas?cursor="+encodeCursor(position))))
+		if got := textual(rest.Items, "dimension"); !slices.Equal(got, []string{"ram_gb", "vcpus"}) {
+			t.Errorf("the deltas after disk_gb = %v, want ram_gb and vcpus", got)
+		}
 		// The project travels as its statement key, and a key under another
 		// cloud is no position a page of this API ended on.
-		cursor := encodeCursor([]string{"os-prod", "openstack", "instance", "abc-123", "os-dr/proj-456", "vcpus"})
-		assertProblem(t, f.get(t, runPath(goldenCorrectionRunID, "/deltas?cursor="+cursor)),
-			http.StatusBadRequest, problem.TypeValidation)
+		otherCloud := slices.Clone(position)
+		otherCloud[4] = "os-dr/proj-456"
+		for name, keys := range map[string][]string{
+			"a project under another cloud": otherCloud,
+			// A cursor issued before the application was part of the order.
+			"six keys": position[:6],
+		} {
+			rec := f.get(t, runPath(goldenCorrectionRunID, "/deltas?cursor="+encodeCursor(keys)))
+			assertProblem(t, rec, http.StatusBadRequest, problem.TypeValidation)
+			if got := problemDetail(t, rec); got != badCursorDetail {
+				t.Errorf("%s: detail = %q, want %q", name, got, badCursorDetail)
+			}
+		}
 	})
 
 	t.Run("answers 500 over an engine database below version 4", func(t *testing.T) {
@@ -1113,22 +1307,37 @@ func TestRatedCost(t *testing.T) {
 	})
 }
 
-// assertTypesAddUp checks that the amounts per resource type of one cost item
-// add up to its base.
-func assertTypesAddUp(t *testing.T, item map[string]any) {
+// assertAddsUp checks that the amounts per resource type and the amounts per
+// application of one cost item each add up to its base.
+func assertAddsUp(t *testing.T, item map[string]any) {
 	t.Helper()
 
-	types, ok := item["resource_types"].([]any)
-	if !ok || len(types) == 0 {
-		t.Fatalf("the item %v holds no resource types", item)
+	base := decimal.RequireFromString(fmt.Sprint(item["base"]))
+	for _, member := range []string{"resource_types", "applications"} {
+		entries, ok := item[member].([]any)
+		if !ok || len(entries) == 0 {
+			t.Fatalf("the item %v holds no %s", item, member)
+		}
+		sum := decimal.Zero
+		for _, entry := range entries {
+			sum = sum.Add(decimal.RequireFromString(fmt.Sprint(entry.(map[string]any)["amount"])))
+		}
+		if !sum.Equal(base) {
+			t.Errorf("the %s of %v add up to %s, want the base %s", member, item, sum, base)
+		}
 	}
-	sum := decimal.Zero
-	for _, entry := range types {
-		sum = sum.Add(decimal.RequireFromString(fmt.Sprint(entry.(map[string]any)["amount"])))
+}
+
+// applicationsOf renders the applications of one cost item as name=amount
+// pairs, in the order served.
+func applicationsOf(item map[string]any) string {
+	entries, _ := item["applications"].([]any)
+	parts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		application := entry.(map[string]any)
+		parts = append(parts, fmt.Sprintf("%v=%v", application["application"], application["amount"]))
 	}
-	if base := decimal.RequireFromString(fmt.Sprint(item["base"])); !sum.Equal(base) {
-		t.Errorf("the resource types of %v add up to %s, want the base %s", item, sum, base)
-	}
+	return strings.Join(parts, " ")
 }
 
 // idsOf is the id member of every item, in order.

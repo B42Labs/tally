@@ -55,7 +55,7 @@ ORDER BY project_id;
 -- order, so each page sorts the rows of the run again.
 -- name: ListRatedRecordsPage :many
 SELECT u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, u.state,
-       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency
+       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = sqlc.arg('run_id')
@@ -69,30 +69,32 @@ LIMIT sqlc.arg('page_size');
 
 -- The first page of a correction's deltas, in the order of
 -- ListCorrectionDeltas in internal/engine/store/queries.sql. idx_delta_page of
--- engine migration 5 holds the run id and that order, so a page reads the rows
--- it serves and no more.
+-- engine migration 5 holds the run id and that order up to the dimension, so a
+-- page reads the rows it serves and sorts the few that agree up to there by
+-- their application.
 -- name: ListCorrectionDeltasFirstPage :many
 SELECT id, run_id, corrects_run_id, cloud, platform, resource_type, resource_id,
-       project_id, dimension, old_amount, new_amount, delta, currency
+       project_id, dimension, old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = sqlc.arg('run_id')
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application
 LIMIT sqlc.arg('page_size');
 
--- A later page of the same deltas, resumed after the six columns of that order
+-- A later page of the same deltas, resumed after the seven columns of that order
 -- of the last delta served. The comparison carries no guard for a missing
 -- cursor, which is what the first page's query is for, so a generic plan bounds
 -- the scan of idx_delta_page with it just as a custom plan does.
 -- name: ListCorrectionDeltasPageAfter :many
 SELECT id, run_id, corrects_run_id, cloud, platform, resource_type, resource_id,
-       project_id, dimension, old_amount, new_amount, delta, currency
+       project_id, dimension, old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = sqlc.arg('run_id')
-  AND (cloud, platform, resource_type, resource_id, project_id, dimension)
+  AND (cloud, platform, resource_type, resource_id, project_id, dimension, application)
       > (sqlc.arg('after_cloud')::text, sqlc.arg('after_platform')::text,
          sqlc.arg('after_resource_type')::text, sqlc.arg('after_resource_id')::text,
-         sqlc.arg('after_project_id')::text, sqlc.arg('after_dimension')::text)
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension
+         sqlc.arg('after_project_id')::text, sqlc.arg('after_dimension')::text,
+         sqlc.arg('after_application')::text)
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application
 LIMIT sqlc.arg('page_size');
 
 -- The newest cost snapshot the engine stored, the rated cost of a running

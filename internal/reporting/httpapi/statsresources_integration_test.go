@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -69,17 +70,22 @@ func TestGetResourceStatsOverHTTP(t *testing.T) {
 	_, readAllToken := seedAPIToken(t, a.queries, auth.RoleReadAll, nil)
 
 	t.Run("answers a projection holding nothing with the empty array", func(t *testing.T) {
-		rec := a.call(t, http.MethodGet,
-			resourceStatsRoute+"?group_by=cloud,resource_type", adminToken, nil)
+		// One grouping for each of the two queries the route counts with.
+		for _, groupBy := range []string{"cloud,resource_type", "cloud,resource_type,application"} {
+			t.Run(groupBy, func(t *testing.T) {
+				rec := a.call(t, http.MethodGet,
+					resourceStatsRoute+"?group_by="+groupBy, adminToken, nil)
 
-		if got := rec.Code; got != http.StatusOK {
-			t.Fatalf("status = %d, want %d (body %q)", got, http.StatusOK, rec.Body)
-		}
-		// The raw body rather than the decoded one: a client iterates items
-		// without a nil check, which null would break and [] does not.
-		want := `{"items":[]}`
-		if got := strings.TrimSpace(rec.Body.String()); got != want {
-			t.Errorf("body = %s, want %s", got, want)
+				if got := rec.Code; got != http.StatusOK {
+					t.Fatalf("status = %d, want %d (body %q)", got, http.StatusOK, rec.Body)
+				}
+				// The raw body rather than the decoded one: a client iterates items
+				// without a nil check, which null would break and [] does not.
+				want := `{"items":[]}`
+				if got := strings.TrimSpace(rec.Body.String()); got != want {
+					t.Errorf("body = %s, want %s", got, want)
+				}
+			})
 		}
 	})
 
@@ -102,10 +108,12 @@ func TestGetResourceStatsOverHTTP(t *testing.T) {
 			t.Errorf("counted groups = %q, want %q", got, want)
 		}
 		// A dash stands for a member that decoded to nil, which a member holding
-		// the empty string would not produce; the raw body is what says the three
-		// dimensions this grouping did not name are off the wire entirely.
+		// the empty string would not produce; the raw body is what says the four
+		// dimensions this grouping did not name are off the wire entirely. Some of
+		// the counted resources name an application, so its absence is the
+		// grouping's doing.
 		body := rec.Body.String()
-		for _, member := range []string{`"state"`, `"platform"`, `"project_id"`} {
+		for _, member := range []string{`"state"`, `"platform"`, `"project_id"`, `"application"`} {
 			if strings.Contains(body, member) {
 				t.Errorf("body = %s, want it to carry no %s", body, member)
 			}
@@ -116,8 +124,8 @@ func TestGetResourceStatsOverHTTP(t *testing.T) {
 		list := resourceStatsOf(t, a.call(t, http.MethodGet,
 			resourceStatsRoute+"?group_by=cloud,resource_type,state,platform,project_id", adminToken, nil))
 
-		// The finest grouping there is: one item per resource, since no two live
-		// resources of the fleet agree on all five dimensions.
+		// The finest grouping without application: one item per resource, since no
+		// two live resources of the fleet agree on all five dimensions.
 		want := []string{
 			statsCloudA + "/instance/active/openstack/" + statsProjectA + "=1",
 			statsCloudA + "/instance/shutoff/openstack/" + statsProjectA + "=1",
@@ -125,6 +133,87 @@ func TestGetResourceStatsOverHTTP(t *testing.T) {
 			statsCloudA + "/volume/available/openstack/" + statsProjectB + "=1",
 			statsCloudB + "/instance/active/openstack/" + statsProjectA + "=1",
 			statsCloudC + "/widget/ready/" + statsPlatformC + "/" + statsProjectA + "=1",
+		}
+		if got := renderResourceItems(list.Items); !slices.Equal(got, want) {
+			t.Errorf("counted groups = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("counts per application, and as untagged what names none", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			query string
+			want  []string
+		}{
+			{
+				name:  "the live fleet",
+				query: "",
+				want: []string{
+					statsCloudA + "/instance/-/-/-/billing=1",
+					statsCloudA + "/instance/-/-/-/shop=1",
+					// One volume never named an application, the other names one.
+					statsCloudA + "/volume/-/-/-/shop=1",
+					statsCloudA + "/volume/-/-/-/untagged=1",
+					// This instance reported that it carries no tag.
+					statsCloudB + "/instance/-/-/-/untagged=1",
+					statsCloudC + "/widget/-/-/-/untagged=1",
+				},
+			},
+			{
+				// The deleted volume keeps the application it was created under.
+				name:  "the whole projection",
+				query: "&status=all",
+				want: []string{
+					statsCloudA + "/instance/-/-/-/billing=1",
+					statsCloudA + "/instance/-/-/-/shop=1",
+					statsCloudA + "/volume/-/-/-/shop=2",
+					statsCloudA + "/volume/-/-/-/untagged=1",
+					statsCloudB + "/instance/-/-/-/untagged=1",
+					statsCloudC + "/widget/-/-/-/untagged=1",
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				target := resourceStatsRoute + "?group_by=cloud,resource_type" + tc.query
+				whole := resourceStatsOf(t, a.call(t, http.MethodGet, target, adminToken, nil))
+				list := resourceStatsOf(t, a.call(t, http.MethodGet,
+					resourceStatsRoute+"?group_by=cloud,resource_type,application"+tc.query, adminToken, nil))
+
+				if got := renderResourceItems(list.Items); !slices.Equal(got, tc.want) {
+					t.Errorf("counted groups = %q, want %q", got, tc.want)
+				}
+				// The two requests run two queries, and dropping the application from
+				// the finer answer has to give the coarser one.
+				counted := make(map[string]int64, len(whole.Items))
+				for _, item := range list.Items {
+					counted[item.Cloud+"/"+item.ResourceType] += item.Count
+				}
+				want := make(map[string]int64, len(whole.Items))
+				for _, item := range whole.Items {
+					want[item.Cloud+"/"+item.ResourceType] += item.Count
+				}
+				if !maps.Equal(counted, want) {
+					t.Errorf("the applications add up to %v, want the %v counted without them", counted, want)
+				}
+			})
+		}
+	})
+
+	t.Run("orders the groups by application last", func(t *testing.T) {
+		list := resourceStatsOf(t, a.call(t, http.MethodGet,
+			resourceStatsRoute+"?group_by=cloud,resource_type,state,platform,project_id,application",
+			adminToken, nil))
+
+		// The active instance leads the powered-off one though shop sorts after
+		// billing, and the volume of the first project leads the sibling's though
+		// untagged sorts after shop.
+		want := []string{
+			statsCloudA + "/instance/active/openstack/" + statsProjectA + "/shop=1",
+			statsCloudA + "/instance/shutoff/openstack/" + statsProjectA + "/billing=1",
+			statsCloudA + "/volume/available/openstack/" + statsProjectA + "/untagged=1",
+			statsCloudA + "/volume/available/openstack/" + statsProjectB + "/shop=1",
+			statsCloudB + "/instance/active/openstack/" + statsProjectA + "/untagged=1",
+			statsCloudC + "/widget/ready/" + statsPlatformC + "/" + statsProjectA + "/untagged=1",
 		}
 		if got := renderResourceItems(list.Items); !slices.Equal(got, want) {
 			t.Errorf("counted groups = %q, want %q", got, want)
@@ -204,6 +293,7 @@ func TestGetResourceStatsOverHTTP(t *testing.T) {
 		}{
 			{name: "without cloud", query: "group_by=resource_type"},
 			{name: "without resource_type", query: "group_by=cloud"},
+			{name: "application alone", query: "group_by=application"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				rec := a.call(t, http.MethodGet, resourceStatsRoute+"?"+tc.query, adminToken, nil)
@@ -271,6 +361,21 @@ func TestGetResourceStatsOverHTTP(t *testing.T) {
 		if got := renderResourceItems(list.Items); !slices.Equal(got, want) {
 			t.Errorf("counted groups = %q, want %q", got, want)
 		}
+
+		// The count by application is a query of its own and takes the same scope.
+		// The sibling project's volume is the only live one of this cloud under
+		// shop, so its group is what a lost scope would show.
+		list = resourceStatsOf(t, a.call(t, http.MethodGet,
+			resourceStatsRoute+"?group_by=cloud,resource_type,application", token, nil))
+
+		want = []string{
+			statsCloudA + "/instance/-/-/-/billing=1",
+			statsCloudA + "/instance/-/-/-/shop=1",
+			statsCloudA + "/volume/-/-/-/untagged=1",
+		}
+		if got := renderResourceItems(list.Items); !slices.Equal(got, want) {
+			t.Errorf("counted groups by application = %q, want %q", got, want)
+		}
 	})
 
 	t.Run("answers a token whose scope holds no project with the empty array", func(t *testing.T) {
@@ -311,53 +416,101 @@ func TestGetResourceStatsOverHTTP(t *testing.T) {
 }
 
 // TestGetResourceStatsRefusesAFleetAboveTheBound pins the row bound of the
-// route, on a database of its own: the counts cover the whole projection, so a
+// route, on databases of its own: the counts cover the whole projection, so a
 // fleet this size seeded beside the fixture above would move every count the
 // subtests there assert on.
 //
-// The grouping names project_id, which is the one dimension that carries a value
-// per tenant and so the one the row set grows along.
+// Each subtest grows the row set along one of the two dimensions whose values
+// the tenants decide: project_id, which every request counts along, and
+// application, which only a request that names it does. The refusal tells the
+// caller what lowers the row set, and that differs between the two.
 func TestGetResourceStatsRefusesAFleetAboveTheBound(t *testing.T) {
-	db := storetest.NewDB(t)
-	a := newAPI(t, db.Store)
+	t.Run("too many projects", func(t *testing.T) {
+		db := storetest.NewDB(t)
+		a := newAPI(t, db.Store)
 
-	_, adminToken := seedAPIToken(t, a.queries, auth.RoleAdmin, nil)
-	query := resourceStatsRoute + "?group_by=cloud,resource_type,project_id"
+		_, adminToken := seedAPIToken(t, a.queries, auth.RoleAdmin, nil)
+		query := resourceStatsRoute + "?group_by=cloud,resource_type,project_id"
 
-	seedStatsBulkFleet(t, a, 1, maxResourceStatsRows)
+		seedStatsBulkFleet(t, a, "project_id", 1, maxResourceStatsRows)
 
-	// The row one past the bound is what the refusal is decided on, so a fleet
-	// filling it exactly is the boundary the answer still holds.
-	list := resourceStatsOf(t, a.call(t, http.MethodGet, query, adminToken, nil))
-	if got := len(list.Items); got != maxResourceStatsRows {
-		t.Fatalf("counted groups = %d, want the %d the bound allows", got, maxResourceStatsRows)
-	}
+		// The row one past the bound is what the refusal is decided on, so a fleet
+		// filling it exactly is the boundary the answer still holds.
+		list := resourceStatsOf(t, a.call(t, http.MethodGet, query, adminToken, nil))
+		if got := len(list.Items); got != maxResourceStatsRows {
+			t.Fatalf("counted groups = %d, want the %d the bound allows", got, maxResourceStatsRows)
+		}
 
-	seedStatsBulkFleet(t, a, maxResourceStatsRows+1, maxResourceStatsRows+1)
+		seedStatsBulkFleet(t, a, "project_id", maxResourceStatsRows+1, maxResourceStatsRows+1)
 
-	rec := a.call(t, http.MethodGet, query, adminToken, nil)
+		rec := a.call(t, http.MethodGet, query, adminToken, nil)
 
-	assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeResultTooLarge)
+		assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeResultTooLarge)
+		if got, want := problemDetail(t, rec),
+			"this fleet carries more groups than the unpaginated statistics serve; "+
+				"a narrower status is what lowers it, and a coarser group_by does not"; got != want {
+			t.Errorf("detail = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("too many applications", func(t *testing.T) {
+		db := storetest.NewDB(t)
+		a := newAPI(t, db.Store)
+
+		_, adminToken := seedAPIToken(t, a.queries, auth.RoleAdmin, nil)
+		without := resourceStatsRoute + "?group_by=cloud,resource_type"
+		query := without + ",application"
+
+		seedStatsBulkFleet(t, a, "application", 1, maxResourceStatsRows)
+
+		list := resourceStatsOf(t, a.call(t, http.MethodGet, query, adminToken, nil))
+		if got := len(list.Items); got != maxResourceStatsRows {
+			t.Fatalf("counted groups = %d, want the %d the bound allows", got, maxResourceStatsRows)
+		}
+
+		seedStatsBulkFleet(t, a, "application", maxResourceStatsRows+1, maxResourceStatsRows+1)
+
+		rec := a.call(t, http.MethodGet, query, adminToken, nil)
+
+		assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeResultTooLarge)
+		if got, want := problemDetail(t, rec),
+			"this fleet carries more groups with application than the unpaginated statistics serve; "+
+				"leaving application out of group_by or a narrower status lowers it"; got != want {
+			t.Errorf("detail = %q, want %q", got, want)
+		}
+
+		// What the detail promises: the same fleet is one group without the
+		// application, however many it carries.
+		list = resourceStatsOf(t, a.call(t, http.MethodGet, without, adminToken, nil))
+		want := []string{fmt.Sprintf("%s/volume/-/-/-=%d", statsCloudA, maxResourceStatsRows+1)}
+		if got := renderResourceItems(list.Items); !slices.Equal(got, want) {
+			t.Errorf("counted groups without application = %q, want %q", got, want)
+		}
+	})
 }
 
-// seedStatsBulkFleet writes one live projection row per project in the numbered
-// range, all of them in one cloud and of one type, so the number of groups the
-// finest counting sees is the number of rows written.
+// seedStatsBulkFleet writes one live projection row per number in the range, all
+// of them in one cloud and of one type, and numbers the values of the dimension
+// named, project_id or application. The rows agree on every other dimension, so
+// the number of groups the finest counting along that one sees is the number of
+// rows written.
 //
 // They go in through the pool rather than through ingestion: what is being
 // pinned is the handler's refusal, and folding ten thousand events into the
 // projection would say nothing more about it.
-func seedStatsBulkFleet(t *testing.T, a api, first, last int) {
+func seedStatsBulkFleet(t *testing.T, a api, dimension string, first, last int) {
 	t.Helper()
 
 	if _, err := a.store.Pool().Exec(t.Context(),
 		`INSERT INTO current_resources (cloud, platform, resource_type, resource_id,
-		                                project_id, state, last_event_type, last_event_at,
-		                                first_event_at)
-		 SELECT $1, $2, 'volume', 'vol-stats-bulk-' || n, 'stats-bulk-project-' || n,
+		                                project_id, application, state, last_event_type,
+		                                last_event_at, first_event_at)
+		 SELECT $1, $2, 'volume', 'vol-stats-bulk-' || n,
+		        'stats-bulk-project' || CASE WHEN $6 = 'project_id' THEN '-' || n ELSE '' END,
+		        'stats-bulk-application' || CASE WHEN $6 = 'application' THEN '-' || n ELSE '' END,
 		        'available', 'volume.create', $3::timestamptz, $3::timestamptz
 		 FROM generate_series($4::int, $5::int) AS n`,
-		statsCloudA, fixturePlatform, statsCreated, first, last); err != nil {
+		statsCloudA, fixturePlatform, statsCreated, first, last, dimension); err != nil {
 		t.Fatalf("writing a fleet past the bound: %v", err)
 	}
 }
@@ -376,13 +529,18 @@ func TestGetResourceStatsReportsAFailedQuery(t *testing.T) {
 		t.Fatalf("stopping the database container: %v", err)
 	}
 
-	rec := a.call(t, http.MethodGet, resourceStatsRoute+"?group_by=cloud,resource_type", "", nil)
+	// One grouping for each of the two queries the route counts with.
+	for _, groupBy := range []string{"cloud,resource_type", "cloud,resource_type,application"} {
+		t.Run(groupBy, func(t *testing.T) {
+			rec := a.call(t, http.MethodGet, resourceStatsRoute+"?group_by="+groupBy, "", nil)
 
-	assertProblem(t, rec, http.StatusInternalServerError, problem.TypeInternal)
-	// The detail is what tells the internal problems of this route apart: the
-	// count failed, rather than a scope that could not be resolved.
-	if got, want := problemDetail(t, rec), "the resource counts could not be read"; got != want {
-		t.Errorf("detail = %q, want %q", got, want)
+			assertProblem(t, rec, http.StatusInternalServerError, problem.TypeInternal)
+			// The detail is what tells the internal problems of this route apart: the
+			// count failed, rather than a scope that could not be resolved.
+			if got, want := problemDetail(t, rec), "the resource counts could not be read"; got != want {
+				t.Errorf("detail = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
@@ -393,7 +551,10 @@ func TestGetResourceStatsReportsAFailedQuery(t *testing.T) {
 // The fleet is shaped so that every dimension of the grouping separates
 // something: two instances of one project in one state each, two volumes of two
 // projects in one cloud, a third volume that was deleted, an instance of the
-// first project in another cloud, and a resource of a platform of its own.
+// first project in another cloud, and a resource of a platform of its own. The
+// instances of the first cloud name an application each, and so do the deleted
+// volume and the sibling's. The instance of the other cloud reports the empty
+// string, and the two resources left name none at all.
 func seedStatsFleet(t *testing.T, a api) {
 	t.Helper()
 
@@ -407,11 +568,11 @@ func seedStatsFleet(t *testing.T, a api) {
 
 	ingestEvents(t, a, fixturePlatform, statsCloudA,
 		inProject(active.event("inst-stats-active-create", "instance.create",
-			statsCreated, payloadOf("active", statsFlavor)), statsProjectA),
+			statsCreated, underApplication("shop", payloadOf("active", statsFlavor))), statsProjectA),
 		// The one instance that was powered off, which is the state that keeps
 		// this cloud's two instances apart under a grouping by state.
 		inProject(off.event("inst-stats-off-create", "instance.create",
-			statsCreated, payloadOf("active", statsFlavor)), statsProjectA),
+			statsCreated, underApplication("billing", payloadOf("active", statsFlavor))), statsProjectA),
 		inProject(off.event("inst-stats-off-power-off", "instance.power_off",
 			statsChanged, payloadOf("shutoff", nil)), statsProjectA),
 		inProject(alive.event("vol-stats-alive-create", "volume.create",
@@ -419,15 +580,15 @@ func seedStatsFleet(t *testing.T, a api) {
 		// A deleted resource keeps its projection row under state 'deleted', so it
 		// is what the status filter is readable on.
 		inProject(gone.event("vol-stats-gone-create", "volume.create",
-			statsCreated, payloadOf("available", volumeSize(20))), statsProjectA),
+			statsCreated, underApplication("shop", payloadOf("available", volumeSize(20)))), statsProjectA),
 		inProject(gone.event("vol-stats-gone-delete", "volume.delete",
 			statsRemoved, event.PayloadEnvelope{}), statsProjectA),
 		inProject(sibling.event("vol-stats-sibling-create", "volume.create",
-			statsCreated, payloadOf("available", volumeSize(30))), statsProjectB))
+			statsCreated, underApplication("shop", payloadOf("available", volumeSize(30)))), statsProjectB))
 
 	ingestEvents(t, a, fixturePlatform, statsCloudB,
 		inProject(elsewhere.event("inst-stats-elsewhere-create", "instance.create",
-			statsCreated, payloadOf("active", statsFlavor)), statsProjectA))
+			statsCreated, underApplication("", payloadOf("active", statsFlavor))), statsProjectA))
 
 	built := inProject(widget.event("widget-stats-create", "widget.create",
 		statsCreated, payloadOf("ready", map[string]any{"units": 1})), statsProjectA)

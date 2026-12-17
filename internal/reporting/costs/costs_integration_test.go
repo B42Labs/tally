@@ -1,23 +1,28 @@
 // This file pins what the Reporting API reads out of a real engine database as
 // tally_reporting, the role a deployment gives it: which runs it reads at all,
-// the values the nullable columns come back as, the sum per resource type a
-// stored document is read into, and that a page of records, a document and a
-// settlement are what the export reads and renders for the same run. Every
-// read runs under the grants of engine migration 4, so a table the module
-// reads without a grant fails here. The seeding writes as the owner.
+// the values the nullable columns come back as, the sums per resource type and
+// per application a stored document is read into, and that a page of records,
+// a document and a settlement are what the export reads and renders for the
+// same run. Every read runs under the grants of engine migration 4, so a table
+// the module reads without a grant fails here. The seeding writes as the owner.
 package costs_test
 
 import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/corrections"
 	"github.com/b42labs/tally/internal/engine/export"
 	"github.com/b42labs/tally/internal/engine/runs"
@@ -41,7 +46,8 @@ var (
 
 // adjustedDocument is a statement an adjustment reached, with a related cost
 // billed under it: two resource types, one of them on two lines, and a base
-// cost the net cost is less than.
+// cost the net cost is less than. Its lines name no application, the way every
+// document stored before engine migration 10 holds them.
 const adjustedDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
 	`"project_id":"proj-adj","platform":"openstack","line_items":[` +
 	`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","description":"an instance","periods":[],"total":100.00},` +
@@ -52,12 +58,46 @@ const adjustedDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":
 	`"relation_target":"customer-alpha","relation_id":"11111111-1111-1111-1111-111111111111","scope":"all",` +
 	`"rate":-0.100000,"base":150.00,"amount":-15.00}],"net_cost":135.00,"total":135.00,"currency":"EUR"}`
 
-// creditNote is a correction's credit note of one instance.
+// creditNote is a correction's credit note of one instance, stored before its
+// lines named an application.
 const creditNote = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
 	`"project_id":"proj-456","platform":"openstack","corrects_run_id":"%s","line_items":[` +
 	`{"resource_type":"instance","resource_id":"abc-123","platform":"openstack","dimensions":` +
 	`{"vcpus":{"old":59.52,"new":49.92,"delta":-9.60}},"total":-9.60}],"related_costs":[],` +
 	`"total":-9.60,"currency":"EUR"}`
+
+// taggedDocument is a statement whose lines name their application: an instance
+// on two lines because its application changed, a volume that names none, and a
+// related cost under one of the instance's two. The lines add up to
+// 31.00 + 62.00 + 7.00 + 30.00 = 130.00, and a discount of ten percent takes
+// 13.00 off.
+const taggedDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
+	`"project_id":"proj-tagged","platform":"openstack","line_items":[` +
+	`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"billing","description":"an instance","periods":[],"total":31.00},` +
+	`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"shop","description":"an instance","periods":[],"total":62.00},` +
+	`{"resource_type":"volume","resource_id":"v-1","platform":"openstack","application":"untagged","description":"a volume","periods":[],"total":7.00}],` +
+	`"related_costs":[{"relation_type":"infrastructure_tenant","project_id":"tenant-1","platform":"openstack","line_items":[` +
+	`{"resource_type":"instance","resource_id":"i-2","platform":"openstack","application":"shop","description":"an instance","periods":[],"total":30.00}],` +
+	`"total":30.00}],"base_cost":130.00,"adjustments":[{"type":"discount","relation_type":"member_of",` +
+	`"relation_target":"customer-alpha","relation_id":"11111111-1111-1111-1111-111111111111","scope":"all",` +
+	`"rate":-0.100000,"base":130.00,"amount":-13.00}],"net_cost":117.00,"total":117.00,"currency":"EUR"}`
+
+// movedNote is the credit note of usage that moved from shop to billing: the
+// two lines cancel out, so the related costs alone decide the total. It takes
+// the run it corrects, the related costs and the total.
+const movedNote = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
+	`"project_id":"proj-moved","platform":"openstack","corrects_run_id":"%s","line_items":[` +
+	`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"billing","dimensions":` +
+	`{"vcpus":{"old":0.00,"new":24.00,"delta":24.00}},"total":24.00},` +
+	`{"resource_type":"instance","resource_id":"i-1","platform":"openstack","application":"shop","dimensions":` +
+	`{"vcpus":{"old":59.52,"new":35.52,"delta":-24.00}},"total":-24.00}],"related_costs":%s,` +
+	`"total":%s,"currency":"EUR"}`
+
+// movedNoteRelated is a related cost of such a note, a credit of 6.00 under
+// shop.
+const movedNoteRelated = `[{"relation_type":"infrastructure_tenant","project_id":"tenant-1","platform":"openstack","line_items":[` +
+	`{"resource_type":"instance","resource_id":"i-2","platform":"openstack","application":"shop","dimensions":` +
+	`{"vcpus":{"old":9.00,"new":3.00,"delta":-6.00}},"total":-6.00}],"total":-6.00}]`
 
 // fixture is the seeded engine database and the store under test.
 type fixture struct {
@@ -89,19 +129,30 @@ func newFixture(t *testing.T) fixture {
 	f.regular = f.seedRun(t, marchFrom, marchTo, runs.KindRegular, "completed", uuid.Nil)
 	f.seedStatement(t, f.regular, "os-prod/proj-adj", adjustedDocument, "135.00")
 	f.seedStatement(t, f.regular, "os-dr/proj-789", minimalDocument("proj-789", "volume", "22.32"), "22.32")
-	for i, dimension := range []string{"ram_gb", "vcpus"} {
+	// The instance names an application on the first day and none on the second.
+	for i, day := range []struct{ application, dimension string }{
+		{"shop", "ram_gb"},
+		{application.Untagged, "vcpus"},
+	} {
 		from := marchFrom.AddDate(0, 0, i)
-		usage := f.seedUsage(t, f.regular, "abc-123", from, from.AddDate(0, 0, 1),
+		usage := f.seedUsage(t, f.regular, "abc-123", day.application, from, from.AddDate(0, 0, 1),
 			`{"vcpus": 4, "ram_gb": 8.25}`)
-		f.seedRated(t, f.regular, usage, dimension, "1.50")
+		f.seedRated(t, f.regular, usage, day.dimension, "1.50")
 		f.seedRated(t, f.regular, usage, "disk_gb", "0.75")
 	}
 	f.seedAdjustment(t, f.regular, "os-prod/proj-adj", "partner-corp", "100.00", "10.00")
 
 	f.correction = f.seedRun(t, marchFrom, marchTo, runs.KindCorrection, "completed", f.regular)
 	f.seedStatement(t, f.correction, "os-prod/proj-456", fmt.Sprintf(creditNote, f.regular), "-9.60")
-	for _, projectID := range []string{"proj-456", ""} {
-		f.seedDelta(t, f.correction, f.regular, projectID, "vcpus", "59.52", "49.92", "-9.60")
+	// The two deltas of proj-456 differ in the application alone, so a page that
+	// holds one delta ends between them.
+	for _, delta := range []struct{ projectID, application string }{
+		{"proj-456", "shop"},
+		{"proj-456", application.Untagged},
+		{"", application.Untagged},
+	} {
+		f.seedDelta(t, f.correction, f.regular, delta.projectID, "vcpus", delta.application,
+			"59.52", "49.92", "-9.60")
 	}
 	f.seedAdjustment(t, f.correction, "os-prod/proj-adj", "partner-corp", "80.00", "8.00")
 
@@ -229,6 +280,122 @@ func TestProjectCosts(t *testing.T) {
 		}
 		if base, total := adjusted.Base.StringFixed(2), adjusted.Total.StringFixed(2); base != "150.00" || total != "135.00" {
 			t.Errorf("Base, Total = %s, %s, want the base cost 150.00 and the net cost 135.00", base, total)
+		}
+	})
+
+	t.Run("sums the line items of a statement per application", func(t *testing.T) {
+		id := f.seedRun(t, marchFrom, marchTo, runs.KindRegular, "completed", uuid.Nil)
+		f.seedStatement(t, id, "os-prod/proj-tagged", taggedDocument, "117.00")
+
+		page, err := f.store.ProjectCosts(t.Context(), id, nil, 10)
+		if err != nil || len(page) != 1 {
+			t.Fatalf("ProjectCosts() = %v, %v, want the one statement", page, err)
+		}
+		tagged := page[0]
+		// 31.00 under billing, 62.00 and the related cost's 30.00 under shop, and
+		// the volume's 7.00, in the order of the names.
+		if got := renderApplications(tagged.Applications); got != "billing=31.00 shop=92.00 untagged=7.00" {
+			t.Errorf("Applications = %s, want the lines per application with the related cost's", got)
+		}
+		// The two lines of the instance are one resource type: 31.00 + 62.00 + 30.00.
+		if got := renderTypes(tagged.ResourceTypes); got != "openstack/instance=123.00 openstack/volume=7.00" {
+			t.Errorf("ResourceTypes = %s, want the instance's lines of both applications summed", got)
+		}
+		if base, total := tagged.Base.StringFixed(2), tagged.Total.StringFixed(2); base != "130.00" || total != "117.00" {
+			t.Errorf("Base, Total = %s, %s, want the base cost 130.00 and the net cost 117.00", base, total)
+		}
+		assertAddsUp(t, tagged)
+	})
+
+	t.Run("counts the lines of a document stored without an application as untagged", func(t *testing.T) {
+		// The two documents the export keeps as they were stored before engine
+		// migration 10, byte for byte.
+		statementRun := f.seedRun(t, marchFrom, marchTo, runs.KindRegular, "completed", uuid.Nil)
+		f.seedStatement(t, statementRun, "os-prod/proj-456", legacyDocument(t, "power_cycle.json"), "128.45")
+		noteRun := f.seedRun(t, marchFrom, marchTo, runs.KindCorrection, "completed", f.regular)
+		f.seedStatement(t, noteRun, "os-prod/proj-456",
+			legacyDocument(t, "credit_note_power_cycle.json"), "-24.00")
+
+		for _, tc := range []struct {
+			name string
+			run  uuid.UUID
+			want []string
+		}{
+			// The whole of each base, a related cost included: the volume's 22.32,
+			// 100.00 + 20.00 + 30.00, and the instance's -9.60.
+			{"the statements of the fixture", f.regular, []string{"untagged=22.32", "untagged=150.00"}},
+			{"the credit note of the fixture", f.correction, []string{"untagged=-9.60"}},
+			// The periods of the power cycle come to 49.62 + 24.00 + 54.83, and the
+			// dimensions of its note to -9.60 - 4.80 - 9.60.
+			{"a stored statement", statementRun, []string{"untagged=128.45"}},
+			{"a stored credit note", noteRun, []string{"untagged=-24.00"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				page, err := f.store.ProjectCosts(t.Context(), tc.run, nil, 10)
+				if err != nil {
+					t.Fatalf("ProjectCosts() error = %v, want nil", err)
+				}
+				got := make([]string, 0, len(page))
+				for _, cost := range page {
+					got = append(got, renderApplications(cost.Applications))
+					assertAddsUp(t, cost)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("Applications = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("sums a credit note that moves cost between two applications", func(t *testing.T) {
+		id := f.seedRun(t, marchFrom, marchTo, runs.KindCorrection, "completed", f.regular)
+		f.seedStatement(t, id, "os-prod/proj-moved",
+			fmt.Sprintf(movedNote, f.regular, "[]", "0.00"), "0.00")
+		f.seedStatement(t, id, "os-prod/proj-moved-related",
+			fmt.Sprintf(movedNote, f.regular, movedNoteRelated, "-6.00"), "-6.00")
+
+		page, err := f.store.ProjectCosts(t.Context(), id, nil, 10)
+		if err != nil || len(page) != 2 {
+			t.Fatalf("ProjectCosts() = %v, %v, want the two credit notes", page, err)
+		}
+		for i, want := range []struct{ applications, types, total string }{
+			// What billing is debited is what shop is credited, so the project owes
+			// nothing while the two applications differ.
+			{"billing=24.00 shop=-24.00", "openstack/instance=0.00", "0.00"},
+			// The related cost is a further credit under shop: -24.00 - 6.00.
+			{"billing=24.00 shop=-30.00", "openstack/instance=-6.00", "-6.00"},
+		} {
+			note := page[i]
+			if got := renderApplications(note.Applications); got != want.applications {
+				t.Errorf("%s: Applications = %s, want %s", note.Key, got, want.applications)
+			}
+			if got := renderTypes(note.ResourceTypes); got != want.types {
+				t.Errorf("%s: ResourceTypes = %s, want %s", note.Key, got, want.types)
+			}
+			if base, total := note.Base.StringFixed(2), note.Total.StringFixed(2); base != want.total || total != want.total {
+				t.Errorf("%s: Base, Total = %s, %s, want %s for both", note.Key, base, total, want.total)
+			}
+			assertAddsUp(t, note)
+		}
+	})
+
+	t.Run("reads a document without line items into two empty breakdowns", func(t *testing.T) {
+		id := f.seedRun(t, marchFrom, marchTo, runs.KindRegular, "completed", uuid.Nil)
+		f.seedStatement(t, id, "os-prod/proj-empty", emptyDocument, "0.00")
+
+		page, err := f.store.ProjectCosts(t.Context(), id, nil, 10)
+		if err != nil || len(page) != 1 {
+			t.Fatalf("ProjectCosts() = %v, %v, want the one statement", page, err)
+		}
+		// Empty rather than nil, which the API would serve as null.
+		if got := page[0].Applications; got == nil || len(got) != 0 {
+			t.Errorf("Applications = %#v, want the empty list", got)
+		}
+		if got := page[0].ResourceTypes; got == nil || len(got) != 0 {
+			t.Errorf("ResourceTypes = %#v, want the empty list", got)
+		}
+		if !page[0].Base.IsZero() {
+			t.Errorf("Base = %s, want 0", page[0].Base)
 		}
 	})
 
@@ -403,7 +570,7 @@ func TestTheStoreRefusesWhatItCannotRead(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				id := f.seedRun(t, marchFrom, marchTo, runs.KindRegular, "completed", uuid.Nil)
-				usage := f.seedUsage(t, id, tc.resourceID, marchFrom, marchTo, tc.usage)
+				usage := f.seedUsage(t, id, tc.resourceID, application.Untagged, marchFrom, marchTo, tc.usage)
 				f.seedRated(t, id, usage, "vcpus", tc.amount)
 
 				records, err := f.store.RatedRecords(t.Context(), id, nil, 10)
@@ -422,7 +589,7 @@ func TestTheStoreRefusesWhatItCannotRead(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				id := f.seedRun(t, marchFrom, marchTo, runs.KindCorrection, "completed", f.regular)
-				f.seedDelta(t, id, f.regular, "proj-nan", "vcpus", tc.old, tc.current, tc.delta)
+				f.seedDelta(t, id, f.regular, "proj-nan", "vcpus", application.Untagged, tc.old, tc.current, tc.delta)
 
 				deltas, err := f.store.Deltas(t.Context(), id, nil, 10)
 				if err == nil || !strings.Contains(err.Error(), "os-prod/openstack/instance/abc-123 under proj-nan") {
@@ -443,12 +610,32 @@ func TestTheStoreRefusesWhatItCannotRead(t *testing.T) {
 	})
 }
 
-// minimalDocument is a statement of one line item.
+// emptyDocument is a statement that bills nothing.
+const emptyDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
+	`"project_id":"proj-empty","platform":"openstack","line_items":null,"related_costs":[],"total":0.00,"currency":"EUR"}`
+
+// minimalDocument is a statement of one line item, which names no application.
 func minimalDocument(projectID, resourceType, total string) string {
 	return fmt.Sprintf(`{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},`+
 		`"project_id":%q,"platform":"openstack","line_items":[{"resource_type":%q,"resource_id":"r-1",`+
 		`"platform":"openstack","description":"a resource","periods":[],"total":%s}],"related_costs":[],`+
 		`"total":%s,"currency":"EUR"}`, projectID, resourceType, total, total)
+}
+
+// legacyDocument is a document of the engine as it was stored before its lines
+// named an application, which internal/engine/export keeps for its own tests.
+func legacyDocument(t *testing.T, name string) string {
+	t.Helper()
+
+	path := filepath.Join("..", "..", "engine", "export", "testdata", "legacy", name)
+	document, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	if strings.Contains(string(document), `"application"`) {
+		t.Fatalf("%s names an application, want a document from before the member", path)
+	}
+	return string(document)
 }
 
 // exec runs one statement as the owner.
@@ -516,16 +703,18 @@ func (f fixture) seedStatement(t *testing.T, runID uuid.UUID, key, document, tot
 }
 
 // seedUsage writes one usage record of the instance under proj-456.
-func (f fixture) seedUsage(t *testing.T, runID uuid.UUID, resourceID string, from, to time.Time, usage string) uuid.UUID {
+func (f fixture) seedUsage(
+	t *testing.T, runID uuid.UUID, resourceID, application string, from, to time.Time, usage string,
+) uuid.UUID {
 	t.Helper()
 
 	var id uuid.UUID
 	if err := f.db.Store.Pool().QueryRow(t.Context(),
 		`INSERT INTO usage_records (run_id, cloud, platform, resource_type, resource_id, project_id,
-		                            state, from_ts, to_ts, seconds, usage)
-		 VALUES ($1, 'os-prod', 'openstack', 'instance', $2, 'proj-456', 'active', $3, $4, $5, $6::jsonb)
+		                            state, from_ts, to_ts, seconds, usage, application)
+		 VALUES ($1, 'os-prod', 'openstack', 'instance', $2, 'proj-456', 'active', $3, $4, $5, $6::jsonb, $7)
 		 RETURNING id`,
-		runID, resourceID, from, to, int64(to.Sub(from)/time.Second), usage).Scan(&id); err != nil {
+		runID, resourceID, from, to, int64(to.Sub(from)/time.Second), usage, application).Scan(&id); err != nil {
 		t.Fatalf("seeding the usage record of %s: %v", resourceID, err)
 	}
 	return id
@@ -540,14 +729,16 @@ func (f fixture) seedRated(t *testing.T, runID, usageID uuid.UUID, dimension, am
 }
 
 // seedDelta writes one delta of the instance.
-func (f fixture) seedDelta(t *testing.T, runID, corrects uuid.UUID, projectID, dimension, old, current, delta string) {
+func (f fixture) seedDelta(
+	t *testing.T, runID, corrects uuid.UUID, projectID, dimension, application, old, current, delta string,
+) {
 	t.Helper()
 
 	f.exec(t, `INSERT INTO correction_deltas (run_id, corrects_run_id, cloud, platform, resource_type,
 	                                          resource_id, project_id, dimension, old_amount, new_amount,
-	                                          delta, currency)
-	           VALUES ($1, $2, 'os-prod', 'openstack', 'instance', 'abc-123', $3, $4, $5, $6, $7, 'EUR')`,
-		runID, corrects, projectID, dimension, numeric(t, old), numeric(t, current), numeric(t, delta))
+	                                          delta, currency, application)
+	           VALUES ($1, $2, 'os-prod', 'openstack', 'instance', 'abc-123', $3, $4, $5, $6, $7, 'EUR', $8)`,
+		runID, corrects, projectID, dimension, numeric(t, old), numeric(t, current), numeric(t, delta), application)
 }
 
 // seedAdjustment writes one kickback a run settles for a partner.
@@ -605,15 +796,43 @@ func renderTypes(types []costs.ResourceTypeCost) string {
 	return strings.Join(parts, " ")
 }
 
+// renderApplications renders a breakdown as application=amount pairs, in its
+// order.
+func renderApplications(applications []costs.ApplicationCost) string {
+	parts := make([]string, 0, len(applications))
+	for _, entry := range applications {
+		parts = append(parts, entry.Application+"="+entry.Amount.StringFixed(2))
+	}
+	return strings.Join(parts, " ")
+}
+
+// assertAddsUp checks that the amounts per resource type and the amounts per
+// application of one cost each add up to its base.
+func assertAddsUp(t *testing.T, cost costs.ProjectCost) {
+	t.Helper()
+
+	types, applications := decimal.Zero, decimal.Zero
+	for _, entry := range cost.ResourceTypes {
+		types = types.Add(entry.Amount)
+	}
+	for _, entry := range cost.Applications {
+		applications = applications.Add(entry.Amount)
+	}
+	if !types.Equal(cost.Base) || !applications.Equal(cost.Base) {
+		t.Errorf("%s adds up to %s per resource type and to %s per application, want the base %s twice",
+			cost.Key, types, applications, cost.Base)
+	}
+}
+
 // renderRated renders rated records one per line, at the scale each column is
 // rendered at, so two decimals that are the same number compare equal.
 func renderRated(records []export.RatedRecord) string {
 	var lines []string
 	for _, r := range records {
-		lines = append(lines, fmt.Sprintf("%s %s %s %s %s %s %s %s %s %s",
+		lines = append(lines, fmt.Sprintf("%s %s %s %s %s %s %s %s %s %s %s",
 			statements.Key(r.Resource.Cloud, r.Resource.ResourceID), r.ProjectID, r.State,
 			r.FromTS.Format(time.RFC3339Nano), r.ToTS.Format(time.RFC3339Nano), r.Dimension,
-			r.Quantity.StringFixed(4), r.Amount.StringFixed(2), r.Currency, r.Resource.ResourceType))
+			r.Quantity.StringFixed(4), r.Amount.StringFixed(2), r.Currency, r.Resource.ResourceType, r.Application))
 	}
 	return strings.Join(lines, "\n")
 }

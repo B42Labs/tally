@@ -659,6 +659,13 @@ func payloadOf(state string, size map[string]any) event.PayloadEnvelope {
 	return event.PayloadEnvelope{State: &state, Size: size}
 }
 
+// underApplication is the payload reporting an application as well, the empty
+// string for a resource without the tag.
+func underApplication(application string, payload event.PayloadEnvelope) event.PayloadEnvelope {
+	payload.Application = &application
+	return payload
+}
+
 // volumeSize is a size the seeded (openstack, volume) schema accepts.
 func volumeSize(gb float64) map[string]any {
 	return map[string]any{"size_gb": gb, "type": "ssd"}
