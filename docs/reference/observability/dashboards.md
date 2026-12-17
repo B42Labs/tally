@@ -1,13 +1,13 @@
 ---
 title: Grafana dashboards
-description: The six provisioned Grafana dashboards, their uids, variables and every panel with the expression it reads.
+description: The seven provisioned Grafana dashboards, their uids, variables and every panel with the expression it reads.
 quadrant: reference
 audience: operator
 ---
 
 # Grafana dashboards
 
-Grafana provisions six dashboard files from
+Grafana provisions seven dashboard files from
 [`deploy/kubernetes/base/grafana/dashboards`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/dashboards),
 which reach the pod through a generated ConfigMap. The provider in
 [`provisioning/dashboards/tally.yaml`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/provisioning/dashboards/tally.yaml)
@@ -27,8 +27,9 @@ titles, the datasource uid on every query target, the variables the expressions
 read, the refresh of the `project_id` list, the `unlimited` reading of the quota
 gauges, the `state!="deleted"` filter of the two Fleet Overview count panels,
 the drift note of the reconciliation dashboard, the link of the two Unattached
-Volumes tables, and the `project_id` query, the pairs of reserved and used
-capacity and the table link of Instance Usage.
+Volumes tables, the `project_id` query, the pairs of reserved and used
+capacity and the table link of Instance Usage, and the idle filter and the
+table link of Network Usage.
 
 ## Dashboards
 
@@ -95,6 +96,32 @@ Title `Tally / Instance Usage`, uid `tally-instance-usage`.
 | Reserved and used vCPUs | `timeseries` | `sum by (cloud, project_id) (tally_instance_usage_used_vcpus{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
 | Reserved and used memory | `timeseries` | `sum by (cloud, project_id) (tally_instance_usage_reserved_ram_gb{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
 | Reserved and used memory | `timeseries` | `sum by (cloud, project_id) (tally_instance_usage_used_ram_gb{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
+
+### `network-usage.json`
+
+Title `Tally / Network Usage`, uid `tally-network-usage`.
+
+| Variable | Multi | Query |
+| --- | --- | --- |
+| `platform` | yes | `label_values(tally_current_resources, platform)` |
+| `cloud` | yes | `label_values(tally_current_resources{platform=~"$platform"}, cloud)` |
+| `project_id` | yes | `label_values(tally_network_resources, project_id)` |
+| `api_base` | no | `https://api.tally.example.com` |
+
+| Panel | Type | Expression |
+| --- | --- | --- |
+| Floating IPs | `stat` | `sum(tally_network_resources{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", kind="floating_ip"})` |
+| Routers | `stat` | `sum(tally_network_resources{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", kind="router"})` |
+| Idle floating IPs | `stat` | `sum(tally_network_resources{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", kind="floating_ip", finding=~"unbound\|silent"})` |
+| Idle routers | `stat` | `sum(tally_network_resources{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", kind="router", finding=~"unbound\|silent"})` |
+| Unmeasured resources | `stat` | `sum(tally_network_resources{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", finding="unmeasured"})` |
+| Newest measured day | `stat` | `min by (cloud) (tally_network_last_day_timestamp_seconds{platform=~"$platform", cloud=~"$cloud"}) * 1000` |
+| Last network listing | `stat` | `min by (cloud) (tally_network_observed_timestamp_seconds{platform=~"$platform", cloud=~"$cloud"}) * 1000` |
+| Projects by idle floating IPs | `table` | `topk(25, sum by (cloud, project_id) (tally_network_resources{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id", kind="floating_ip", finding=~"unbound\|silent"}) > 0)` |
+| Sent bytes per project | `timeseries` | `sum by (cloud, project_id) (tally_network_sent_bytes{platform=~"$platform", cloud=~"$cloud", project_id=~"$project_id"})` |
+| Sent bytes per cloud | `timeseries` | `sum by (cloud) (tally_network_sent_bytes{platform=~"$platform", cloud=~"$cloud"})` |
+| Floating IPs and routers held per cloud | `timeseries` | `sum by (cloud) (tally_network_resources{platform=~"$platform", cloud=~"$cloud", kind="floating_ip"})` |
+| Floating IPs and routers held per cloud | `timeseries` | `sum by (cloud) (tally_network_resources{platform=~"$platform", cloud=~"$cloud", kind="router"})` |
 
 ### `project-drilldown.json`
 
@@ -172,6 +199,7 @@ through one scrape job or push.
 | The store's own `up` series | every scrape job | Ingestion Health: Scrape health. |
 | The Reporting API's `tally_unattached_volume*` series | `reporting-api` | Unattached Volumes: every panel. Rated cost since unattached and Projects by rated cost need `TALLY_REPORTING_ENGINE_DB_URL` as well, and stay empty without it. |
 | The Reporting API's `tally_instance_usage_*` series | `reporting-api` | Instance Usage: every panel, and its `project_id` variable. The Reporting API exports them with `TALLY_REPORTING_VM_URL` set, from the first refresh after a day was measured. Rated cost of idle and oversized instances and Projects by cost of idle and oversized instances need `TALLY_REPORTING_ENGINE_DB_URL` as well, and stay empty without it. |
+| The Reporting API's `tally_network_*` series | `reporting-api` | Network Usage: every panel, and its `project_id` variable. The counts and Last network listing follow from the first sync of a cloud that sets `observe_network`. Newest measured day needs `TALLY_REPORTING_VM_URL` as well, and Sent bytes per project and Sent bytes per cloud need it and the `egress` expression of the [usage queries file](/reference/configuration/usage-queries-file); each stays empty without them. |
 
 A deployment that runs notifications and reconciliation without the database
 exporter has every panel of the third row empty, and an empty `project_id` list
@@ -210,6 +238,17 @@ multi-select with an `All` option, like `cloud`, and is read off
 The data link of each row of `Projects by cost of idle and oversized instances`
 opens `GET /api/v1/reports/instance-usage` for the row's cloud and project,
 under the same `read_all` token.
+
+`network-usage.json` carries `project_id` and `api_base` as well. Its
+`project_id` is multi-select with an `All` option and is read off
+`tally_network_resources`. The data link of each row of
+`Projects by idle floating IPs` opens `GET /api/v1/reports/network-usage` for
+the row's cloud and project, which lists the project's unbound and silent
+floating IPs and routers, under the same `read_all` token. The panels that
+count idle resources match `finding=~"unbound|silent"`, the two findings that
+list serves when it names none. `Sent bytes per cloud` and
+`Floating IPs and routers held per cloud` leave `project_id` out and sum every
+project of the cloud.
 
 ## See also
 

@@ -107,9 +107,9 @@ password, called `os-prod-eu1-password` in the steps.
    cloud whose entry sets `register_projects`, which lists the cloud's projects
    on every run and reads one when the collector asks for it; leave them out
    otherwise. The `routers` and `ports` rules belong to a cloud whose entry sets
-   `observe_network`; leave them out otherwise. The `identity` rules were derived from how keystonemiddleware checks the rules of
-   a request to Keystone's own API, not tried on a cloud. Keystone shows the
-   secret once.
+   `observe_network`; leave them out otherwise. The `identity` rules were
+   derived from how keystonemiddleware checks the rules of a request to
+   Keystone's own API, not tried on a cloud. Keystone shows the secret once.
 
    Keystone cannot change the rules of an existing credential. A credential
    created without the `types` rule ends every run `failed` on the volume type
@@ -545,6 +545,8 @@ A run whose network listing fails writes nothing of the network and ends
 `listing the network of os-prod-eu1:`, while the resource corrections of the
 same run are kept
 ([how a run observes the network](/explanation/how-reconciliation-observes-a-cloud#how-a-run-observes-the-network)).
+[Report network usage](/how-to/observability/report-network-usage) reads
+what the runs stored.
 
 ## Give a large cloud a longer budget
 

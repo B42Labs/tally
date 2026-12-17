@@ -7,7 +7,7 @@ audience: all
 
 # Grafana and the read-only proxy
 
-The six dashboards, their uids and the series each of them reads are on
+The seven dashboards, their uids and the series each of them reads are on
 [the dashboards reference page](/reference/observability/dashboards), and the
 steps are in
 [install the Grafana dashboards](/how-to/observability/install-the-grafana-dashboards).
@@ -61,7 +61,9 @@ project tables: the dashboard holds sums per project, and the volumes behind a
 row are a list the Reporting API serves, not a series. `instance-usage.json`
 carries it for the same reason, and a `project_id` of its own, read off the
 gauges it draws, because the exporter's `tenant_id` label is missing where no
-database exporter runs.
+database exporter runs. `network-usage.json` carries both for the same two
+reasons: its project table links to the floating IPs and routers the Reporting
+API lists, and its `project_id` is read off the network gauges.
 
 [`dashboards_test.go`](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/grafana/dashboards_test.go)
 pins that contract in CI: the file set the ConfigMap ships, that every file

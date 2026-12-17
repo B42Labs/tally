@@ -86,6 +86,13 @@ the generator built, which is described in
    totals the answers carried: `created`, `updated`, `refreshed` and
    `deleted`.
 
+3. Follow
+   [the drill on a dev cluster](/how-to/observability/report-network-usage#drill-the-report-on-a-dev-cluster)
+   instead to read the network usage report over the month. This loop ends
+   when the fake API goes away with the run, before the month's days can be
+   measured, and the drill holds the month until a last sync has listed the
+   network over the measured days.
+
 ## Check the result
 
 1. Read the answer of an iteration that reached the Reporting API. One of four

@@ -161,8 +161,9 @@ allocated unassociated instead, with the three members `null` and the status
 `DOWN`. The fake API lists each address with the three members its create
 named, and lists the routers and ports the month's notifications left standing,
 so a sync that observes the network finds the classic tenants' addresses
-unbound and a balancer's address on a port nothing measures. Every octavia notification carries a `publisher_id` of `null`, the way
-the recorded samples do.
+unbound and a balancer's address on a port nothing measures. Every octavia
+notification carries a `publisher_id` of `null`, the way the recorded samples
+do.
 
 The names are the shapes Gardener's OpenStack extension and the
 machine-controller-manager give the resources they create: the technical id
@@ -208,6 +209,37 @@ profile follows that calendar rather than a synthetic one, which is the author's
 decision of 2026-08-29. The consequence is that the same seed run over another
 month keeps the classic tenants at their offsets from the month start and moves
 the shoot and the CI activity onto that month's working days.
+
+### The network a sync lists
+
+The fake API serves neutron's floating IP, router and port listings at the
+clock's instant, out of the notifications of the month, and adds no draw of its
+own. A sync of a cloud that sets `observe_network` stores what follows from the
+workloads above:
+
+- The classic tenants' addresses are allocated without a port and stay so.
+  Their networks pre-exist the month and are never announced, so those tenants
+  hold no router.
+- A balancer's address is bound to the balancer's VIP port, which belongs to no
+  instance, so nothing measures its traffic.
+- A shoot's router has the shoot's workers behind it, and the CI tenant's
+  router the runners alive at the sync's instant.
+
+[The drill on a dev cluster](/how-to/observability/report-network-usage#drill-the-report-on-a-dev-cluster)
+measures the month once it holds and syncs once more at `period_to`, the
+midnight that begins a Saturday in July 2026. For a month that ended longer
+than `min_days` ago, the report then reads:
+
+- the classic tenants' addresses `unbound` and the balancers' addresses
+  `unmeasured`.
+- the `api-prod` router `used`. Its workers live through the month, and in
+  their busiest hours they reach the dev overlay's threshold of 2,097,152 bytes
+  per second, which the classic servers and the CI runners never do.
+- the `api-dev` router and the CI router `unmeasured`. At that instant
+  `api-dev` hibernates and no runner is alive, so both are bound with nothing
+  behind them, and none of July's days is recent enough to count as measured.
+  While the month ended less than `min_days` ago, the two read `silent`
+  instead.
 
 ## The noise
 

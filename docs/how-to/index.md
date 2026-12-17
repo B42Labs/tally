@@ -102,12 +102,12 @@ Tally sit together.
   points the store's two OpenStack scrape jobs at the exporters of one
   deployment, and takes Ceilometer to the store through a Pushgateway.
 - [Install the Grafana dashboards](/how-to/observability/install-the-grafana-dashboards)
-  publishes Grafana and the six provisioned dashboards on a cluster, and
+  publishes Grafana and the seven provisioned dashboards on a cluster, and
   checks that the hostname answers and the dashboards render.
 - [Fill the dashboards on a dev cluster](/how-to/observability/fill-the-dashboards)
   pushes real events and synthetic exporter series into a dev cluster until
-  every panel of the four dashboards it names carries a value. The other two
-  are filled by the last two guides below.
+  every panel of the four dashboards it names carries a value. The other three
+  are filled by the last three guides below.
 - [Deploy alerting and route notifications](/how-to/observability/deploy-alerting)
   brings up vmalert and Alertmanager with a deployment's own external URLs, and
   names the receiver an alert is handed to.
@@ -122,6 +122,10 @@ Tally sit together.
   measures what each OpenStack instance uses of its size per day, lists the
   instances below the thresholds with what they were rated, and fills the
   `Tally / Instance Usage` dashboard.
+- [Report network usage](/how-to/observability/report-network-usage)
+  lists the floating IPs and routers of each OpenStack project that stay
+  unbound or carry no traffic, reads what the instances sent per day beside
+  what was billed, and fills the `Tally / Network Usage` dashboard.
 
 ### Simulator
 
