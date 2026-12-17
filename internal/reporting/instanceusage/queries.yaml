@@ -1,6 +1,7 @@
-# The four expressions the daily instance measurement runs against
+# The five expressions the daily instance measurement runs against
 # VictoriaMetrics, in MetricsQL. TALLY_REPORTING_USAGE_QUERIES names a file that
-# replaces this one. Such a file carries the same four keys and no other.
+# replaces this one. Such a file carries the same keys and no other. It may
+# leave out egress, and no sent bytes are measured then.
 #
 # Each expression yields one series per instance, labelled instance_id with the
 # instance id the lifecycle events carry. A series without that label is
@@ -44,6 +45,15 @@ network: |
     "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
   ))
   +
+  sum by (instance_id) (label_replace(
+    rate(ceilometer_network_outgoing_bytes_total{cloud="{cloud}"}[15m]),
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  ))
+
+# Bytes per second sent. The daily sum of it is the sent_bytes of the network
+# usage report.
+egress: |
   sum by (instance_id) (label_replace(
     rate(ceilometer_network_outgoing_bytes_total{cloud="{cloud}"}[15m]),
     "instance_id", "$1", "resource_id",

@@ -14,8 +14,8 @@ import (
 	"github.com/b42labs/tally/internal/engine/counters"
 )
 
-// InstanceLabel is the label every series of the four expressions names its
-// instance in.
+// InstanceLabel is the label every series of the expressions names its instance
+// in.
 const InstanceLabel = "instance_id"
 
 // embeddedQueries is the file LoadQueries returns for the empty path.
@@ -29,9 +29,8 @@ const embeddedName = "queries.yaml"
 // cloudPlaceholder is the one placeholder an expression uses.
 const cloudPlaceholder = "{cloud}"
 
-// Queries are the four MetricsQL expressions of a deployment. Each yields one
-// series per instance, labelled InstanceLabel, and each holds the placeholder
-// {cloud}.
+// Queries are the MetricsQL expressions of a deployment. Each yields one series
+// per instance, labelled InstanceLabel, and each holds the placeholder {cloud}.
 type Queries struct {
 	// CPU is in vCPUs in use.
 	CPU string `yaml:"cpu"`
@@ -41,11 +40,23 @@ type Queries struct {
 	Network string `yaml:"network"`
 	// Disk is in bytes per second, read and written together.
 	Disk string `yaml:"disk"`
+	// Egress is in bytes per second sent. It is empty for a file without the
+	// key, and nothing measures the sent bytes then.
+	Egress string `yaml:"-"`
+}
+
+// queriesFile is a usage queries file as it is decoded. The egress key is a node
+// because it is optional: that tells a file without the key from one that leaves
+// its expression empty.
+type queriesFile struct {
+	Queries `yaml:",inline"`
+	Egress  yaml.Node `yaml:"egress"`
 }
 
 // LoadQueries reads the usage queries file at path, and the embedded one for
-// the empty path. The file holds the four keys of Queries and no other, in one
-// YAML document.
+// the empty path. The file holds the keys of Queries and no other, in one YAML
+// document. It may leave out egress, which files written for a release without
+// that key do.
 //
 // An expression is refused when it is missing or empty, uses a placeholder
 // other than {cloud}, does not use {cloud}, or matches {cloud} with =~ or !~.
@@ -78,28 +89,37 @@ func parseQueries(data []byte) (Queries, error) {
 
 	// A file without content yields no value to decode into, and is refused
 	// below for the first key it does not hold.
-	var queries Queries
-	if err := dec.Decode(&queries); err != nil && !errors.Is(err, io.EOF) {
+	var file queriesFile
+	if err := dec.Decode(&file); err != nil && !errors.Is(err, io.EOF) {
 		return Queries{}, fmt.Errorf("parsing the usage queries: %w", err)
 	}
 
 	// Only the first document is decoded, so a second one would be dropped
 	// without anything saying so.
-	var extra Queries
+	var extra queriesFile
 	switch err := dec.Decode(&extra); {
 	case errors.Is(err, io.EOF):
 	case err != nil:
 		return Queries{}, fmt.Errorf("parsing the usage queries: %w", err)
 	default:
 		return Queries{}, errors.New(
-			"parsing the usage queries: the file holds more than one document, the four keys belong in the first")
+			"parsing the usage queries: the file holds more than one document, the keys belong in the first")
 	}
 
-	for _, entry := range []struct{ key, expr string }{
+	queries := file.Queries
+	type entry struct{ key, expr string }
+	entries := []entry{
 		{"cpu", queries.CPU}, {"memory", queries.Memory}, {"network", queries.Network}, {"disk", queries.Disk},
-	} {
-		if err := checkExpression(entry.expr); err != nil {
-			return Queries{}, fmt.Errorf("%s: %w", entry.key, err)
+	}
+	if !file.Egress.IsZero() {
+		if err := file.Egress.Decode(&queries.Egress); err != nil {
+			return Queries{}, fmt.Errorf("egress: %w", err)
+		}
+		entries = append(entries, entry{"egress", queries.Egress})
+	}
+	for _, e := range entries {
+		if err := checkExpression(e.expr); err != nil {
+			return Queries{}, fmt.Errorf("%s: %w", e.key, err)
 		}
 	}
 	return queries, nil

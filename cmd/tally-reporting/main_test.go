@@ -976,6 +976,54 @@ func TestRunMeasuresNoInstanceUsageWithoutTheMetricsStore(t *testing.T) {
 	}
 }
 
+// TestRunWarnsOfAQueriesFileWithoutEgress holds a deployment whose queries file
+// was written for a release without the egress key to starting on it, and to one
+// warning that names the file. A file that has the key logs none.
+func TestRunWarnsOfAQueriesFileWithoutEgress(t *testing.T) {
+	const older = "cpu: cpu{cloud=\"{cloud}\"}\nmemory: memory{cloud=\"{cloud}\"}\n" +
+		"network: net{cloud=\"{cloud}\"}\ndisk: disk{cloud=\"{cloud}\"}\n"
+	for name, tc := range map[string]struct {
+		content string
+		want    int
+	}{
+		"without egress": {older, 1},
+		"with egress":    {older + "egress: out{cloud=\"{cloud}\"}\n", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "usage-queries.yaml")
+			if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+				t.Fatalf("WriteFile() error = %v, want nil", err)
+			}
+			stdout := captureStdout(t)
+			port := freePort(t)
+			env := serverEnv(port)
+			env["TALLY_LOG_LEVEL"] = "WARN"
+			env["TALLY_REPORTING_VM_URL"] = metricsStore(t, "vm-1")
+			env["TALLY_REPORTING_USAGE_QUERIES"] = path
+			setEnv(t, env)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- run(ctx) }()
+			waitForHealthz(t, port, done)
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+			}
+
+			logged, err := os.ReadFile(stdout.Name())
+			if err != nil {
+				t.Fatalf("reading the captured log: %v", err)
+			}
+			line := fmt.Sprintf(`the usage queries file has no egress expression","service":"tally-reporting","file":%q`, path)
+			if got := strings.Count(string(logged), line); got != tc.want {
+				t.Errorf("warnings of a missing egress that name the file = %d, want %d:\n%s", got, tc.want, logged)
+			}
+		})
+	}
+}
+
 // TestMeasureInstanceUsageLogsTheDaysWithoutSamples holds the measuring loop to
 // one warning per cloud and pass for the days it skipped, next to the days of
 // another cloud it recorded.

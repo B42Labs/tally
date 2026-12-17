@@ -866,8 +866,8 @@ WHERE m.cloud = sqlc.arg('cloud') AND m.day = sqlc.arg('day')
 INSERT INTO instance_usage_days (
     cloud, day, resource_id, project_id, active_seconds, shutoff_seconds, measured_seconds,
     reserved_vcpus, reserved_ram_gb, smallest_vcpus, smallest_ram_gb, used_vcpus, used_ram_gb,
-    peak_vcpus, peak_ram_gb, peak_network_bps, peak_disk_bps)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17);
+    peak_vcpus, peak_ram_gb, peak_network_bps, peak_disk_bps, sent_bytes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18);
 
 -- Forgets the measured days of every cloud before one day, and with them the
 -- rows of their instances.

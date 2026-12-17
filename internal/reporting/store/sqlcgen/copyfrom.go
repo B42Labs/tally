@@ -46,6 +46,7 @@ func (r iteratorForInsertInstanceUsageDays) Values() ([]interface{}, error) {
 		r.rows[0].PeakRamGb,
 		r.rows[0].PeakNetworkBps,
 		r.rows[0].PeakDiskBps,
+		r.rows[0].SentBytes,
 	}, nil
 }
 
@@ -55,5 +56,5 @@ func (r iteratorForInsertInstanceUsageDays) Err() error {
 
 // The rows of a measured day, over the COPY protocol.
 func (q *Queries) InsertInstanceUsageDays(ctx context.Context, arg []InsertInstanceUsageDaysParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"instance_usage_days"}, []string{"cloud", "day", "resource_id", "project_id", "active_seconds", "shutoff_seconds", "measured_seconds", "reserved_vcpus", "reserved_ram_gb", "smallest_vcpus", "smallest_ram_gb", "used_vcpus", "used_ram_gb", "peak_vcpus", "peak_ram_gb", "peak_network_bps", "peak_disk_bps"}, &iteratorForInsertInstanceUsageDays{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"instance_usage_days"}, []string{"cloud", "day", "resource_id", "project_id", "active_seconds", "shutoff_seconds", "measured_seconds", "reserved_vcpus", "reserved_ram_gb", "smallest_vcpus", "smallest_ram_gb", "used_vcpus", "used_ram_gb", "peak_vcpus", "peak_ram_gb", "peak_network_bps", "peak_disk_bps", "sent_bytes"}, &iteratorForInsertInstanceUsageDays{rows: arg})
 }

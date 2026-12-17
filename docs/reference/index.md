@@ -69,7 +69,7 @@ apart unnoticed.
   the YAML file that declares the counter metrics the engine measures per usage
   interval, and how each one is measured.
 - [Usage queries file](/reference/configuration/usage-queries-file) states the
-  YAML file that holds the four expressions the Reporting API measures the daily
+  YAML file that holds the five expressions the Reporting API measures the daily
   usage of OpenStack instances with.
 
 ### Schemas and formats

@@ -1,6 +1,6 @@
 ---
 title: Usage queries file
-description: The YAML file that holds the four MetricsQL expressions the Reporting API measures the daily usage of OpenStack instances with.
+description: The YAML file that holds the five MetricsQL expressions the Reporting API measures the daily usage of OpenStack instances with.
 quadrant: reference
 audience: operator
 ---
@@ -19,14 +19,25 @@ reads the file and checks every expression.
 
 ## Keys
 
-The file is one YAML document with exactly these four keys:
+The file is one YAML document with these five keys and no other:
 
-| Key | Unit of the value |
-| --- | --- |
-| `cpu` | vCPUs in use |
-| `memory` | GiB in use |
-| `network` | bytes per second, in and out together |
-| `disk` | bytes per second, read and written together |
+| Key | Unit of the value | Required |
+| --- | --- | --- |
+| `cpu` | vCPUs in use | yes |
+| `memory` | GiB in use | yes |
+| `network` | bytes per second, in and out together | yes |
+| `disk` | bytes per second, read and written together | yes |
+| `egress` | bytes per second sent | no |
+
+A file written for a release before `egress` holds the other four and loads as
+it is. Nothing then measures how many bytes an instance sends: `sent_bytes` of
+every day it measures stays empty, the network usage report has no traffic to
+show, and `tally-reporting` logs one warning at start that names the file.
+
+A release before `egress` refuses a file that holds it, as a key other than the
+four it knows. The Reporting API of such a release, with
+`TALLY_REPORTING_VM_URL` set, and its
+`tally-reporting-admin measure-instance-usage` exit at start on that file.
 
 Each value is a MetricsQL expression that yields one series per instance. The
 label `instance_id` of a series carries the instance id the lifecycle events
@@ -41,8 +52,9 @@ that holds a character outside the ASCII letters, the digits and `.`, `_`, `:`,
 
 Every error starts with the path of the file and names the key or the document:
 
-- a key that is missing or holds an empty expression
-- a key other than the four
+- one of the four required keys missing
+- a key that holds an empty expression, `egress` included
+- a key other than the five
 - a second YAML document
 - a placeholder other than `{cloud}`
 - an expression without `{cloud}`, which would measure every cloud at once
@@ -55,18 +67,20 @@ it, because its placeholders take identities from ingested event data.
 
 ## What the expressions are wrapped in
 
-The measurement of a day that ends at the instant E runs seven instant queries
-at E. `Q` stands for one of the four expressions:
+The measurement of a day that ends at the instant E runs eight instant queries
+at E, seven for a file without `egress`. `Q` stands for one of the expressions:
 
 | Value | Query |
 | --- | --- |
-| mean of `cpu` and of `memory` over the day | `sum_over_time((Q)[1d:5m]) / 288` |
-| busiest hour of each of the four | `max_over_time(avg_over_time((Q)[1h:5m])[23h30m:1h])` |
+| mean of `cpu`, `memory` and `egress` over the day | `sum_over_time((Q)[1d:5m]) / 288` |
+| busiest hour of `cpu`, `memory`, `network` and `disk` | `max_over_time(avg_over_time((Q)[1h:5m])[23h30m:1h])` |
 | samples of `cpu` | `count_over_time((Q)[1d:5m])` |
 
 `288` is the number of five-minute steps in a day, so a step without a sample
 counts as zero in the mean. `[23h30m:1h]` selects the 24 hours that end inside
-the day, and not the one that ends at its start.
+the day, and not the one that ends at its start. The sent bytes of a day are the
+mean of `egress` times 86400, rounded to whole bytes, and 0 for an instance that
+was never active that day.
 
 ## The embedded file
 
@@ -78,9 +92,10 @@ is on
 
 <!-- refdoc:begin queries -->
 ```yaml
-# The four expressions the daily instance measurement runs against
+# The five expressions the daily instance measurement runs against
 # VictoriaMetrics, in MetricsQL. TALLY_REPORTING_USAGE_QUERIES names a file that
-# replaces this one. Such a file carries the same four keys and no other.
+# replaces this one. Such a file carries the same keys and no other. It may
+# leave out egress, and no sent bytes are measured then.
 #
 # Each expression yields one series per instance, labelled instance_id with the
 # instance id the lifecycle events carry. A series without that label is
@@ -124,6 +139,15 @@ network: |
     "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
   ))
   +
+  sum by (instance_id) (label_replace(
+    rate(ceilometer_network_outgoing_bytes_total{cloud="{cloud}"}[15m]),
+    "instance_id", "$1", "resource_id",
+    "(?:.*[^0-9a-f])?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?:[^0-9a-f].*)?"
+  ))
+
+# Bytes per second sent. The daily sum of it is the sent_bytes of the network
+# usage report.
+egress: |
   sum by (instance_id) (label_replace(
     rate(ceilometer_network_outgoing_bytes_total{cloud="{cloud}"}[15m]),
     "instance_id", "$1", "resource_id",
