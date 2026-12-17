@@ -132,7 +132,7 @@ listed to show that the shape holds across platforms.
 
 ## The tables
 
-The reporting database holds thirteen tables. `events` is the source of truth and
+The reporting database holds fifteen tables. `events` is the source of truth and
 `rejected_events` its dead letter. `current_resources` is the projection folded
 from `events`. `resource_types` holds the size schemas, `projects` and
 `project_relations` the registry and the graph over it. `ingest_credentials` and
@@ -144,6 +144,10 @@ OpenStack instance reserved and used per UTC day, and
 `instance_usage_measured_days` which days of a cloud are measured. Both are
 derived, from `events` and from the samples in VictoriaMetrics, so they can be
 measured again for as long as VictoriaMetrics keeps the samples.
+`network_resources` holds the floating IPs and routers of a cloud as its last
+network listing saw them, and `network_observed_clouds` when that was. The
+reconciliation sync writes both. No event carries whether an address is bound or
+that a router exists, so replaying `events` does not rebuild them.
 
 `events` is a TimescaleDB hypertable, partitioned by `timestamp` and compressed
 by a policy on chunks older than 90 days, segmented by `cloud` and
