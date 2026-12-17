@@ -51,13 +51,14 @@ PayloadEnvelope is the normalized payload every event carries. Collectors map pr
 | --- | --- | --- | --- |
 | `state` | string or null | omitted when empty | State is the resource state at or after the event. It is required on every event except a delete, where the core sets "deleted" itself. |
 | `size` | object | omitted when empty | Size is the full replacement size object, required on create and on any size-changing event. Absent means the size did not change. |
+| `application` | string or null | omitted when empty | Application is the value of the metadata key the operator configured for the cloud. Absent means the application did not change, and the empty string means the resource carries no such tag. |
 | `provider` | object | omitted when empty | Provider is free-form raw provider data, kept for debugging and audit. Core logic never reads it. The Reporting API writes size_as_reported into it, holding the value each size member arrived with that it replaced with a stored name. |
 <!-- refdoc:end event -->
 
 ## Bounds
 
 `Validate` reports every rule an event breaks at once rather than the first one.
-The four lengths it holds an event to are declared in `event.go`.
+The five lengths it holds an event to are declared in `event.go`.
 
 <!-- refdoc:begin bounds -->
 | Name | Value | Meaning |
@@ -66,6 +67,7 @@ The four lengths it holds an event to are declared in `event.go`.
 | `eventTypeMaxLen` | `512` | eventTypeMaxLen bounds event_type for the same reason as identifierMaxLen below: idx_events_type indexes it next to timestamp. The pattern alone lets a value of any length through, and one past the btree limit fails the insert rather than the event, which would take down whatever batch it travelled in. |
 | `identifierMaxLen` | `512` | identifierMaxLen bounds the fields that identify a resource. They are indexed columns, and a value past the btree limit fails the insert rather than the event, which would take down whatever batch the event travelled in. |
 | `stateMaxLen` | `512` | stateMaxLen bounds payload.state for the same reason. The projection writes it to current_resources.state, which idx_current_resources_type indexes next to resource_type and idx_current_resources_stats next to platform, cloud, resource_type and project_id. Those four are bounded above, so a state within this bound keeps the widest of the tuples under the btree limit. |
+| `applicationMaxLen` | `1024` | applicationMaxLen bounds payload.application, which a tenant chooses. It is in no index, so the bound is not the btree limit of the others: it leaves room for the 255 characters nova and cinder allow a metadata value, at most 1020 bytes in UTF-8, and refuses what neither of them can have sent. |
 <!-- refdoc:end bounds -->
 
 `identifierMaxLen` bounds `platform`, `cloud`, `resource_type`, `resource_id`
@@ -88,7 +90,7 @@ event has on a resource. Both sets of values are declared in `event.go`.
 | `SourceCollector` | `collector` | SourceCollector marks an event pushed by a provider-side collector. It is the default: an event that names no source is treated as a collector event. |
 | `SourceReconciliation` | `reconciliation` | SourceReconciliation marks a synthetic event emitted by a server-side sync run to correct drift between a platform and the projection. |
 | `CategoryCreate` | `create` | CategoryCreate starts a resource's life: it sets created_at and requires a full payload (state and size). |
-| `CategoryUpdate` | `update` | CategoryUpdate changes a resource's state, size, or owner. |
+| `CategoryUpdate` | `update` | CategoryUpdate changes a resource's state, size, application, or owner. |
 | `CategoryDelete` | `delete` | CategoryDelete ends a resource's life: it sets deleted_at and forces the state to "deleted". |
 <!-- refdoc:end sources -->
 
@@ -99,8 +101,8 @@ type is an update. Section 4.2 of the conventions states the same rule.
 
 A create sets `created_at` to the event's timestamp and requires `payload.size`
 beside `payload.state`. A delete sets `deleted_at` and forces the state to
-`deleted`. An update applies `payload.state`, `payload.size` and the top-level
-`project_id` as the event carries them.
+`deleted`. An update applies `payload.state`, `payload.size`,
+`payload.application` and the top-level `project_id` as the event carries them.
 
 The synthetic events a reconciliation run emits are typed `sync.create`,
 `sync.update` and `sync.delete`, which categorize under the same rule.
@@ -124,6 +126,12 @@ The synthetic events a reconciliation run emits are typed `sync.create`,
   every event except a delete, where the core sets `deleted` itself.
 - `payload.size` is the full replacement size object. It is required on a create
   and on any event that changes the size; absent means the size did not change.
+- `payload.application` is the value the resource carries under the metadata key
+  the operator configured for its cloud. It is never required. Absent means the
+  application did not change, and the empty string means the resource carries no
+  such tag. A resource that names no application is reported under `untagged`,
+  and a resource whose tag is that word belongs to the same group. The value on
+  a delete is ignored.
 - `source` may be left out, and it defaults to `collector`. A stored event
   reports the pipeline that ingested it rather than the value the item claimed,
   so an item submitted to `POST /api/v1/events` is stored as `collector`

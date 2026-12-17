@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/event"
 )
 
@@ -29,6 +30,9 @@ type Interval struct {
 	State     string
 	Size      map[string]any
 	ProjectID string
+	// Application is the name the resource is reported under, never empty:
+	// application.Untagged where the history names none.
+	Application string
 }
 
 // Timeline is a resource's folded history.
@@ -56,8 +60,9 @@ func Build(events []event.Stored) Timeline {
 	slices.SortStableFunc(ordered, Compare)
 
 	var (
-		tl     Timeline
-		open   Interval
+		tl Timeline
+		// A resource is untagged until an event names its application.
+		open   = Interval{Application: application.Untagged}
 		isOpen bool
 	)
 
@@ -92,13 +97,14 @@ func Build(events []event.Stored) Timeline {
 			continue
 		}
 
-		// An absent state or size means "unchanged", so the running values carry
-		// forward. The top-level project id is always authoritative.
+		// An absent state, size or application means "unchanged", so the running
+		// values carry forward. The top-level project id is always authoritative.
 		next := Interval{
-			Start:     e.Timestamp,
-			State:     open.State,
-			Size:      open.Size,
-			ProjectID: e.ProjectID,
+			Start:       e.Timestamp,
+			State:       open.State,
+			Size:        open.Size,
+			ProjectID:   e.ProjectID,
+			Application: open.Application,
 		}
 		if e.Payload.State != nil {
 			next.State = *e.Payload.State
@@ -106,12 +112,16 @@ func Build(events []event.Stored) Timeline {
 		if e.Payload.Size != nil {
 			next.Size = e.Payload.Size
 		}
+		if e.Payload.Application != nil {
+			next.Application = application.Name(*e.Payload.Application)
+		}
 
 		if !isOpen {
 			open, isOpen = next, true
 			continue
 		}
-		if next.State == open.State && next.ProjectID == open.ProjectID && reflect.DeepEqual(next.Size, open.Size) {
+		if next.State == open.State && next.ProjectID == open.ProjectID &&
+			next.Application == open.Application && reflect.DeepEqual(next.Size, open.Size) {
 			continue
 		}
 

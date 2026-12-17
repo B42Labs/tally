@@ -147,7 +147,7 @@ Naming rules:
 | **projection** | `current_resources` — derived, rebuildable state. Never authoritative. |
 | **collector** | Provider-side service that pushes events (`source: "collector"`). |
 | **reconciliation** | Server-side periodic sync that emits synthetic events (`source: "reconciliation"`). |
-| **timeline / interval** | Per-resource sequence of half-open intervals `[from, to)` with constant `(state, size, project_id)`, folded from its event history. |
+| **timeline / interval** | Per-resource sequence of half-open intervals `[from, to)` with constant `(state, size, project_id, application)`, folded from its event history. |
 | **usage record** | Metering output: one interval clipped to a billing period, with a `usage` object. |
 | **rated record** | Rating output: money per dimension per usage record. |
 | **run** | One versioned metering+rating execution (`regular` or `correction`). |
@@ -201,6 +201,8 @@ provider-specific code. Collectors do the provider→normalized mapping; the cor
   "state": "active",              // REQUIRED on every event: resource state AT/AFTER the event
   "size":  { "vcpus": 4, ... },   // full replacement size object; REQUIRED on create and on any
                                   // size-changing event; OMITTED means "size unchanged"
+  "application": "checkout",      // OPTIONAL: value of the metadata key the operator configured for
+                                  // the cloud; OMITTED means "unchanged", "" means "no such tag"
   "provider": { ... }             // OPTIONAL free-form raw provider data (debugging/audit only —
                                   // never read by core logic)
 }
@@ -211,6 +213,9 @@ provider-specific code. Collectors do the provider→normalized mapping; the cor
   The special state `deleted` is set by the core on delete events.
 - `size` must validate against the JSON Schema registered for `(platform, resource_type)` in the
   resource-type registry whenever it is present.
+- `application` is at most 1024 bytes long and is never read from a delete event. A resource that
+  names none is reported under `untagged` everywhere (`internal/core/application` is the single
+  implementation), so every interval, projection row, usage record and new document holds a name.
 - On ownership transfer the event's top-level `project_id` is the **new** owner; the previous
   owner is implicit in the prior event history.
 
@@ -233,7 +238,8 @@ func Categorize(eventType string) Category { // CREATE | DELETE | UPDATE
 
 - `CREATE` sets `created_at = timestamp` and requires `payload.size` + `payload.state`.
 - `DELETE` sets `deleted_at = timestamp` and forces `state = "deleted"`.
-- `UPDATE` applies `payload.state` / `payload.size` / top-level `project_id` changes.
+- `UPDATE` applies `payload.state` / `payload.size` / `payload.application` / top-level
+  `project_id` changes.
 - Collectors must only forward **billable** events (e.g. `.end` phases, not `.start`), except
   where a `.start` itself is billable (`shoot.hibernate.start` changes state).
 - Synthetic reconciliation events use the types `sync.create`, `sync.update`, `sync.delete`
@@ -250,8 +256,8 @@ engine (Phase 3). One shared implementation: `internal/core/timeline`.
   deterministic order even for equal timestamps.
 - Intervals are **half-open `[from, to)`**. An event at exactly a period boundary belongs to the
   *next* interval/period. A month period is `[2026-03-01T00:00:00Z, 2026-04-01T00:00:00Z)`.
-- An interval closes only when something *billable* changes: `state`, `size` (deep equality), or
-  `project_id`. Events that change nothing billable do not split.
+- An interval closes only when something *billable* changes: `state`, `size` (deep equality),
+  `project_id`, or `application`. Events that change nothing billable do not split.
 - Zero-length intervals (two changes at the same instant) are dropped.
 - A resource's timeline starts at its first `CREATE` event; if the first event in history is not
   a `CREATE` (missed create), the timeline starts at that first event and a warning metric is

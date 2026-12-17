@@ -252,7 +252,7 @@ func TestReferencePagesAreCurrent(t *testing.T) {
 		source := readSource(t, eventSource)
 		wire, wireErr := refdoc.Struct(source, "json", "Event", "PayloadEnvelope")
 		bounds, boundsErr := refdoc.Consts(source,
-			"eventIDMaxLen", "eventTypeMaxLen", "identifierMaxLen", "stateMaxLen")
+			"eventIDMaxLen", "eventTypeMaxLen", "identifierMaxLen", "stateMaxLen", "applicationMaxLen")
 		origins, originsErr := refdoc.Consts(source,
 			"SourceCollector", "SourceReconciliation",
 			"CategoryCreate", "CategoryUpdate", "CategoryDelete")
