@@ -72,15 +72,37 @@ resources whose events reached the reporting database after the finalized run
 read it, so an operator sees what a correction would move before running one.
 
 `tally-engine correct` meters the period again in full, then diffs its amounts
-against those of the finalized run per resource, project and dimension. Only the
-non-zero deltas are stored, in `correction_deltas`, and each affected project is
-handed one credit note rendered from them. A full re-meter is deterministic and
-reproducible; incremental diffing would be an optimisation with no gain in
-correctness (decision D6,
+against those of the finalized run per resource, project, dimension and
+application. Only the non-zero deltas are stored, in `correction_deltas`, and
+each affected project is handed one credit note rendered from them. A full
+re-meter is deterministic and reproducible; incremental diffing would be an
+optimisation with no gain in correctness (decision D6,
 [`internal/engine/corrections`](https://github.com/B42Labs/tally/blob/main/internal/engine/corrections/corrections.go)).
 The finalized records are never modified in place. The credit note of the
 `correction_credit` golden case, three deltas that add up to 24.00 EUR, is in
 [worked examples](/explanation/worked-examples).
+
+The application is part of that key because a late event can move usage from one
+application to another without changing what the project owes. The correction
+books the move as two deltas that offset each other, a credit under the
+application the usage left and a debit under the one it belongs to. Without the
+application in the key both would fall under one key, their difference would be
+zero, and the amounts per application of the closed month would stay wrong with
+nothing on record to say so. The project is therefore handed a credit note whose
+lines offset each other and whose total can come to 0.00. Such a note asks for no
+payment. It is issued because the cost of an application in a corrected month is
+read from the statement and its credit notes together.
+
+The two deltas do not always offset each other to the cent. A late event that
+splits a usage record leaves two records, and each is cut to whole seconds and
+rounded on its own, so the two can come to a cent more or less per dimension than
+the one did. The note then carries that cent in its total.
+[What a split does to a total](/explanation/money-and-rounding#what-a-split-does-to-a-total)
+has the arithmetic.
+
+A run finalized before the engine recorded applications reads as `untagged`
+throughout. Correcting it yields no delta for a resource whose events name no
+application, and an offsetting pair for one whose events already did.
 
 ## The cost of a month so far
 

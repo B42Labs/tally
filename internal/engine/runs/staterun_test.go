@@ -18,6 +18,7 @@ func TestTrailingStateRuns(t *testing.T) {
 		attach     = time.Date(2026, 6, 3, 8, 0, 0, 0, time.UTC)
 		detach     = time.Date(2026, 6, 5, 12, 0, 0, 0, time.UTC)
 		resize     = time.Date(2026, 6, 7, 18, 0, 0, 0, time.UTC)
+		retag      = time.Date(2026, 6, 8, 9, 0, 0, 0, time.UTC)
 		asOf       = time.Date(2026, 6, 10, 15, 0, 0, 0, time.UTC)
 	)
 	volume := source.Resource{Cloud: "os-a", Platform: "openstack", ResourceType: "volume", ResourceID: "vol-1"}
@@ -54,6 +55,20 @@ func TestTrailingStateRuns(t *testing.T) {
 			resources: []metering.ResourceUsage{usage(volume,
 				stateDraft("in-use", periodFrom, detach), stateDraft("available", detach, resize),
 				stateDraft("available", resize, asOf))},
+			rated: []rating.ResourceRating{rated(volume,
+				ratedRecord("4.00"), ratedRecord("0.50"), ratedRecord("1.25"))},
+			types: volumes,
+			want:  []stateRunAmount{{Resource: volume, State: "available", StateFrom: detach, Amount: decimalOf("1.75")}},
+		},
+		{
+			// The application is not the state: a volume that changes its tag while
+			// it sits unattached has been unattached since the detach, and the run
+			// costs what both parts of it cost, 0.50 and 1.25.
+			name: "a tag change inside the state keeps the run",
+			resources: []metering.ResourceUsage{usage(volume,
+				stateDraft("in-use", periodFrom, detach),
+				taggedDraft("checkout", "available", detach, retag),
+				taggedDraft("billing", "available", retag, asOf))},
 			rated: []rating.ResourceRating{rated(volume,
 				ratedRecord("4.00"), ratedRecord("0.50"), ratedRecord("1.25"))},
 			types: volumes,
@@ -193,9 +208,15 @@ func TestLiveRecordAmounts(t *testing.T) {
 	}
 }
 
-// stateDraft is a usage draft of a state over [from, to).
+// stateDraft is a usage draft of a state over [from, to), of a resource that
+// names no application.
 func stateDraft(state string, from, to time.Time) metering.UsageDraft {
-	return metering.UsageDraft{State: state, ProjectID: "p-1", FromTS: from, ToTS: to}
+	return taggedDraft("untagged", state, from, to)
+}
+
+// taggedDraft is the same draft billed under an application.
+func taggedDraft(application, state string, from, to time.Time) metering.UsageDraft {
+	return metering.UsageDraft{State: state, ProjectID: "p-1", Application: application, FromTS: from, ToTS: to}
 }
 
 // ratedRecord is a rated record with one dimension per amount.

@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/store/sqlcgen"
 	"github.com/b42labs/tally/internal/engine/store/storetest"
 )
@@ -323,7 +324,8 @@ func TestGetRun(t *testing.T) {
 // TestSumRatedByRun pins the key a correction diffs by. One resource is metered
 // into as many usage drafts as its history has intervals, and the diff is over
 // the resource rather than over those drafts: the amounts of one dimension have
-// to arrive added up.
+// to arrive added up. The application is part of the key, so they are added up
+// per application, whichever drafts of the resource carry it.
 func TestSumRatedByRun(t *testing.T) {
 	db := storetest.NewDB(t)
 	q := sqlcgen.New(db.Store.Pool())
@@ -333,16 +335,26 @@ func TestSumRatedByRun(t *testing.T) {
 	first := seedUsageRecord(t, db, runID, "abc-123", "tenant-a", periodFrom, middle)
 	second := seedUsageRecord(t, db, runID, "abc-123", "tenant-a", middle, periodTo)
 	other := seedUsageRecord(t, db, runID, "def-456", "tenant-b", periodFrom, periodTo)
+	// A resource that goes from shop to billing and back, so that shop is held by
+	// two drafts that do not touch and sorts after the application written
+	// between them.
+	back := periodFrom.AddDate(0, 0, 20)
+	shop := seedTaggedUsageRecord(t, db, runID, "openstack", "ghi-789", "tenant-b", "shop", periodFrom, middle)
+	billing := seedTaggedUsageRecord(t, db, runID, "openstack", "ghi-789", "tenant-b", "billing", middle, back)
+	shopAgain := seedTaggedUsageRecord(t, db, runID, "openstack", "ghi-789", "tenant-b", "shop", back, periodTo)
+	seedRatedRecord(t, db, runID, shop, "vcpus", "3.00")
+	seedRatedRecord(t, db, runID, billing, "vcpus", "2.00")
+	seedRatedRecord(t, db, runID, shopAgain, "vcpus", "4.00")
 	seedRatedRecord(t, db, runID, first, "vcpus", "10.00")
 	seedRatedRecord(t, db, runID, second, "vcpus", "5.50")
 	seedRatedRecord(t, db, runID, first, "ram_gb", "2.25")
 	seedRatedRecord(t, db, runID, other, "vcpus", "1.00")
 
 	type summed struct {
-		cloud, platform, resourceType, resourceID, projectID, dimension, amount, currency string
+		cloud, platform, resourceType, resourceID, projectID, dimension, amount, currency, application string
 	}
 
-	t.Run("sums the amounts of a run per resource and dimension", func(t *testing.T) {
+	t.Run("sums the amounts of a run per resource, dimension and application", func(t *testing.T) {
 		rows, err := q.SumRatedByRun(t.Context(), runID)
 		if err != nil {
 			t.Fatalf("SumRatedByRun() error = %v, want nil", err)
@@ -351,13 +363,16 @@ func TestSumRatedByRun(t *testing.T) {
 		for _, row := range rows {
 			got = append(got, summed{
 				row.Cloud, row.Platform, row.ResourceType, row.ResourceID,
-				row.ProjectID, row.Dimension, amountText(t, row.Amount), row.Currency,
+				row.ProjectID, row.Dimension, amountText(t, row.Amount), row.Currency, row.Application,
 			})
 		}
 		want := []summed{
-			{"openstack", "compute", "vm", "abc-123", "tenant-a", "ram_gb", "2.25", "EUR"},
-			{"openstack", "compute", "vm", "abc-123", "tenant-a", "vcpus", "15.50", "EUR"},
-			{"openstack", "compute", "vm", "def-456", "tenant-b", "vcpus", "1.00", "EUR"},
+			{"openstack", "compute", "vm", "abc-123", "tenant-a", "ram_gb", "2.25", "EUR", application.Untagged},
+			{"openstack", "compute", "vm", "abc-123", "tenant-a", "vcpus", "15.50", "EUR", application.Untagged},
+			{"openstack", "compute", "vm", "def-456", "tenant-b", "vcpus", "1.00", "EUR", application.Untagged},
+			{"openstack", "compute", "vm", "ghi-789", "tenant-b", "vcpus", "2.00", "EUR", "billing"},
+			// 3.00 and 4.00, the two drafts shop is billed for.
+			{"openstack", "compute", "vm", "ghi-789", "tenant-b", "vcpus", "7.00", "EUR", "shop"},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("SumRatedByRun() = %v, want %v", got, want)
@@ -391,8 +406,10 @@ func TestListRatedRecords(t *testing.T) {
 	// The resource ids sort against their clouds, so an ordering that read the
 	// resource before the cloud would hand the two resources back the other way
 	// round.
-	early := seedUsageRecordIn(t, db, runID, "os-a", "z-9", "tenant-z", periodFrom, middle)
-	late := seedUsageRecordIn(t, db, runID, "os-a", "z-9", "tenant-z", middle, periodTo)
+	// The two applications sort against their drafts, because the order is the
+	// one the resource ran in and the application is read beside it.
+	early := seedTaggedUsageRecord(t, db, runID, "os-a", "z-9", "tenant-z", "shop", periodFrom, middle)
+	late := seedTaggedUsageRecord(t, db, runID, "os-a", "z-9", "tenant-z", "billing", middle, periodTo)
 	other := seedUsageRecordIn(t, db, runID, "os-b", "a-1", "tenant-a", periodFrom, periodTo)
 	// Written in none of the orders the case asserts.
 	seedRatedRecord(t, db, runID, late, "vcpus", "5.50")
@@ -403,7 +420,7 @@ func TestListRatedRecords(t *testing.T) {
 
 	type record struct {
 		cloud, platform, resourceType, resourceID, projectID, state string
-		from, to, usage, dimension, amount, currency                string
+		from, to, usage, dimension, amount, currency, application   string
 	}
 
 	t.Run("reads the rated records of a run in cloud, resource, time and dimension order", func(t *testing.T) {
@@ -416,30 +433,30 @@ func TestListRatedRecords(t *testing.T) {
 			got = append(got, record{
 				row.Cloud, row.Platform, row.ResourceType, row.ResourceID, row.ProjectID, row.State,
 				stamp(row.FromTs.Time), stamp(row.ToTs.Time), string(row.Usage),
-				row.Dimension, amountText(t, row.Amount), row.Currency,
+				row.Dimension, amountText(t, row.Amount), row.Currency, row.Application,
 			})
 		}
 		usage := `{"vcpus": 4}`
 		want := []record{
 			{
 				"os-a", "compute", "vm", "z-9", "tenant-z", "active",
-				stamp(periodFrom), stamp(middle), usage, "ram_gb", "2.25", "EUR",
+				stamp(periodFrom), stamp(middle), usage, "ram_gb", "2.25", "EUR", "shop",
 			},
 			{
 				"os-a", "compute", "vm", "z-9", "tenant-z", "active",
-				stamp(periodFrom), stamp(middle), usage, "vcpus", "10.00", "EUR",
+				stamp(periodFrom), stamp(middle), usage, "vcpus", "10.00", "EUR", "shop",
 			},
 			{
 				"os-a", "compute", "vm", "z-9", "tenant-z", "active",
-				stamp(middle), stamp(periodTo), usage, "ram_gb", "1.25", "EUR",
+				stamp(middle), stamp(periodTo), usage, "ram_gb", "1.25", "EUR", "billing",
 			},
 			{
 				"os-a", "compute", "vm", "z-9", "tenant-z", "active",
-				stamp(middle), stamp(periodTo), usage, "vcpus", "5.50", "EUR",
+				stamp(middle), stamp(periodTo), usage, "vcpus", "5.50", "EUR", "billing",
 			},
 			{
 				"os-b", "compute", "vm", "a-1", "tenant-a", "active",
-				stamp(periodFrom), stamp(periodTo), usage, "vcpus", "1.00", "EUR",
+				stamp(periodFrom), stamp(periodTo), usage, "vcpus", "1.00", "EUR", application.Untagged,
 			},
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -462,7 +479,8 @@ func TestListRatedRecords(t *testing.T) {
 
 // TestCreateCorrectionDeltas holds the copy of a correction's delta rows. What
 // they carry is what a credit note is written from, so every amount has to come
-// back exactly as it was handed over.
+// back exactly as it was handed over, and so does the application: the copy
+// names the column, so its default fills in nothing.
 func TestCreateCorrectionDeltas(t *testing.T) {
 	db := storetest.NewDB(t)
 	q := sqlcgen.New(db.Store.Pool())
@@ -473,14 +491,14 @@ func TestCreateCorrectionDeltas(t *testing.T) {
 	})
 
 	type stored struct {
-		dimension, oldAmount, newAmount, delta, currency string
-		correctsRunID                                    pgtype.UUID
+		dimension, oldAmount, newAmount, delta, currency, application string
+		correctsRunID                                                 pgtype.UUID
 	}
 
 	t.Run("copies the deltas of a correction", func(t *testing.T) {
 		deltas := []sqlcgen.CreateCorrectionDeltasParams{
-			correctionDelta(t, correction, corrected, "vcpus", "59.52", "49.92", "-9.60"),
-			correctionDelta(t, correction, corrected, "ram_gb", "29.76", "24.96", "-4.80"),
+			correctionDelta(t, correction, corrected, "vcpus", "shop", "59.52", "49.92", "-9.60"),
+			correctionDelta(t, correction, corrected, "ram_gb", application.Untagged, "29.76", "24.96", "-4.80"),
 		}
 
 		copied, err := q.CreateCorrectionDeltas(t.Context(), deltas)
@@ -492,7 +510,8 @@ func TestCreateCorrectionDeltas(t *testing.T) {
 		}
 
 		rows, err := db.Store.Pool().Query(t.Context(),
-			`SELECT dimension, old_amount::text, new_amount::text, delta::text, currency, corrects_run_id
+			`SELECT dimension, old_amount::text, new_amount::text, delta::text, currency, application,
+			        corrects_run_id
 			 FROM correction_deltas WHERE run_id = $1 ORDER BY dimension`, correction)
 		if err != nil {
 			t.Fatalf("reading the deltas back: %v", err)
@@ -503,7 +522,7 @@ func TestCreateCorrectionDeltas(t *testing.T) {
 		for rows.Next() {
 			var row stored
 			if err := rows.Scan(&row.dimension, &row.oldAmount, &row.newAmount,
-				&row.delta, &row.currency, &row.correctsRunID); err != nil {
+				&row.delta, &row.currency, &row.application, &row.correctsRunID); err != nil {
 				t.Fatalf("reading a delta back: %v", err)
 			}
 			got = append(got, row)
@@ -512,8 +531,8 @@ func TestCreateCorrectionDeltas(t *testing.T) {
 			t.Fatalf("reading the deltas back: %v", err)
 		}
 		want := []stored{
-			{"ram_gb", "29.76", "24.96", "-4.80", "EUR", corrected},
-			{"vcpus", "59.52", "49.92", "-9.60", "EUR", corrected},
+			{"ram_gb", "29.76", "24.96", "-4.80", "EUR", application.Untagged, corrected},
+			{"vcpus", "59.52", "49.92", "-9.60", "EUR", "shop", corrected},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("the stored deltas are %v, want %v", got, want)
@@ -545,15 +564,23 @@ func TestListCorrectionDeltas(t *testing.T) {
 	})
 	// Written in none of the orders the case asserts, and with the resource ids
 	// sorting against their clouds and one resource split over two projects, so
-	// that every key column of the ordering is read.
-	seedCorrectionDelta(t, db, correction, corrected, "os-b", "a-1", "tenant-a", "vcpus", "8.00", "6.00", "-2.00")
-	seedCorrectionDelta(t, db, correction, corrected, "os-a", "z-9", "tenant-a", "vcpus", "59.52", "49.92", "-9.60")
-	seedCorrectionDelta(t, db, correction, corrected, "os-a", "z-9", "tenant-b", "vcpus", "4.00", "5.00", "1.00")
-	seedCorrectionDelta(t, db, correction, corrected, "os-a", "z-9", "tenant-a", "ram_gb", "29.76", "24.96", "-4.80")
+	// that every key column of the ordering is read. The two rows of tenant-b are
+	// what a late tag change writes: they differ in the application and the
+	// amounts, and nothing but the application puts one of them first.
+	seedCorrectionDelta(t, db, correction, corrected, "os-b", "a-1", "tenant-a", "vcpus", application.Untagged,
+		"8.00", "6.00", "-2.00")
+	seedCorrectionDelta(t, db, correction, corrected, "os-a", "z-9", "tenant-a", "vcpus", application.Untagged,
+		"59.52", "49.92", "-9.60")
+	seedCorrectionDelta(t, db, correction, corrected, "os-a", "z-9", "tenant-b", "vcpus", "shop",
+		"4.00", "1.00", "-3.00")
+	seedCorrectionDelta(t, db, correction, corrected, "os-a", "z-9", "tenant-a", "ram_gb", application.Untagged,
+		"29.76", "24.96", "-4.80")
+	seedCorrectionDelta(t, db, correction, corrected, "os-a", "z-9", "tenant-b", "vcpus", "billing",
+		"1.00", "4.00", "3.00")
 
 	type delta struct {
 		cloud, platform, resourceType, resourceID, projectID, dimension string
-		oldAmount, newAmount, difference, currency                      string
+		oldAmount, newAmount, difference, currency, application         string
 	}
 
 	t.Run("reads the deltas of a correction in the order they were diffed in", func(t *testing.T) {
@@ -566,14 +593,15 @@ func TestListCorrectionDeltas(t *testing.T) {
 			got = append(got, delta{
 				row.Cloud, row.Platform, row.ResourceType, row.ResourceID, row.ProjectID, row.Dimension,
 				amountText(t, row.OldAmount), amountText(t, row.NewAmount),
-				amountText(t, row.Delta), row.Currency,
+				amountText(t, row.Delta), row.Currency, row.Application,
 			})
 		}
 		want := []delta{
-			{"os-a", "compute", "vm", "z-9", "tenant-a", "ram_gb", "29.76", "24.96", "-4.80", "EUR"},
-			{"os-a", "compute", "vm", "z-9", "tenant-a", "vcpus", "59.52", "49.92", "-9.60", "EUR"},
-			{"os-a", "compute", "vm", "z-9", "tenant-b", "vcpus", "4.00", "5.00", "1.00", "EUR"},
-			{"os-b", "compute", "vm", "a-1", "tenant-a", "vcpus", "8.00", "6.00", "-2.00", "EUR"},
+			{"os-a", "compute", "vm", "z-9", "tenant-a", "ram_gb", "29.76", "24.96", "-4.80", "EUR", application.Untagged},
+			{"os-a", "compute", "vm", "z-9", "tenant-a", "vcpus", "59.52", "49.92", "-9.60", "EUR", application.Untagged},
+			{"os-a", "compute", "vm", "z-9", "tenant-b", "vcpus", "1.00", "4.00", "3.00", "EUR", "billing"},
+			{"os-a", "compute", "vm", "z-9", "tenant-b", "vcpus", "4.00", "1.00", "-3.00", "EUR", "shop"},
+			{"os-b", "compute", "vm", "a-1", "tenant-a", "vcpus", "8.00", "6.00", "-2.00", "EUR", application.Untagged},
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("ListCorrectionDeltas() = %v, want %v", got, want)
@@ -855,14 +883,28 @@ func seedUsageRecordIn(
 ) pgtype.UUID {
 	t.Helper()
 
+	return seedTaggedUsageRecord(t, db, runID, cloud, resourceID, projectID, application.Untagged, from, to)
+}
+
+// seedTaggedUsageRecord writes that draft under the application a case names,
+// which the drafts of one resource do not have to share.
+func seedTaggedUsageRecord(
+	t *testing.T,
+	db storetest.DB,
+	runID pgtype.UUID,
+	cloud, resourceID, projectID, tag string,
+	from, to time.Time,
+) pgtype.UUID {
+	t.Helper()
+
 	var id uuid.UUID
 	if err := db.Store.Pool().QueryRow(t.Context(),
 		`INSERT INTO usage_records (run_id, cloud, platform, resource_type, resource_id, project_id,
-		                            state, from_ts, to_ts, seconds, usage)
-		 VALUES ($1, $2, 'compute', 'vm', $3, $4, 'active', $5, $6, $7, '{"vcpus": 4}')
+		                            state, from_ts, to_ts, seconds, usage, application)
+		 VALUES ($1, $2, 'compute', 'vm', $3, $4, 'active', $5, $6, $7, '{"vcpus": 4}', $8)
 		 RETURNING id`,
 		runID, cloud, resourceID, projectID, from, to,
-		int64(to.Sub(from)/time.Second)).Scan(&id); err != nil {
+		int64(to.Sub(from)/time.Second), tag).Scan(&id); err != nil {
 		t.Fatalf("seeding the usage record of %s: %v", resourceID, err)
 	}
 	return pgtype.UUID{Bytes: id, Valid: true}
@@ -892,7 +934,7 @@ func seedCorrectionDelta(
 	t *testing.T,
 	db storetest.DB,
 	runID, correctsRunID pgtype.UUID,
-	cloud, resourceID, projectID, dimension string,
+	cloud, resourceID, projectID, dimension, tag string,
 	oldAmount, newAmount, difference string,
 ) {
 	t.Helper()
@@ -900,10 +942,10 @@ func seedCorrectionDelta(
 	if _, err := db.Store.Pool().Exec(t.Context(),
 		`INSERT INTO correction_deltas (run_id, corrects_run_id, cloud, platform, resource_type,
 		                                resource_id, project_id, dimension,
-		                                old_amount, new_amount, delta, currency)
-		 VALUES ($1, $2, $3, 'compute', 'vm', $4, $5, $6, $7, $8, $9, 'EUR')`,
+		                                old_amount, new_amount, delta, currency, application)
+		 VALUES ($1, $2, $3, 'compute', 'vm', $4, $5, $6, $7, $8, $9, 'EUR', $10)`,
 		runID, correctsRunID, cloud, resourceID, projectID, dimension,
-		numeric(t, oldAmount), numeric(t, newAmount), numeric(t, difference)); err != nil {
+		numeric(t, oldAmount), numeric(t, newAmount), numeric(t, difference), tag); err != nil {
 		t.Fatalf("seeding the %s delta of %s: %v", dimension, resourceID, err)
 	}
 }
@@ -937,7 +979,7 @@ func seedAdjustmentRecord(
 func correctionDelta(
 	t *testing.T,
 	runID, correctsRunID pgtype.UUID,
-	dimension, oldAmount, newAmount, difference string,
+	dimension, tag, oldAmount, newAmount, difference string,
 ) sqlcgen.CreateCorrectionDeltasParams {
 	t.Helper()
 
@@ -955,6 +997,7 @@ func correctionDelta(
 		NewAmount:     numeric(t, newAmount),
 		Delta:         numeric(t, difference),
 		Currency:      "EUR",
+		Application:   tag,
 	}
 }
 

@@ -22,8 +22,8 @@ nothing installed on the machine.
 
 Most of `internal/core/` is of this kind: `event` with the validation rules of
 the canonical event, `timeline` with the interval folding, `money`, `ids`,
-`adjustment`, `project`, `cardinality` and `health`. Beside them sit the
-OpenStack notification mapping
+`adjustment`, `application`, `project`, `cardinality` and `health`. Beside them
+sit the OpenStack notification mapping
 (`internal/providers/openstack/mapping_test.go`), the renderers of
 `internal/refdoc` that produce the generated blocks of the reference pages,
 and the generators of `internal/providers/openstack/simulator`, which draw a
@@ -71,13 +71,16 @@ the migration chain at all.
 
 ### What a case holds
 
-`internal/engine/testdata/golden/` holds 16 case directories. Every one of
+`internal/engine/testdata/golden/` holds 18 case directories. Every one of
 them carries `events.json`, the history the case is metered from, and
 `registry.json`, the projects, the relations and the adjustments it is rated
-under. Thirteen carry `expected.json`, the figures the run is held against.
-`correction_credit`, `invariant_violation` and `scheduler_drill` keep their
-expectations in Go instead, because what each of them asserts is a sequence of
-runs rather than one table of numbers.
+under. Fourteen carry `expected.json`, the figures the run is held against.
+`correction_credit`, `estimate_matches_run`, `invariant_violation` and
+`scheduler_drill` keep their expectations in Go instead, because none of them
+holds one run against a table of numbers. The first and the last assert a
+sequence of runs, `invariant_violation` a run that has to fail, and
+`estimate_matches_run` that the price estimate of the Reporting API agrees with
+the amounts of a run.
 
 Three more kinds of fixture appear where a case needs them. `instance_resize`,
 `harbor_counters` and `e2e_power_cycle` carry `counters.yaml` with
@@ -89,8 +92,8 @@ case bills.
 
 ### The cases and the gates they belong to
 
-`TestGolden` runs 21 subtests. Twelve of them are seeded and read back by one
-loop, which meters one period once. The nine after the loop carry a month
+`TestGolden` runs 23 subtests. Thirteen of them are seeded and read back by one
+loop, which meters one period once. The ten after the loop carry a month
 further than that first pass.
 
 Nine subtests are the Phase 3 gate of
@@ -104,13 +107,14 @@ Six are the Phase 5 gate of
 `reseller`, `scoped_discount`, `inherited_member_discount`,
 `order_and_stacking`, `temporal` and `phase3_regression`.
 
-Six were added beside the two gates: `virtual_relations`,
+Eight were added beside the two gates: `virtual_relations`,
 `invariant_violation`, `scheduler_drill`, `adjusted_reproducibility`,
-`auditability_drill` and `adjusted_correction`.
+`auditability_drill`, `adjusted_correction`, `estimate_matches_run` and
+`application_tag`.
 
-Four of the 21 have no directory of their own and run on the fixtures of other
-cases: `phase3_regression`, `adjusted_reproducibility`, `auditability_drill`
-and `adjusted_correction`.
+Five of the 23 have no directory of their own and run on the fixtures of other
+cases: `reproducibility`, `phase3_regression`, `adjusted_reproducibility`,
+`auditability_drill` and `adjusted_correction`.
 
 ### How a case runs
 

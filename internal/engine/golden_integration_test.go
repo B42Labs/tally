@@ -32,6 +32,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/b42labs/tally/internal/core/adjustment"
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/corrections"
 	"github.com/b42labs/tally/internal/engine/export"
 	"github.com/b42labs/tally/internal/engine/invariants"
@@ -290,6 +291,15 @@ func TestGolden(t *testing.T) {
 		// document, so tidying the fixture to match expected.json would leave
 		// the case passing without testing what it is named after.
 		"order_and_stacking",
+		// Two tagged instances and an untagged volume of one project. The tag of
+		// i-moving changes from shop to billing on March 16 at 06:00, 366 hours
+		// into the 744 of the month, so the instance has a line item per
+		// application: 73.20 for the 366 hours and 75.60 for the 378 after them,
+		// which is the 148.80 it costs unsplit. i-steady is shop for the whole
+		// month at 74.40, and the volume costs 37.20. Per application that is
+		// shop 73.20 + 74.40 = 147.60, billing 75.60 and untagged 37.20, which
+		// add up to the 260.40 of the statement.
+		"application_tag",
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := loadCase(t, name)
@@ -498,6 +508,7 @@ func goldenCorrectionCredit(t *testing.T, f goldenFixture) {
 			{"cloud", got.Cloud, cloud},
 			{"resource_id", got.ResourceID, "abc-123"},
 			{"project_id", got.ProjectID, "proj-456"},
+			{"application", got.Application, application.Untagged},
 			{"currency", got.Currency, currency},
 		} {
 			if field.got != field.want {
@@ -574,6 +585,7 @@ func goldenCorrectionCredit(t *testing.T, f goldenFixture) {
 		{"resource_type", line.ResourceType, "instance"},
 		{"resource_id", line.ResourceID, "abc-123"},
 		{"platform", line.Platform, "openstack"},
+		{"application", line.Application, application.Untagged},
 	} {
 		if field.got != field.want {
 			t.Errorf("the line of the credit note of %s: %s = %q, want %q",
@@ -740,6 +752,7 @@ func goldenReproducibility(t *testing.T, f goldenFixture) {
 		for _, field := range []struct{ name, got, want string }{
 			{"project_id", got.ProjectID, want.ProjectID},
 			{"state", got.State, want.State},
+			{"application", got.Application, want.Application},
 			{"dimension", got.Dimension, want.Dimension},
 			{"currency", got.Currency, want.Currency},
 		} {
@@ -1925,6 +1938,7 @@ func goldenAdjustedCorrection(t *testing.T, f goldenFixture) {
 			{"cloud", got.Cloud, cloud},
 			{"resource_id", got.ResourceID, "i-reseller"},
 			{"project_id", got.ProjectID, "customer-proj-1"},
+			{"application", got.Application, application.Untagged},
 			{"currency", got.Currency, currency},
 		} {
 			if field.got != field.want {
@@ -1997,6 +2011,7 @@ func goldenAdjustedCorrection(t *testing.T, f goldenFixture) {
 		{"resource_type", line.ResourceType, "instance"},
 		{"resource_id", line.ResourceID, "i-reseller"},
 		{"platform", line.Platform, "openstack"},
+		{"application", line.Application, application.Untagged},
 	} {
 		if field.got != field.want {
 			t.Errorf("the line of the credit note of %s: %s = %q, want %q",

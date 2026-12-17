@@ -1,10 +1,10 @@
 // Package statements renders what a billing period is invoiced from: one
 // statement document per top-level project, in the format the concept fixes
-// (docs/explanation/worked-examples.md), holding a line item per resource, a
-// period per usage draft, and the costs of every project attributed to that
-// one beside its own. Build is a pure function. It reads nothing and writes
-// nothing, so a period is rendered from the metering, rating, and attribution
-// results a caller already holds.
+// (docs/explanation/worked-examples.md), holding a line item per resource and
+// application, a period per usage draft, and the costs of every project
+// attributed to that one beside its own. Build is a pure function. It reads
+// nothing and writes nothing, so a period is rendered from the metering,
+// rating, and attribution results a caller already holds.
 //
 // Every number in a document comes from those results, which is why the
 // renderer takes no pricing model. An amount was rounded where it was rated,
@@ -159,15 +159,22 @@ type BillingPeriod struct {
 	To   string `json:"to"`
 }
 
-// LineItem is one resource as one project is billed for it: every period of the
-// resource that project owned it for, and what they add up to.
+// LineItem is one resource as one project is billed for it under one
+// application: every period of the resource that project owned it for under that
+// application, and what they add up to. A resource whose application changed
+// within the period has one line per application, so the lines of an application
+// add up to its cost.
 type LineItem struct {
-	ResourceType string       `json:"resource_type"`
-	ResourceID   string       `json:"resource_id"`
-	Platform     string       `json:"platform"`
-	Description  string       `json:"description"`
-	Periods      []Period     `json:"periods"`
-	Total        money.Amount `json:"total"`
+	ResourceType string `json:"resource_type"`
+	ResourceID   string `json:"resource_id"`
+	Platform     string `json:"platform"`
+	// Application is the name the line is billed under, untagged for a resource
+	// that names none. It is empty on a document stored before the member
+	// existed, which renders without it.
+	Application string       `json:"application,omitempty"`
+	Description string       `json:"description"`
+	Periods     []Period     `json:"periods"`
+	Total       money.Amount `json:"total"`
 }
 
 // Period is one usage draft rendered: the state the resource was in, the hours
@@ -254,7 +261,9 @@ func Build(
 			}
 			// The draft's project owns the resource for as long as the draft ran,
 			// so a resource that changed hands mid-period reaches two owners here.
-			item := ownerOf(owners, byPair, ownerKey{resource.Resource.Cloud, draft.ProjectID}).item(resource.Resource)
+			// One whose application changed reaches two line items.
+			item := ownerOf(owners, byPair, ownerKey{resource.Resource.Cloud, draft.ProjectID}).
+				item(itemKey{resource.Resource, draft.Application})
 			item.periods = append(item.periods, period)
 			item.total = item.total.Add(total)
 			// Every draft describes the resource again, and the last one is what
@@ -279,7 +288,7 @@ func Build(
 			result.Unregistered = append(result.Unregistered, UnregisteredProject{
 				Cloud:     own.key.cloud,
 				ProjectID: own.key.projectID,
-				Resources: len(items),
+				Resources: own.resources(),
 			})
 			// A cloud is one installation of one platform, so the resources of a
 			// pair cannot disagree on which one that is.
@@ -342,17 +351,24 @@ type ownerKey struct {
 }
 
 // owner is one such pair while the pass runs: the registry row behind it, where
-// there is one, and one line item per resource billed to the pair.
+// there is one, and one line item per resource and application billed to the
+// pair.
 type owner struct {
 	key        ownerKey
 	project    source.Project
 	registered bool
-	items      map[source.Resource]*lineItem
+	items      map[itemKey]*lineItem
 }
 
-// lineItem is one resource's line while its periods are collected.
-type lineItem struct {
+// itemKey is what one line item stands for: a resource under one application.
+type itemKey struct {
 	resource    source.Resource
+	application string
+}
+
+// lineItem is one such line while its periods are collected.
+type lineItem struct {
+	key         itemKey
 	description string
 	periods     []Period
 	total       decimal.Decimal
@@ -395,33 +411,44 @@ func ownerOf(owners map[ownerKey]*owner, byPair map[ownerKey]source.Project, key
 			key:        key,
 			project:    project,
 			registered: registered,
-			items:      make(map[source.Resource]*lineItem),
+			items:      make(map[itemKey]*lineItem),
 		}
 		owners[key] = own
 	}
 	return own
 }
 
-// item is the resource's line item under this owner, created on first reach.
-func (o *owner) item(resource source.Resource) *lineItem {
-	item, held := o.items[resource]
+// item is the key's line item under this owner, created on first reach.
+func (o *owner) item(key itemKey) *lineItem {
+	item, held := o.items[key]
 	if !held {
-		item = &lineItem{resource: resource}
-		o.items[resource] = item
+		item = &lineItem{key: key}
+		o.items[key] = item
 	}
 	return item
 }
 
-// lineItems renders the owner's lines, sorted by platform, resource type, and
-// resource id. The periods of a line keep the order their drafts came in, which
-// is the order of the period they ran in.
+// resources counts the distinct resources billed to the pair. A resource with
+// two applications has two line items and counts once.
+func (o *owner) resources() int {
+	distinct := make(map[source.Resource]bool, len(o.items))
+	for key := range o.items {
+		distinct[key.resource] = true
+	}
+	return len(distinct)
+}
+
+// lineItems renders the owner's lines, sorted by platform, resource type,
+// resource id, and application. The periods of a line keep the order their
+// drafts came in, which is the order of the period they ran in.
 func (o *owner) lineItems() []LineItem {
 	items := make([]LineItem, 0, len(o.items))
 	for _, item := range o.items {
 		items = append(items, LineItem{
-			ResourceType: item.resource.ResourceType,
-			ResourceID:   item.resource.ResourceID,
-			Platform:     item.resource.Platform,
+			ResourceType: item.key.resource.ResourceType,
+			ResourceID:   item.key.resource.ResourceID,
+			Platform:     item.key.resource.Platform,
+			Application:  item.key.application,
 			Description:  item.description,
 			Periods:      item.periods,
 			Total:        money.NewAmount(item.total),
@@ -432,6 +459,7 @@ func (o *owner) lineItems() []LineItem {
 			cmp.Compare(a.Platform, b.Platform),
 			cmp.Compare(a.ResourceType, b.ResourceType),
 			cmp.Compare(a.ResourceID, b.ResourceID),
+			cmp.Compare(a.Application, b.Application),
 		)
 	})
 	return items

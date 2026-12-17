@@ -223,7 +223,7 @@ func deltaOf(t *testing.T, dimension, old, current string) corrections.Delta {
 		Key: corrections.Key{
 			Cloud: metered.Cloud, Platform: metered.Platform,
 			ResourceType: metered.ResourceType, ResourceID: metered.ResourceID,
-			ProjectID: "proj-456", Dimension: dimension,
+			ProjectID: "proj-456", Dimension: dimension, Application: "shop",
 		},
 		Old: oldAmount, New: newAmount, Delta: newAmount.Sub(oldAmount),
 	}
@@ -313,7 +313,7 @@ func TestDeltaRowsEmpty(t *testing.T) {
 }
 
 // TestDeltaRowsShape is what one delta reaches the column as: the two runs it
-// names, the six fields of its key, and the three amounts as the text of the
+// names, the seven fields of its key, and the three amounts as the text of the
 // decimals rather than as floats.
 func TestDeltaRowsShape(t *testing.T) {
 	runID, correctsRunID := uuid.New(), uuid.New()
@@ -339,8 +339,9 @@ func TestDeltaRowsShape(t *testing.T) {
 		t.Errorf("row resource = %s/%s/%s/%s, want %s",
 			row.Cloud, row.Platform, row.ResourceType, row.ResourceID, name(metered))
 	}
-	if row.ProjectID != "proj-456" || row.Dimension != "vcpus" {
-		t.Errorf("row key = (%s, %s), want (proj-456, vcpus)", row.ProjectID, row.Dimension)
+	if row.ProjectID != "proj-456" || row.Dimension != "vcpus" || row.Application != "shop" {
+		t.Errorf("row key = (%s, %s, %s), want (proj-456, vcpus, shop)",
+			row.ProjectID, row.Dimension, row.Application)
 	}
 	if row.Currency != "EUR" {
 		t.Errorf("row currency = %q, want EUR", row.Currency)
@@ -584,11 +585,13 @@ func TestUsageAndRatedRowsAlign(t *testing.T) {
 		Resource: metered,
 		Drafts: []metering.UsageDraft{
 			{
-				State: "active", ProjectID: "proj-456", FromTS: first, ToTS: second, Seconds: 1296000,
+				State: "active", ProjectID: "proj-456", Application: "shop",
+				FromTS: first, ToTS: second, Seconds: 1296000,
 				Usage: map[string]any{"vcpus": 2, "minutes": money.NewQuantity(decimal.NewFromInt(21600))},
 			},
 			{
-				State: "active", ProjectID: "proj-456", FromTS: second, ToTS: third, Seconds: 1382400,
+				State: "active", ProjectID: "proj-456", Application: "billing",
+				FromTS: second, ToTS: third, Seconds: 1382400,
 				Usage: map[string]any{"vcpus": 4, "minutes": money.NewQuantity(decimal.NewFromInt(23040))},
 			},
 		},
@@ -601,6 +604,11 @@ func TestUsageAndRatedRowsAlign(t *testing.T) {
 	}
 	if usage[0].Seconds != 1296000 || usage[1].Seconds != 1382400 {
 		t.Errorf("seconds = %d and %d, want 1296000 and 1382400", usage[0].Seconds, usage[1].Seconds)
+	}
+	// Each row names the application of its own draft: the COPY names the column,
+	// so a row that left it out would store the empty string and not the default.
+	if usage[0].Application != "shop" || usage[1].Application != "billing" {
+		t.Errorf("applications = %q and %q, want shop and billing", usage[0].Application, usage[1].Application)
 	}
 	// The quantity is stored at the four places it is rendered at, beside the
 	// size field the provider reported.

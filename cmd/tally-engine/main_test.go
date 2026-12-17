@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/config"
 	"github.com/b42labs/tally/internal/engine/corrections"
 	"github.com/b42labs/tally/internal/engine/counters"
@@ -1188,8 +1189,13 @@ func TestExportCLI(t *testing.T) {
 	}
 
 	header, rows := readCSVFile(t, filepath.Join(tables, "rated.csv"))
-	if len(header) != 17 {
-		t.Fatalf("rated.csv holds %d columns, want 17", len(header))
+	if len(header) != 18 {
+		t.Fatalf("rated.csv holds %d columns, want 18", len(header))
+	}
+	// An importer that reads the columns by position found 17 of them before the
+	// application was added, so the new one comes after those.
+	if got := header[len(header)-1]; got != "application" {
+		t.Errorf("the last column of rated.csv is %q, want application", got)
 	}
 	if len(rows) != 1 {
 		t.Fatalf("rated.csv holds %d rows under its header, want 1", len(rows))
@@ -1202,6 +1208,7 @@ func TestExportCLI(t *testing.T) {
 		{"dimension", "vcpus"},
 		{"quantity", "4.0000"},
 		{"amount", "3.84"},
+		{"application", application.Untagged},
 	} {
 		if got := rows[0][tc.column]; got != tc.want {
 			t.Errorf("rated.csv %s = %q, want %q", tc.column, got, tc.want)
@@ -1273,6 +1280,9 @@ func TestExportCLI(t *testing.T) {
 	}
 	if got := deltas[0]["corrects_run_id"]; got != id.String() {
 		t.Errorf("deltas.csv corrects_run_id = %q, want the finalized run %s", got, id)
+	}
+	if got := deltas[0]["application"]; got != application.Untagged {
+		t.Errorf("deltas.csv application = %q, want %q", got, application.Untagged)
 	}
 
 	// An export reads the engine database and nothing else: the records it

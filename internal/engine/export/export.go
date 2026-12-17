@@ -127,8 +127,10 @@ type Run struct {
 type RatedRecord struct {
 	Resource         source.Resource
 	ProjectID, State string
-	FromTS, ToTS     time.Time
-	Dimension        string
+	// Application is the name the usage was billed under, never empty.
+	Application  string
+	FromTS, ToTS time.Time
+	Dimension    string
 	// Quantity is the dimension's quantity as it was stored in the usage
 	// object, at the four places every quantity carries.
 	Quantity decimal.Decimal
@@ -343,14 +345,15 @@ func loadRated(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, runID uu
 				ResourceType: row.ResourceType,
 				ResourceID:   row.ResourceID,
 			},
-			ProjectID: row.ProjectID,
-			State:     row.State,
-			FromTS:    row.FromTs.Time.UTC(),
-			ToTS:      row.ToTs.Time.UTC(),
-			Dimension: row.Dimension,
-			Quantity:  quantity,
-			Amount:    amount,
-			Currency:  row.Currency,
+			ProjectID:   row.ProjectID,
+			State:       row.State,
+			Application: row.Application,
+			FromTS:      row.FromTs.Time.UTC(),
+			ToTS:        row.ToTs.Time.UTC(),
+			Dimension:   row.Dimension,
+			Quantity:    quantity,
+			Amount:      amount,
+			Currency:    row.Currency,
 		})
 	}
 	return result, nil
@@ -383,6 +386,7 @@ func loadDeltas(ctx context.Context, q *sqlcgen.Queries, id pgtype.UUID, runID u
 					ResourceID:   row.ResourceID,
 					ProjectID:    row.ProjectID,
 					Dimension:    row.Dimension,
+					Application:  row.Application,
 				},
 				Old:   old,
 				New:   current,

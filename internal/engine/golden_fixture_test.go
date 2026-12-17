@@ -37,6 +37,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/b42labs/tally/internal/core/adjustment"
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/core/money"
 	"github.com/b42labs/tally/internal/engine/counters"
@@ -336,6 +337,10 @@ type expectedStats struct {
 // expectedUsage is one usage_records row. Usage maps every key of the stored
 // object to its value written as a string, numbers included, so that no
 // expectation of the suite passes through a float.
+//
+// Application is the tag value the record is billed under. Here and in the two
+// types below that carry it, an entry that names none expects untagged, so the
+// cases that are not about tags leave it out.
 type expectedUsage struct {
 	Cloud        string            `json:"cloud"`
 	Platform     string            `json:"platform"`
@@ -343,6 +348,7 @@ type expectedUsage struct {
 	ResourceID   string            `json:"resource_id"`
 	ProjectID    string            `json:"project_id"`
 	State        string            `json:"state"`
+	Application  string            `json:"application"`
 	From         time.Time         `json:"from"`
 	To           time.Time         `json:"to"`
 	Seconds      int64             `json:"seconds"`
@@ -352,12 +358,13 @@ type expectedUsage struct {
 // expectedRated is one rated record, named by the resource, the interval and
 // the dimension it rates.
 type expectedRated struct {
-	Cloud      string          `json:"cloud"`
-	ResourceID string          `json:"resource_id"`
-	From       time.Time       `json:"from"`
-	Dimension  string          `json:"dimension"`
-	Quantity   decimal.Decimal `json:"quantity"`
-	Amount     decimal.Decimal `json:"amount"`
+	Cloud       string          `json:"cloud"`
+	ResourceID  string          `json:"resource_id"`
+	Application string          `json:"application"`
+	From        time.Time       `json:"from"`
+	Dimension   string          `json:"dimension"`
+	Quantity    decimal.Decimal `json:"quantity"`
+	Amount      decimal.Decimal `json:"amount"`
 }
 
 // expectedStatement is one project statement and the document it carries.
@@ -370,6 +377,10 @@ type expectedStatement struct {
 	Platform      string                `json:"platform"`
 	LineItems     []expectedLineItem    `json:"line_items"`
 	RelatedCosts  []expectedRelatedCost `json:"related_costs"`
+	// Applications is what each application of the statement costs, over its
+	// own line items and the ones of its related costs. A fixture that leaves it
+	// out expects the whole statement under untagged.
+	Applications map[string]decimal.Decimal `json:"applications"`
 	// BaseCost, Adjustments, NetCost and KickbackTotal are the commercial part
 	// of the document. A nil BaseCost is a statement no adjustment reached, and
 	// the document must then carry none of the four members, so a fixture that
@@ -405,11 +416,13 @@ type expectedBillingPeriod struct {
 	To   string `json:"to"`
 }
 
-// expectedLineItem is one resource on a statement or on a related cost.
+// expectedLineItem is one resource under one application on a statement or on a
+// related cost.
 type expectedLineItem struct {
-	ResourceID string           `json:"resource_id"`
-	Total      decimal.Decimal  `json:"total"`
-	Periods    []expectedPeriod `json:"periods"`
+	ResourceID  string           `json:"resource_id"`
+	Application string           `json:"application"`
+	Total       decimal.Decimal  `json:"total"`
+	Periods     []expectedPeriod `json:"periods"`
 }
 
 // expectedPeriod is one interval of a line item. Usage holds the quantity every
@@ -920,7 +933,7 @@ func assertStats(t *testing.T, got runs.Stats, want expectedStats) {
 // packages that wrote it.
 type storedUsage struct {
 	cloud, platform, resourceType, resourceID string
-	projectID, state                          string
+	projectID, state, application             string
 	fromTS, toTS                              time.Time
 	seconds                                   int64
 	usage                                     []byte
@@ -933,7 +946,7 @@ func assertUsage(t *testing.T, dbs caseDBs, runID uuid.UUID, want []expectedUsag
 	t.Helper()
 
 	rows, err := dbs.engine.Query(t.Context(),
-		`SELECT cloud, platform, resource_type, resource_id, project_id, state,
+		`SELECT cloud, platform, resource_type, resource_id, project_id, state, application,
 		        from_ts, to_ts, seconds, usage
 		 FROM usage_records WHERE run_id = $1
 		 ORDER BY cloud, resource_type, resource_id, from_ts`, runID)
@@ -946,7 +959,8 @@ func assertUsage(t *testing.T, dbs caseDBs, runID uuid.UUID, want []expectedUsag
 	for rows.Next() {
 		var row storedUsage
 		if err := rows.Scan(&row.cloud, &row.platform, &row.resourceType, &row.resourceID,
-			&row.projectID, &row.state, &row.fromTS, &row.toTS, &row.seconds, &row.usage); err != nil {
+			&row.projectID, &row.state, &row.application, &row.fromTS, &row.toTS,
+			&row.seconds, &row.usage); err != nil {
 			t.Fatalf("scanning a usage record of run %s: %v", runID, err)
 		}
 		got = append(got, row)
@@ -970,6 +984,7 @@ func assertUsage(t *testing.T, dbs caseDBs, runID uuid.UUID, want []expectedUsag
 			{"resource_id", g.resourceID, w.ResourceID},
 			{"project_id", g.projectID, w.ProjectID},
 			{"state", g.state, w.State},
+			{"application", g.application, application.Name(w.Application)},
 		} {
 			if field.got != field.want {
 				t.Errorf("usage record %d: %s = %q, want %q", i, field.name, field.got, field.want)
@@ -1079,6 +1094,10 @@ func assertRated(t *testing.T, got []export.RatedRecord, want []expectedRated) {
 				w.Dimension, w.Cloud, w.ResourceID, key.from)
 			continue
 		}
+		if want := application.Name(w.Application); record.Application != want {
+			t.Errorf("the %s of %s/%s from %s is billed under the application %q, want %q",
+				w.Dimension, w.Cloud, w.ResourceID, key.from, record.Application, want)
+		}
 		if !record.Quantity.Equal(w.Quantity) {
 			t.Errorf("the %s quantity of %s/%s from %s = %s, want %s",
 				w.Dimension, w.Cloud, w.ResourceID, key.from, record.Quantity, w.Quantity)
@@ -1146,7 +1165,56 @@ func assertStatements(
 		}
 		assertLineItems(t, w.Key, doc.LineItems, w.LineItems)
 		assertRelatedCosts(t, w.Key, doc.RelatedCosts, w.RelatedCosts)
+		assertApplications(t, w.Key, doc, w)
 		assertAdjustments(t, w.Key, doc, w, seeded)
+	}
+}
+
+// assertApplications checks what a statement costs per application, summed from
+// its lines the way a consumer sums them: the project's own line items and the
+// ones of every related cost. The applications have to add up to the base cost
+// where adjustments were applied and to the total where none were, because an
+// adjustment applies to the statement as a whole and belongs to no application.
+func assertApplications(t *testing.T, key string, doc statements.Document, w expectedStatement) {
+	t.Helper()
+
+	got := make(map[string]decimal.Decimal)
+	for _, item := range doc.LineItems {
+		got[item.Application] = got[item.Application].Add(item.Total.Decimal)
+	}
+	for _, related := range doc.RelatedCosts {
+		for _, item := range related.LineItems {
+			got[item.Application] = got[item.Application].Add(item.Total.Decimal)
+		}
+	}
+
+	base := doc.Total.Decimal
+	if doc.BaseCost != nil {
+		base = doc.BaseCost.Decimal
+	}
+	sum := decimal.Zero
+	for _, amount := range got {
+		sum = sum.Add(amount)
+	}
+	if !sum.Equal(base) {
+		t.Errorf("the applications of %s add up to %s, want the %s the statement costs before adjustments",
+			key, sum, base)
+	}
+
+	want := w.Applications
+	if want == nil {
+		want = map[string]decimal.Decimal{application.Untagged: base}
+	}
+	for name, amount := range want {
+		if !got[name].Equal(amount) {
+			t.Errorf("the application %q of %s costs %s, want %s", name, key, got[name], amount)
+		}
+	}
+	for name, amount := range got {
+		if _, listed := want[name]; !listed {
+			t.Errorf("the statement %s bills %s under the application %q, which expected.json does not list",
+				key, amount, name)
+		}
 	}
 }
 
@@ -1293,8 +1361,14 @@ func assertBillingPeriod(t *testing.T, document string, got statements.BillingPe
 	}
 }
 
+// lineKey identifies one line item among a document's: which resource, under
+// which application. A resource whose tag changed within the period has a line
+// per application, so its id alone names two of them.
+type lineKey struct{ resourceID, application string }
+
 // assertLineItems compares the line items of one document or of one related
-// cost. They are matched by resource id, which is what a line item is about.
+// cost. They are matched by resource id and application, which is what a line
+// item is about.
 func assertLineItems(t *testing.T, statement string, got []statements.LineItem, want []expectedLineItem) {
 	t.Helper()
 
@@ -1302,20 +1376,28 @@ func assertLineItems(t *testing.T, statement string, got []statements.LineItem, 
 		t.Fatalf("the line items of %s = %d, want %d", statement, len(got), len(want))
 	}
 
-	byID := make(map[string]statements.LineItem, len(got))
+	byKey := make(map[lineKey]statements.LineItem, len(got))
 	for _, item := range got {
-		byID[item.ResourceID] = item
+		key := lineKey{resourceID: item.ResourceID, application: item.Application}
+		if _, twice := byKey[key]; twice {
+			t.Errorf("%s carries two line items for %s under the application %q",
+				statement, key.resourceID, key.application)
+		}
+		byKey[key] = item
 	}
 
 	for _, w := range want {
-		item, ok := byID[w.ResourceID]
+		key := lineKey{resourceID: w.ResourceID, application: application.Name(w.Application)}
+		item, ok := byKey[key]
 		if !ok {
-			t.Fatalf("%s carries no line item for %s", statement, w.ResourceID)
+			t.Fatalf("%s carries no line item for %s under the application %q",
+				statement, key.resourceID, key.application)
 		}
+		line := fmt.Sprintf("%s under %s in %s", key.resourceID, key.application, statement)
 		if !item.Total.Equal(w.Total) {
-			t.Errorf("the total of %s in %s = %s, want %s", w.ResourceID, statement, item.Total, w.Total)
+			t.Errorf("the total of %s = %s, want %s", line, item.Total, w.Total)
 		}
-		assertPeriods(t, w.ResourceID+" in "+statement, item.Periods, w.Periods)
+		assertPeriods(t, line, item.Periods, w.Periods)
 	}
 }
 

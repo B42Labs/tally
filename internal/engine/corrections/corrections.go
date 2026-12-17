@@ -7,10 +7,11 @@
 // statements read and write nothing, so a period is diffed from the results a
 // caller already holds. The key the amounts are diffed by is decision D6's: the
 // cloud, platform, resource type and resource id of the resource, the project
-// that owned it, and the dimension it was billed on. The grouping of the deltas
-// into documents is the one statements.Build applies to rated records, over
-// deltas instead: a project's own resources are its line items, and every
-// project attributed to it arrives as a related cost beside them.
+// that owned it, the dimension it was billed on, and the application it was
+// billed under. The grouping of the deltas into documents is the one
+// statements.Build applies to rated records, over deltas instead: a project's
+// own resources are its line items, one per application, and every project
+// attributed to it arrives as a related cost beside them.
 //
 // Adjustments are neither a resource nor a dimension, so the adjustment records
 // of the two passes are diffed on a key of their own: the statement they were
@@ -46,11 +47,13 @@ import (
 )
 
 // Key is what the amounts of two passes are diffed by (D6): the resource an
-// amount was rated for, the project that owned the resource while it ran, and
-// the dimension it was billed on. Two amounts under one key are the same line
-// of the same invoice, one rated before the late events arrived and one after.
+// amount was rated for, the project that owned the resource while it ran, the
+// dimension it was billed on, and the application it was billed under. Two
+// amounts under one key are the same line of the same invoice, one rated before
+// the late events arrived and one after. Usage that moved to another application
+// is therefore a credit under one key and a debit under another.
 type Key struct {
-	Cloud, Platform, ResourceType, ResourceID, ProjectID, Dimension string
+	Cloud, Platform, ResourceType, ResourceID, ProjectID, Dimension, Application string
 }
 
 // Delta is one non-zero difference between the two passes. Delta is New minus
@@ -137,15 +140,19 @@ type CreditNote struct {
 	Currency      string             `json:"currency"`
 }
 
-// LineItem is one resource's deltas as one project is credited or debited for
-// them: one entry per dimension the two passes disagree on, and what they add
-// up to.
+// LineItem is one resource's deltas under one application as one project is
+// credited or debited for them: one entry per dimension the two passes disagree
+// on, and what they add up to.
 type LineItem struct {
-	ResourceType string            `json:"resource_type"`
-	ResourceID   string            `json:"resource_id"`
-	Platform     string            `json:"platform"`
-	Dimensions   map[string]Change `json:"dimensions"`
-	Total        money.Amount      `json:"total"`
+	ResourceType string `json:"resource_type"`
+	ResourceID   string `json:"resource_id"`
+	Platform     string `json:"platform"`
+	// Application is the name the deltas are billed under, untagged for a
+	// resource that names none. It is empty on a note stored before the member
+	// existed, which renders without it.
+	Application string            `json:"application,omitempty"`
+	Dimensions  map[string]Change `json:"dimensions"`
+	Total       money.Amount      `json:"total"`
 }
 
 // Change is one dimension of one resource on the note: what the run being
@@ -220,7 +227,8 @@ func Amounts(usage []metering.ResourceUsage, rated rating.Result) (map[Key]decim
 		for i, record := range resource.Records {
 			// The drafts of a resource that changed hands mid-period name two
 			// projects, and each of them is billed for the records of its own
-			// drafts, so the resource reaches two keys here.
+			// drafts, so the resource reaches two keys here. So does one whose
+			// application changed.
 			draft := metered[i]
 			for _, dimension := range record.Amounts {
 				key := Key{
@@ -230,6 +238,7 @@ func Amounts(usage []metering.ResourceUsage, rated rating.Result) (map[Key]decim
 					ResourceID:   resource.Resource.ResourceID,
 					ProjectID:    draft.ProjectID,
 					Dimension:    dimension.Metric,
+					Application:  draft.Application,
 				}
 				amounts[key] = amounts[key].Add(dimension.Amount)
 			}
@@ -268,10 +277,10 @@ func AdjustmentAmounts(sts []statements.Statement) map[AdjustmentKey]AdjustmentA
 }
 
 // Diff is what changed between the two passes: one Delta per key they disagree
-// on, sorted by cloud, platform, resource type, resource id, project id, and
-// dimension. A key one side does not hold counts as zero there, so a resource
-// the correction no longer bills is credited its whole amount and one it bills
-// for the first time is debited for it.
+// on, sorted by cloud, platform, resource type, resource id, project id,
+// dimension, and application. A key one side does not hold counts as zero
+// there, so a resource the correction no longer bills is credited its whole
+// amount and one it bills for the first time is debited for it.
 //
 // A key the two sides agree on is left out, one both of them rated at zero
 // included: a delta of 0.00 is nothing to credit and nothing to invoice.
@@ -299,6 +308,7 @@ func Diff(old, current map[Key]decimal.Decimal) []Delta {
 			cmp.Compare(a.ResourceID, b.ResourceID),
 			cmp.Compare(a.ProjectID, b.ProjectID),
 			cmp.Compare(a.Dimension, b.Dimension),
+			cmp.Compare(a.Application, b.Application),
 		)
 	})
 	return deltas
@@ -425,7 +435,8 @@ func BuildCreditNotes(
 			ResourceType: delta.ResourceType,
 			ResourceID:   delta.ResourceID,
 		}
-		item := ownerOf(owners, byPair, ownerKey{delta.Cloud, delta.ProjectID}).item(resource)
+		item := ownerOf(owners, byPair, ownerKey{delta.Cloud, delta.ProjectID}).
+			item(itemKey{resource, delta.Application})
 		item.changes[delta.Dimension] = Change{
 			Old:   money.NewAmount(delta.Old),
 			New:   money.NewAmount(delta.New),
@@ -450,7 +461,7 @@ func BuildCreditNotes(
 			result.Unregistered = append(result.Unregistered, statements.UnregisteredProject{
 				Cloud:     own.key.cloud,
 				ProjectID: own.key.projectID,
-				Resources: len(items),
+				Resources: own.resources(),
 			})
 			// A cloud is one installation of one platform, so the resources of a
 			// pair cannot disagree on which one that is.
@@ -519,19 +530,26 @@ type ownerKey struct {
 }
 
 // owner is one such pair while the pass runs: the registry row behind it, where
-// there is one, and one line item per resource the pair is credited for.
+// there is one, and one line item per resource and application the pair is
+// credited for.
 type owner struct {
 	key        ownerKey
 	project    source.Project
 	registered bool
-	items      map[source.Resource]*lineItem
+	items      map[itemKey]*lineItem
 }
 
-// lineItem is one resource's line while its dimensions arrive.
+// itemKey is what one line item stands for: a resource under one application.
+type itemKey struct {
+	resource    source.Resource
+	application string
+}
+
+// lineItem is one such line while its dimensions arrive.
 type lineItem struct {
-	resource source.Resource
-	changes  map[string]Change
-	total    decimal.Decimal
+	key     itemKey
+	changes map[string]Change
+	total   decimal.Decimal
 }
 
 // builder is one credit note while its parts arrive. A root is reached both by
@@ -567,33 +585,44 @@ func ownerOf(owners map[ownerKey]*owner, byPair map[ownerKey]source.Project, key
 			key:        key,
 			project:    project,
 			registered: registered,
-			items:      make(map[source.Resource]*lineItem),
+			items:      make(map[itemKey]*lineItem),
 		}
 		owners[key] = own
 	}
 	return own
 }
 
-// item is the resource's line item under this owner, created on first reach.
-func (o *owner) item(resource source.Resource) *lineItem {
-	item, held := o.items[resource]
+// item is the key's line item under this owner, created on first reach.
+func (o *owner) item(key itemKey) *lineItem {
+	item, held := o.items[key]
 	if !held {
-		item = &lineItem{resource: resource, changes: make(map[string]Change)}
-		o.items[resource] = item
+		item = &lineItem{key: key, changes: make(map[string]Change)}
+		o.items[key] = item
 	}
 	return item
 }
 
-// lineItems renders the owner's lines, sorted by platform, resource type, and
-// resource id. The dimensions of a line are a map, which encoding/json writes
-// with its keys sorted.
+// resources counts the distinct resources the pair is credited for. A resource
+// with two applications has two line items and counts once.
+func (o *owner) resources() int {
+	distinct := make(map[source.Resource]bool, len(o.items))
+	for key := range o.items {
+		distinct[key.resource] = true
+	}
+	return len(distinct)
+}
+
+// lineItems renders the owner's lines, sorted by platform, resource type,
+// resource id, and application. The dimensions of a line are a map, which
+// encoding/json writes with its keys sorted.
 func (o *owner) lineItems() []LineItem {
 	items := make([]LineItem, 0, len(o.items))
 	for _, item := range o.items {
 		items = append(items, LineItem{
-			ResourceType: item.resource.ResourceType,
-			ResourceID:   item.resource.ResourceID,
-			Platform:     item.resource.Platform,
+			ResourceType: item.key.resource.ResourceType,
+			ResourceID:   item.key.resource.ResourceID,
+			Platform:     item.key.resource.Platform,
+			Application:  item.key.application,
 			Dimensions:   item.changes,
 			Total:        money.NewAmount(item.total),
 		})
@@ -603,6 +632,7 @@ func (o *owner) lineItems() []LineItem {
 			cmp.Compare(a.Platform, b.Platform),
 			cmp.Compare(a.ResourceType, b.ResourceType),
 			cmp.Compare(a.ResourceID, b.ResourceID),
+			cmp.Compare(a.Application, b.Application),
 		)
 	})
 	return items

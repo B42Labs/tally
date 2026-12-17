@@ -148,7 +148,8 @@ func resource(cloud, platform, resourceType, resourceID string) source.Resource 
 // draft builds a usage draft the way metering builds one: the size fields of
 // the interval, plus the minutes its seconds are worth and the count of one
 // that prices a resource by its existence. The hours are what the case reads;
-// the draft carries the seconds they are.
+// the draft carries the seconds they are. Its resource names no application, so
+// it is billed as untagged: see tagged for one that does.
 func draft(state, owner string, hours int64, size map[string]any) metering.UsageDraft {
 	return draftSeconds(state, owner, hours*3600, size)
 }
@@ -163,11 +164,18 @@ func draftSeconds(state, owner string, seconds int64, size map[string]any) meter
 	maps.Copy(usage, size)
 
 	return metering.UsageDraft{
-		State:     state,
-		ProjectID: owner,
-		Seconds:   seconds,
-		Usage:     usage,
+		State:       state,
+		ProjectID:   owner,
+		Application: "untagged",
+		Seconds:     seconds,
+		Usage:       usage,
 	}
+}
+
+// tagged is the same draft billed under an application.
+func tagged(application string, d metering.UsageDraft) metering.UsageDraft {
+	d.Application = application
+	return d
 }
 
 // m1Large is the flavor of the concept's example, spelled the way the payload
@@ -183,7 +191,8 @@ func m1Large(size map[string]any) map[string]any {
 	return instance
 }
 
-// key is one key of the diff, spelled in the order D6 lists it.
+// key is one key of the diff, spelled in the order D6 lists it. It is the key of
+// a resource that names no application: see under for one that does.
 func key(cloud, platform, resourceType, resourceID, projectID, dimension string) corrections.Key {
 	return corrections.Key{
 		Cloud:        cloud,
@@ -192,7 +201,14 @@ func key(cloud, platform, resourceType, resourceID, projectID, dimension string)
 		ResourceID:   resourceID,
 		ProjectID:    projectID,
 		Dimension:    dimension,
+		Application:  "untagged",
 	}
+}
+
+// under is the same key under another application.
+func under(application string, k corrections.Key) corrections.Key {
+	k.Application = application
+	return k
 }
 
 // delta is one difference of the diff, built from the two amounts as text so a
@@ -390,6 +406,43 @@ func assertChange(t *testing.T, item corrections.LineItem, dimension, old, curre
 	assertDecimal(t, dimension+" delta", change.Delta.Decimal, difference)
 }
 
+// wholeMonth is what a run rates for the instance that ran all March under one
+// application: 4 vcpus, 8 ram_gb and 80 disk_gb over 744 hours at 0.02, 0.005 and
+// 0.001 an hour, which are 59.52, 29.76 and 59.52.
+func wholeMonth(t *testing.T, application string) map[corrections.Key]decimal.Decimal {
+	t.Helper()
+
+	return amountsOf(t, tagged(application, draft("active", "proj-456", 744, m1Large(nil))))
+}
+
+// retaggedMonth is the same month after a late event moved the instance from one
+// application to another 240 hours in. The first part costs 19.20, 9.60 and
+// 19.20, the other 504 hours cost 40.32, 20.16 and 40.32, and the two add up to
+// the whole month: none of the figures is rounded.
+func retaggedMonth(t *testing.T, before, after string) map[corrections.Key]decimal.Decimal {
+	t.Helper()
+
+	return amountsOf(t,
+		tagged(before, draft("active", "proj-456", 240, m1Large(nil))),
+		tagged(after, draft("active", "proj-456", 504, m1Large(nil))))
+}
+
+// amountsOf rates the drafts of the instance the way a run does and sums them
+// per key.
+func amountsOf(t *testing.T, drafts ...metering.UsageDraft) map[corrections.Key]decimal.Decimal {
+	t.Helper()
+
+	usage := []metering.ResourceUsage{{
+		Resource: resource(openstackCloud, "openstack", "instance", "abc-123"),
+		Drafts:   drafts,
+	}}
+	amounts, err := corrections.Amounts(usage, rating.Rate(mustParse(t, conceptModel), usage))
+	if err != nil {
+		t.Fatalf("Amounts() error = %v, want nil", err)
+	}
+	return amounts
+}
+
 // lines names the line items of a credit note the way they are ordered.
 func lines(items []corrections.LineItem) []string {
 	found := make([]string, 0, len(items))
@@ -466,6 +519,32 @@ func TestAmountsMidPeriodTransfer(t *testing.T) {
 		assertAmount(t,
 			amounts,
 			key(openstackCloud, "openstack", "instance", "abc-123", want.owner, want.dimension),
+			want.amount)
+	}
+}
+
+// TestAmountsMidPeriodTagChange sums a resource whose application changed during
+// the period. The amounts of a record are filed under the application its own
+// draft named, the same way a transfer files them under two owners.
+func TestAmountsMidPeriodTagChange(t *testing.T) {
+	amounts := retaggedMonth(t, "checkout", "billing")
+
+	if len(amounts) != 8 {
+		t.Fatalf("Amounts() = %d keys, want 8, one per dimension for each of the two applications", len(amounts))
+	}
+	for _, want := range []struct{ application, dimension, amount string }{
+		{"checkout", "vcpus", "19.20"},
+		{"checkout", "ram_gb", "9.60"},
+		{"checkout", "disk_gb", "19.20"},
+		{"checkout", "egress_gb", "0.00"},
+		{"billing", "vcpus", "40.32"},
+		{"billing", "ram_gb", "20.16"},
+		{"billing", "disk_gb", "40.32"},
+		{"billing", "egress_gb", "0.00"},
+	} {
+		assertAmount(t, amounts,
+			under(want.application,
+				key(openstackCloud, "openstack", "instance", "abc-123", "proj-456", want.dimension)),
 			want.amount)
 	}
 }
@@ -655,6 +734,58 @@ func TestDiff(t *testing.T) {
 			assertDecimal(t, "Delta", want.delta.Delta, want.difference)
 		})
 	}
+
+	// A late event that changes nothing but the application. The project owes the
+	// same, so each dimension is credited to the application it was billed under
+	// and debited to the one it belongs to, ordered by the application behind
+	// every other part of the key.
+	billed := wholeMonth(t, "checkout")
+	t.Run("a tag that changed is a credit and a debit per dimension", func(t *testing.T) {
+		moved := retaggedMonth(t, "checkout", "billing")
+		got := corrections.Diff(billed, moved)
+
+		// egress_gb was rated at zero under both applications, so it is no delta.
+		want := []struct{ application, dimension, old, current, difference string }{
+			{"billing", "disk_gb", "0.00", "40.32", "40.32"},
+			{"checkout", "disk_gb", "59.52", "19.20", "-40.32"},
+			{"billing", "ram_gb", "0.00", "20.16", "20.16"},
+			{"checkout", "ram_gb", "29.76", "9.60", "-20.16"},
+			{"billing", "vcpus", "0.00", "40.32", "40.32"},
+			{"checkout", "vcpus", "59.52", "19.20", "-40.32"},
+		}
+		if len(got) != len(want) {
+			t.Fatalf("Diff() = %d deltas, want %d, two per dimension that cost something: %+v", len(got), len(want), got)
+		}
+		sum := decimal.Zero
+		for i, w := range want {
+			k := under(w.application, key(openstackCloud, "openstack", "instance", "abc-123", "proj-456", w.dimension))
+			if got[i].Key != k {
+				t.Errorf("delta %d belongs to %+v, want %+v", i, got[i].Key, k)
+			}
+			name := w.dimension + " of " + w.application
+			assertDecimal(t, name+" old", got[i].Old, w.old)
+			assertDecimal(t, name+" new", got[i].New, w.current)
+			assertDecimal(t, name+" delta", got[i].Delta, w.difference)
+			sum = sum.Add(got[i].Delta)
+		}
+		assertDecimal(t, "the sum of the deltas", sum, "0.00")
+
+		// The amounts are read out of a map, so one pass alone could come out in
+		// order by chance.
+		for range 20 {
+			if again := corrections.Diff(billed, moved); !reflect.DeepEqual(again, got) {
+				t.Fatalf("Diff() = %+v, then %+v: the order differs between two passes", got, again)
+			}
+		}
+	})
+
+	// The same two drafts under one application reach the keys of the whole
+	// month, so what the split above credits is the tag and not the second draft.
+	t.Run("equal tags are no delta", func(t *testing.T) {
+		if got := corrections.Diff(billed, retaggedMonth(t, "checkout", "checkout")); got != nil {
+			t.Errorf("Diff() = %+v, want nil", got)
+		}
+	})
 }
 
 // TestDiffNothing diffs passes that agree. Nothing to correct is nil rather
@@ -1094,6 +1225,90 @@ func TestBuildCreditNotesAttributed(t *testing.T) {
 			t.Fatalf("credit note keys = %v, want %v: the tenant is credited under itself", got, want)
 		}
 		assertDecimal(t, "tenant total", result.Statements[1].Total, "-89.28")
+	})
+}
+
+// TestBuildCreditNotesPerApplication renders the correction of a month a late
+// event moved from one application to another. The project gets a note although
+// it owes nothing more or less: it carries one line per application, so the sums
+// per application of the corrected month are right, and it totals 0.00.
+func TestBuildCreditNotesPerApplication(t *testing.T) {
+	deltas := corrections.Diff(wholeMonth(t, "checkout"), retaggedMonth(t, "checkout", "billing"))
+
+	t.Run("two lines and a total of zero", func(t *testing.T) {
+		projects := []source.Project{project(1, openstackCloud, "openstack", "proj-456")}
+		res := attribution.Resolve(projects, nil)
+
+		result := notes(t, deltas, projects, res)
+
+		if got := keys(result); !reflect.DeepEqual(got, []string{"os-prod/proj-456"}) {
+			t.Fatalf("credit note keys = %v, want only os-prod/proj-456", got)
+		}
+		statement := result.Statements[0]
+		assertDecimal(t, "Total", statement.Total, "0.00")
+		note := noteOf(t, statement)
+		if len(note.LineItems) != 2 {
+			t.Fatalf("LineItems = %d, want 2, one per application of the instance", len(note.LineItems))
+		}
+
+		// 40.32 + 20.16 + 40.32 = 100.80, debited to one application and credited
+		// to the other.
+		for i, want := range []struct {
+			application, total string
+			changes            [][4]string
+		}{
+			{"billing", "100.80", [][4]string{
+				{"disk_gb", "0.00", "40.32", "40.32"},
+				{"ram_gb", "0.00", "20.16", "20.16"},
+				{"vcpus", "0.00", "40.32", "40.32"},
+			}},
+			{"checkout", "-100.80", [][4]string{
+				{"disk_gb", "59.52", "19.20", "-40.32"},
+				{"ram_gb", "29.76", "9.60", "-20.16"},
+				{"vcpus", "59.52", "19.20", "-40.32"},
+			}},
+		} {
+			item := note.LineItems[i]
+			if item.ResourceID != "abc-123" || item.Application != want.application {
+				t.Errorf("line %d names %s under %q, want abc-123 under %q",
+					i, item.ResourceID, item.Application, want.application)
+			}
+			if len(item.Dimensions) != len(want.changes) {
+				t.Errorf("line %d holds %d dimensions, want %d", i, len(item.Dimensions), len(want.changes))
+			}
+			for _, change := range want.changes {
+				assertChange(t, item, change[0], change[1], change[2], change[3])
+			}
+			assertDecimal(t, "the total of "+want.application, item.Total.Decimal, want.total)
+		}
+		assertDecimal(t, "note total", note.Total.Decimal, "0.00")
+
+		assertMemberOrder(t, "the note", statement.Document, []string{
+			"line_items", "resource_type", "resource_id", "platform", "application", "dimensions", "total",
+		})
+		if !bytes.HasSuffix(statement.Document, []byte(`"related_costs":[],"total":0.00,"currency":"EUR"}`)) {
+			t.Errorf("Document = %s, want it to end on a total of 0.00", statement.Document)
+		}
+
+		// The lines are collected in a map, so one pass alone could come out in
+		// order by chance.
+		for range 20 {
+			if again := notes(t, deltas, projects, res).Statements[0]; !bytes.Equal(statement.Document, again.Document) {
+				t.Fatalf("the note differs between two passes:\n%s\n%s", statement.Document, again.Document)
+			}
+		}
+	})
+
+	t.Run("an unregistered project counts the resource once", func(t *testing.T) {
+		result := notes(t, deltas, nil, attribution.Resolution{})
+
+		want := []statements.UnregisteredProject{{Cloud: openstackCloud, ProjectID: "proj-456", Resources: 1}}
+		if !reflect.DeepEqual(result.Unregistered, want) {
+			t.Errorf("Unregistered = %+v, want %+v: two applications are still one resource", result.Unregistered, want)
+		}
+		if got := len(noteOf(t, result.Statements[0]).LineItems); got != 2 {
+			t.Errorf("LineItems = %d, want 2, one per application", got)
+		}
 	})
 }
 

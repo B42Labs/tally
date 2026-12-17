@@ -12,11 +12,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/counters"
 	"github.com/b42labs/tally/internal/engine/metering"
 	"github.com/b42labs/tally/internal/engine/pricing"
 	"github.com/b42labs/tally/internal/engine/runs"
+	"github.com/b42labs/tally/internal/engine/store"
 )
+
+// belowApplication is the version below migration 0010, the one that adds the
+// application to the usage records and the correction deltas.
+const belowApplication = 9
 
 // correct corrects one period against the fixture, on the test's own context.
 // The one case that needs a context it can cancel calls runs.Correct itself.
@@ -219,15 +225,15 @@ func TestCorrect(t *testing.T) {
 		opts := runs.CorrectOptions{PeriodFrom: from, PeriodTo: to}
 		wantDeltas := []deltaRow{
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "disk_gb",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "disk_gb", application: application.Untagged,
 				oldAmount: "59.52", newAmount: "49.92", delta: "-9.60", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb", application: application.Untagged,
 				oldAmount: "29.76", newAmount: "24.96", delta: "-4.80", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus", application: application.Untagged,
 				oldAmount: "59.52", newAmount: "49.92", delta: "-9.60", currency: "EUR",
 			},
 		}
@@ -392,15 +398,15 @@ func TestCorrect(t *testing.T) {
 		}
 		wantChained := []deltaRow{
 			{
-				correctsRunID: second.RunID, projectID: "proj-456", dimension: "disk_gb",
+				correctsRunID: second.RunID, projectID: "proj-456", dimension: "disk_gb", application: application.Untagged,
 				oldAmount: "49.92", newAmount: "44.16", delta: "-5.76", currency: "EUR",
 			},
 			{
-				correctsRunID: second.RunID, projectID: "proj-456", dimension: "ram_gb",
+				correctsRunID: second.RunID, projectID: "proj-456", dimension: "ram_gb", application: application.Untagged,
 				oldAmount: "24.96", newAmount: "22.08", delta: "-2.88", currency: "EUR",
 			},
 			{
-				correctsRunID: second.RunID, projectID: "proj-456", dimension: "vcpus",
+				correctsRunID: second.RunID, projectID: "proj-456", dimension: "vcpus", application: application.Untagged,
 				oldAmount: "49.92", newAmount: "44.16", delta: "-5.76", currency: "EUR",
 			},
 		}
@@ -445,15 +451,15 @@ func TestCorrect(t *testing.T) {
 		}
 		want := []deltaRow{
 			{
-				correctsRunID: finalized, projectID: "proj-789", dimension: "disk_gb",
+				correctsRunID: finalized, projectID: "proj-789", dimension: "disk_gb", application: application.Untagged,
 				oldAmount: "0.00", newAmount: "59.52", delta: "59.52", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-789", dimension: "ram_gb",
+				correctsRunID: finalized, projectID: "proj-789", dimension: "ram_gb", application: application.Untagged,
 				oldAmount: "0.00", newAmount: "29.76", delta: "29.76", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-789", dimension: "vcpus",
+				correctsRunID: finalized, projectID: "proj-789", dimension: "vcpus", application: application.Untagged,
 				oldAmount: "0.00", newAmount: "59.52", delta: "59.52", currency: "EUR",
 			},
 		}
@@ -488,15 +494,15 @@ func TestCorrect(t *testing.T) {
 		}
 		want := []deltaRow{
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "disk_gb",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "disk_gb", application: application.Untagged,
 				oldAmount: "59.52", newAmount: "48.00", delta: "-11.52", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb", application: application.Untagged,
 				oldAmount: "29.76", newAmount: "24.00", delta: "-5.76", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus", application: application.Untagged,
 				oldAmount: "59.52", newAmount: "48.00", delta: "-11.52", currency: "EUR",
 			},
 		}
@@ -712,15 +718,15 @@ func TestCorrect(t *testing.T) {
 		}
 		want := []deltaRow{
 			{
-				correctsRunID: baseline.RunID, projectID: "proj-456", dimension: "disk_gb",
+				correctsRunID: baseline.RunID, projectID: "proj-456", dimension: "disk_gb", application: application.Untagged,
 				oldAmount: "3.84", newAmount: "2.88", delta: "-0.96", currency: "EUR",
 			},
 			{
-				correctsRunID: baseline.RunID, projectID: "proj-456", dimension: "ram_gb",
+				correctsRunID: baseline.RunID, projectID: "proj-456", dimension: "ram_gb", application: application.Untagged,
 				oldAmount: "1.92", newAmount: "1.44", delta: "-0.48", currency: "EUR",
 			},
 			{
-				correctsRunID: baseline.RunID, projectID: "proj-456", dimension: "vcpus",
+				correctsRunID: baseline.RunID, projectID: "proj-456", dimension: "vcpus", application: application.Untagged,
 				oldAmount: "3.84", newAmount: "2.88", delta: "-0.96", currency: "EUR",
 			},
 		}
@@ -896,15 +902,15 @@ func TestCorrect(t *testing.T) {
 
 		wantDeltas := []deltaRow{
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "disk_gb",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "disk_gb", application: application.Untagged,
 				oldAmount: "59.52", newAmount: "49.92", delta: "-9.60", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb", application: application.Untagged,
 				oldAmount: "29.76", newAmount: "24.96", delta: "-4.80", currency: "EUR",
 			},
 			{
-				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus",
+				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus", application: application.Untagged,
 				oldAmount: "59.52", newAmount: "49.92", delta: "-9.60", currency: "EUR",
 			},
 		}
@@ -1087,6 +1093,141 @@ func TestCorrect(t *testing.T) {
 		}
 		f.assertNothingCorrected(t, second)
 		f.assertAdjustments(t, second.RunID, applied...)
+	})
+
+	// A tag change that arrived after the month was billed. The project owes what
+	// it owed, so every dimension is credited to the application it was billed
+	// under and debited to the one it ran under, and the note that says so is over
+	// 0.00. The instance lived 48 hours: 3.84 for its vcpus and 1.92 for its
+	// memory. It changed its tag after 12 of them, so shop keeps 0.96 and 0.48,
+	// and billing takes the 2.88 and the 1.44 of the other 36.
+	t.Run("moves usage between applications over a late tag change", func(t *testing.T) {
+		from, to := month(-28)
+		const cloud = "os-correct-application"
+		const key = cloud + "/proj-456"
+		f.seedProject(t, cloud, "proj-456")
+		// Booted from a volume, so its disk is rated at 0.00 under both
+		// applications. That is no difference, and it gets no delta.
+		vm := instance(cloud, "i-retagged", "proj-456", from,
+			`{"vcpus":4,"ram_gb":8,"disk_gb":0,"flavor":"m1.large"}`)
+		f.seedCandidate(t, vm)
+		f.seedEvent(t, vm, "ev-create-i-retagged", "compute.instance.create.end", vm.created,
+			`{"state":"active","size":`+vm.size+`,"application":"shop"}`)
+		f.seedEvent(t, vm, "ev-delete-i-retagged", "compute.instance.delete.end", vm.deleted, "")
+		finalized := f.closedMonth(t, from, to, cloud)
+
+		// A late event that repeats the tag moves nothing.
+		f.seedEvent(t, vm, "ev-same-tag-i-retagged", "sync.update", vm.created.Add(6*time.Hour),
+			`{"application":"shop"}`)
+		opts := runs.CorrectOptions{PeriodFrom: from, PeriodTo: to}
+		same, err := f.correct(t, opts)
+		if err != nil {
+			t.Fatalf("Correct() error = %v, want nil", err)
+		}
+		f.assertNothingCorrected(t, same)
+
+		f.seedEvent(t, vm, "ev-retag-i-retagged", "sync.update", vm.created.Add(12*time.Hour),
+			`{"application":"billing"}`)
+		moved, err := f.correct(t, opts)
+		if err != nil {
+			t.Fatalf("Correct() error = %v, want nil", err)
+		}
+		want := []deltaRow{
+			{
+				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb", application: "billing",
+				oldAmount: "0.00", newAmount: "1.44", delta: "1.44", currency: "EUR",
+			},
+			{
+				correctsRunID: finalized, projectID: "proj-456", dimension: "ram_gb", application: "shop",
+				oldAmount: "1.92", newAmount: "0.48", delta: "-1.44", currency: "EUR",
+			},
+			{
+				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus", application: "billing",
+				oldAmount: "0.00", newAmount: "2.88", delta: "2.88", currency: "EUR",
+			},
+			{
+				correctsRunID: finalized, projectID: "proj-456", dimension: "vcpus", application: "shop",
+				oldAmount: "3.84", newAmount: "0.96", delta: "-2.88", currency: "EUR",
+			},
+		}
+		if got := f.readDeltas(t, moved.RunID); !slices.Equal(got, want) {
+			t.Errorf("deltas = %+v, want %+v, a credit and a debit per dimension that costs anything", got, want)
+		}
+		if got := f.readStatementTotals(t, moved.RunID); !maps.Equal(got, map[string]string{key: "0.00"}) {
+			t.Errorf("statement totals = %v, want the credit note of %s at 0.00", got, key)
+		}
+
+		lines := list(t, f.readStatementDocument(t, moved.RunID, key), "line_items")
+		if len(lines) != 2 {
+			t.Fatalf("the credit note holds %d line items, want one per application", len(lines))
+		}
+		for i, tc := range []struct{ application, total string }{
+			{"billing", "4.32"},
+			{"shop", "-4.32"},
+		} {
+			if got := text(t, lines[i], "resource_id"); got != "i-retagged" {
+				t.Errorf("line item %d is about %s, want i-retagged", i, got)
+			}
+			if got := text(t, lines[i], "application"); got != tc.application {
+				t.Errorf("line item %d is for the application %q, want %q", i, got, tc.application)
+			}
+			if got := number(t, lines[i], "total"); got != tc.total {
+				t.Errorf("the total of %s = %s, want %s", tc.application, got, tc.total)
+			}
+		}
+
+		// The correction stored both applications, so the next one reads its
+		// baseline under the keys it rates the month under.
+		if _, err := f.finalize(t, from, moved.RunID); err != nil {
+			t.Fatalf("Finalize() error = %v, want nil", err)
+		}
+		settled, err := f.correct(t, opts)
+		if err != nil {
+			t.Fatalf("Correct() error = %v, want nil", err)
+		}
+		if settled.CorrectsRunID != moved.RunID {
+			t.Errorf("CorrectsRunID = %s, want the finalized correction %s", settled.CorrectsRunID, moved.RunID)
+		}
+		f.assertNothingCorrected(t, settled)
+	})
+
+	// A month the release before migration 10 closed. Its usage records carry no
+	// application until the migration adds the column, and the correction rates
+	// the same usage under untagged, so the two have to be one key. The database
+	// is one of its own, because a rollback to version 9 drops the applications
+	// of every run it holds.
+	t.Run("finds nothing in a month closed before migration 10", func(t *testing.T) {
+		from, to := month(-29)
+		const cloud = "os-correct-before-application"
+		old := f.withOwnEngine(t, "correct_before_application", correctionPricingDocument)
+		old.seedProject(t, cloud, "proj-456")
+		old.seedResource(t, instance(cloud, "i-before", "proj-456", from, standardSize))
+		finalized := old.closedMonth(t, from, to, cloud)
+
+		if _, err := store.MigrateDownTo(t.Context(), old.engine.URL, belowApplication); err != nil {
+			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowApplication, err)
+		}
+		if _, err := store.Migrate(t.Context(), old.engine.URL); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		usage := old.readUsage(t, finalized)
+		if len(usage) != 1 {
+			t.Fatalf("usage records = %d, want the one the finalized run wrote", len(usage))
+		}
+		if usage[0].application != application.Untagged {
+			t.Errorf("the finalized run bills the application %q, want %q", usage[0].application, application.Untagged)
+		}
+
+		result, err := old.correct(t, runs.CorrectOptions{PeriodFrom: from, PeriodTo: to})
+		if err != nil {
+			t.Fatalf("Correct() error = %v, want nil", err)
+		}
+		if result.CorrectsRunID != finalized {
+			t.Errorf("CorrectsRunID = %s, want the finalized run %s", result.CorrectsRunID, finalized)
+		}
+		old.assertNothingCorrected(t, result)
+		// The correction did rate the month: one draft over three dimensions.
+		assertCounts(t, old.readStats(t, result.RunID), "1", "1", "3", "0")
 	})
 
 	// Two baselines nothing can be a difference against. Both are broken while

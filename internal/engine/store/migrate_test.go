@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/store"
 	"github.com/b42labs/tally/internal/engine/store/storetest"
 	enginemigrations "github.com/b42labs/tally/migrations/engine"
@@ -64,6 +65,10 @@ var costSnapshotTables = []string{
 	"cost_snapshot_records", "cost_snapshot_resources", "cost_snapshot_totals", "cost_snapshots",
 }
 
+// belowApplication is the version below migration 0010, the one that adds the
+// application to the usage records and the correction deltas.
+const belowApplication = 9
+
 // belowSnapshotRecords is the version below migration 0009, the one that
 // creates the per-draft amounts of a cost snapshot.
 const belowSnapshotRecords = 8
@@ -104,6 +109,9 @@ var reportingReaderTables = []string{
 	"runs",
 	"usage_records",
 }
+
+// applicationTables are the two tables migration 0010 gives an application.
+var applicationTables = []string{"usage_records", "correction_deltas"}
 
 // The period every seeded run meters. The month is the concept's worked
 // example, which nothing here depends on beyond being a valid half-open month.
@@ -217,7 +225,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowCostSnapshots, err)
 		}
-		if want := []int64{9, 8, 7, 6}; !slices.Equal(rolledBack, want) {
+		if want := []int64{10, 9, 8, 7, 6}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowCostSnapshots, rolledBack, want)
 		}
 		if tables := publicTables(t, db.Store); !slices.Equal(tables, consoleReaderTables) {
@@ -228,7 +236,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{6, 7, 8, 9}; !slices.Equal(applied, want) {
+		if want := []int64{6, 7, 8, 9, 10}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
@@ -247,7 +255,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowSnapshotResources, err)
 		}
-		if want := []int64{9, 8, 7}; !slices.Equal(rolledBack, want) {
+		if want := []int64{10, 9, 8, 7}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowSnapshotResources, rolledBack, want)
 		}
 		if tables := publicTables(t, db.Store); slices.Contains(tables, "cost_snapshot_resources") {
@@ -261,7 +269,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{7, 8, 9}; !slices.Equal(applied, want) {
+		if want := []int64{7, 8, 9, 10}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
@@ -273,12 +281,85 @@ func TestMigrate(t *testing.T) {
 		assertReportingReaderGrants(t, db.Store)
 	})
 
+	// The records of a finalized run are immutable, and the migration has to
+	// leave them so: the column arrives through its default, which rewrites no
+	// row and fires no trigger. The database is one of its own, because a
+	// finalized run cannot be removed from it again.
+	t.Run("a rollback to 9 drops the application and a run up reads a finalized run as untagged", func(t *testing.T) {
+		url := db.NewSiblingDB(t, "migrate_application")
+		if _, err := store.Migrate(t.Context(), url); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), url)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		rolledBack, err := store.MigrateDownTo(t.Context(), url, belowApplication)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowApplication, err)
+		}
+		if want := []int64{10}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowApplication, rolledBack, want)
+		}
+		for _, table := range applicationTables {
+			if columnExists(t, s, table, "application") {
+				t.Errorf("%s still carries an application after the rollback, want the column dropped", table)
+			}
+		}
+
+		// A run the release before this migration metered and closed.
+		runID := seedRun(t, s)
+		seedRecords(t, s, runID, "closed")
+		if _, err := s.Pool().Exec(t.Context(),
+			`UPDATE runs SET status = 'finalized', completed_at = now() WHERE id = $1`, runID); err != nil {
+			t.Fatalf("finalizing the run: %v", err)
+		}
+
+		applied, err := store.Migrate(t.Context(), url)
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil over the records of a finalized run", err)
+		}
+		if want := []int64{10}; !slices.Equal(applied, want) {
+			t.Errorf("Migrate() = %v, want %v", applied, want)
+		}
+		for _, table := range applicationTables {
+			if got, want := applicationsOf(t, s, table, runID), []string{application.Untagged}; !slices.Equal(got, want) {
+				t.Errorf("the applications of the finalized run in %s = %q, want %q", table, got, want)
+			}
+		}
+
+		// Down with that run in place: what is dropped is a column, so the
+		// triggers that hold its records do not refuse it, and the next run up
+		// finds the records as they were written.
+		if _, err := store.MigrateDownTo(t.Context(), url, belowApplication); err != nil {
+			t.Fatalf("MigrateDownTo(%d) error = %v, want nil over the records of a finalized run",
+				belowApplication, err)
+		}
+		if _, err := store.Migrate(t.Context(), url); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		for _, table := range applicationTables {
+			if got, want := applicationsOf(t, s, table, runID), []string{application.Untagged}; !slices.Equal(got, want) {
+				t.Errorf("the applications of the finalized run in %s after the second run up = %q, want %q",
+					table, got, want)
+			}
+		}
+		assertRefused(t, s, "giving a usage record of the finalized run another application",
+			`UPDATE usage_records SET application = 'shop' WHERE run_id = $1`, runID,
+			"records of finalized run", "are immutable")
+		assertRefused(t, s, "giving a correction delta of the finalized run another application",
+			`UPDATE correction_deltas SET application = 'shop' WHERE run_id = $1`, runID,
+			"records of finalized run", "are immutable")
+	})
+
 	t.Run("a rollback to 8 drops the per-draft amounts", func(t *testing.T) {
 		rolledBack, err := store.MigrateDownTo(t.Context(), db.URL, belowSnapshotRecords)
 		if err != nil {
 			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowSnapshotRecords, err)
 		}
-		if want := []int64{9}; !slices.Equal(rolledBack, want) {
+		if want := []int64{10, 9}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowSnapshotRecords, rolledBack, want)
 		}
 		want := slices.DeleteFunc(slices.Clone(wantTables), func(table string) bool {
@@ -292,7 +373,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{9}; !slices.Equal(applied, want) {
+		if want := []int64{9, 10}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
@@ -306,7 +387,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(%d) error = %v, want nil", belowPricingGrant, err)
 		}
-		if want := []int64{9, 8}; !slices.Equal(rolledBack, want) {
+		if want := []int64{10, 9, 8}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(%d) = %v, want %v", belowPricingGrant, rolledBack, want)
 		}
 		if roleMay(t, db.Store, store.ReportingReaderRole, "pricing_models", "SELECT") {
@@ -329,7 +410,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{8, 9}; !slices.Equal(applied, want) {
+		if want := []int64{8, 9, 10}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		assertReportingReaderGrants(t, db.Store)
@@ -635,7 +716,7 @@ func TestMigrateUpWithoutTheReportingReaderRole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate() error = %v, want the grant skipped for the role that is gone", err)
 	}
-	if want := []int64{6, 7, 8, 9}; !slices.Equal(applied, want) {
+	if want := []int64{6, 7, 8, 9, 10}; !slices.Equal(applied, want) {
 		t.Errorf("Migrate() = %v, want %v", applied, want)
 	}
 	if tables := publicTables(t, db.Store); !slices.Equal(tables, wantTables) {
@@ -1118,6 +1199,38 @@ func indexExists(t *testing.T, s *store.Store, name string) bool {
 		t.Fatalf("querying pg_indexes: %v", err)
 	}
 	return exists
+}
+
+// columnExists says whether a table of the public schema carries a column of
+// that name.
+func columnExists(t *testing.T, s *store.Store, table, column string) bool {
+	t.Helper()
+
+	var exists bool
+	if err := s.Pool().QueryRow(t.Context(),
+		`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		                WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2)`,
+		table, column).Scan(&exists); err != nil {
+		t.Fatalf("querying information_schema.columns: %v", err)
+	}
+	return exists
+}
+
+// applicationsOf is the application of every row one run holds in a table. The
+// table name is interpolated because it is one of applicationTables, and no
+// placeholder stands for an identifier.
+func applicationsOf(t *testing.T, s *store.Store, table, runID string) []string {
+	t.Helper()
+
+	rows, err := s.Pool().Query(t.Context(), "SELECT application FROM "+table+" WHERE run_id = $1", runID)
+	if err != nil {
+		t.Fatalf("reading the applications of %s: %v", table, err)
+	}
+	applications, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("reading the applications of %s: %v", table, err)
+	}
+	return applications
 }
 
 // assertConsoleReaderGrants checks that tally_console_reader may read every

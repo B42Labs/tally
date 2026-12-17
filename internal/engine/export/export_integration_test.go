@@ -9,6 +9,7 @@ package export_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -134,15 +135,16 @@ func finalizeRun(t *testing.T, db storetest.DB, runID uuid.UUID) {
 
 // usageSeed is one usage draft under a run: the resource it belongs to, the
 // interval it covers, and the usage object the quantity of a rated record is
-// read back out of.
+// read back out of. A seed without an application is stored as untagged.
 type usageSeed struct {
-	cloud      string
-	resourceID string
-	projectID  string
-	state      string
-	from       time.Time
-	to         time.Time
-	usage      string
+	cloud       string
+	resourceID  string
+	projectID   string
+	state       string
+	application string
+	from        time.Time
+	to          time.Time
+	usage       string
 }
 
 // seedUsage writes that draft and returns its id. The platform and the resource
@@ -154,12 +156,12 @@ func seedUsage(t *testing.T, db storetest.DB, runID uuid.UUID, seed usageSeed) u
 	var id uuid.UUID
 	if err := db.Store.Pool().QueryRow(t.Context(),
 		`INSERT INTO usage_records (run_id, cloud, platform, resource_type, resource_id, project_id,
-		                            state, from_ts, to_ts, seconds, usage)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+		                            state, from_ts, to_ts, seconds, usage, application)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
 		 RETURNING id`,
 		runID, seed.cloud, instance.Platform, instance.ResourceType, seed.resourceID, seed.projectID,
 		seed.state, seed.from, seed.to, int64(seed.to.Sub(seed.from)/time.Second),
-		seed.usage).Scan(&id); err != nil {
+		seed.usage, cmp.Or(seed.application, "untagged")).Scan(&id); err != nil {
 		t.Fatalf("seeding the usage record of %s: %v", seed.resourceID, err)
 	}
 	return id
@@ -191,15 +193,17 @@ func seedStatement(t *testing.T, db storetest.DB, runID uuid.UUID, key string, d
 }
 
 // deltaSeed is one delta row of a correction: the key it belongs to and the two
-// amounts the correction moved between.
+// amounts the correction moved between. A seed without an application is stored
+// as untagged.
 type deltaSeed struct {
-	cloud      string
-	resourceID string
-	projectID  string
-	dimension  string
-	old        string
-	current    string
-	difference string
+	cloud       string
+	resourceID  string
+	projectID   string
+	dimension   string
+	application string
+	old         string
+	current     string
+	difference  string
 }
 
 // seedDelta writes that row. The insert is plain SQL for the reason seedRun's
@@ -210,12 +214,12 @@ func seedDelta(t *testing.T, db storetest.DB, runID, correctsRunID uuid.UUID, se
 	if _, err := db.Store.Pool().Exec(t.Context(),
 		`INSERT INTO correction_deltas (run_id, corrects_run_id, cloud, platform, resource_type,
 		                                resource_id, project_id, dimension,
-		                                old_amount, new_amount, delta, currency)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		                                old_amount, new_amount, delta, currency, application)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		runID, correctsRunID, seed.cloud, instance.Platform, instance.ResourceType,
 		seed.resourceID, seed.projectID, seed.dimension,
 		numeric(t, seed.old), numeric(t, seed.current), numeric(t, seed.difference),
-		currency); err != nil {
+		currency, cmp.Or(seed.application, "untagged")); err != nil {
 		t.Fatalf("seeding the %s delta of %s: %v", seed.dimension, seed.resourceID, err)
 	}
 }
@@ -348,7 +352,7 @@ func TestLoadReadsARunWhole(t *testing.T) {
 	// resource before the cloud would hand the two resources back the other way
 	// round.
 	first := seedUsage(t, db, runID, usageSeed{
-		cloud: "os-b", resourceID: "a-1", projectID: "proj-b", state: "active",
+		cloud: "os-b", resourceID: "a-1", projectID: "proj-b", state: "active", application: "checkout",
 		from: periodFrom, to: periodTo, usage: `{"vcpus": 4}`,
 	})
 	second := seedUsage(t, db, runID, usageSeed{
@@ -414,8 +418,8 @@ func TestLoadReadsARunWhole(t *testing.T) {
 
 	t.Run("reads the rated records in cloud, resource and dimension order", func(t *testing.T) {
 		type record struct {
-			cloud, platform, resourceType, resourceID, projectID, state string
-			from, to, dimension, quantity, amount, currency             string
+			cloud, platform, resourceType, resourceID, projectID, state  string
+			from, to, dimension, quantity, amount, currency, application string
 		}
 
 		got := make([]record, 0, len(run.Rated))
@@ -425,24 +429,25 @@ func TestLoadReadsARunWhole(t *testing.T) {
 				entry.Resource.ResourceID, entry.ProjectID, entry.State,
 				stamp(entry.FromTS), stamp(entry.ToTS), entry.Dimension,
 				entry.Quantity.StringFixed(4), entry.Amount.StringFixed(2), entry.Currency,
+				entry.Application,
 			})
 		}
 		want := []record{
 			{
 				"os-a", instance.Platform, instance.ResourceType, "z-9", "proj-a", "shutoff",
-				stamp(periodFrom), stamp(periodTo), "ram_gb", "0.0000", "20.00", currency,
+				stamp(periodFrom), stamp(periodTo), "ram_gb", "0.0000", "20.00", currency, "untagged",
 			},
 			{
 				"os-a", instance.Platform, instance.ResourceType, "z-9", "proj-a", "shutoff",
-				stamp(periodFrom), stamp(periodTo), "vcpus", "4.0000", "10.00", currency,
+				stamp(periodFrom), stamp(periodTo), "vcpus", "4.0000", "10.00", currency, "untagged",
 			},
 			{
 				"os-b", instance.Platform, instance.ResourceType, "a-1", "proj-b", "active",
-				stamp(periodFrom), stamp(periodTo), "ram_gb", "0.0000", "2.00", currency,
+				stamp(periodFrom), stamp(periodTo), "ram_gb", "0.0000", "2.00", currency, "checkout",
 			},
 			{
 				"os-b", instance.Platform, instance.ResourceType, "a-1", "proj-b", "active",
-				stamp(periodFrom), stamp(periodTo), "vcpus", "4.0000", "1.00", currency,
+				stamp(periodFrom), stamp(periodTo), "vcpus", "4.0000", "1.00", currency, "checkout",
 			},
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -583,15 +588,20 @@ func TestLoadReadsTheDeltasOfACorrection(t *testing.T) {
 	})
 
 	// Written in none of the orders the case asserts, with the resource ids
-	// sorting against their clouds and one resource split over two projects, so
-	// that every key column of the ordering is read.
+	// sorting against their clouds, one resource split over two projects and one
+	// dimension of it over two applications, so that every key column of the
+	// ordering is read.
 	seedDelta(t, db, correction, corrected, deltaSeed{
 		cloud: "os-b", resourceID: "a-1", projectID: "proj-a", dimension: "vcpus",
 		old: "8.00", current: "6.00", difference: "-2.00",
 	})
 	seedDelta(t, db, correction, corrected, deltaSeed{
-		cloud: "os-a", resourceID: "z-9", projectID: "proj-a", dimension: "vcpus",
+		cloud: "os-a", resourceID: "z-9", projectID: "proj-a", dimension: "vcpus", application: "checkout",
 		old: "59.52", current: "49.92", difference: "-9.60",
+	})
+	seedDelta(t, db, correction, corrected, deltaSeed{
+		cloud: "os-a", resourceID: "z-9", projectID: "proj-a", dimension: "vcpus", application: "billing",
+		old: "0.00", current: "9.60", difference: "9.60",
 	})
 	seedDelta(t, db, correction, corrected, deltaSeed{
 		cloud: "os-a", resourceID: "z-9", projectID: "proj-b", dimension: "vcpus",
@@ -616,7 +626,7 @@ func TestLoadReadsTheDeltasOfACorrection(t *testing.T) {
 
 	type row struct {
 		cloud, platform, resourceType, resourceID, projectID, dimension string
-		old, current, difference, currency                              string
+		old, current, difference, currency, application                 string
 	}
 
 	got := make([]row, 0, len(run.Deltas))
@@ -625,25 +635,29 @@ func TestLoadReadsTheDeltasOfACorrection(t *testing.T) {
 			entry.Cloud, entry.Platform, entry.ResourceType, entry.ResourceID,
 			entry.ProjectID, entry.Dimension,
 			entry.Old.StringFixed(2), entry.New.StringFixed(2), entry.Delta.Delta.StringFixed(2),
-			entry.Currency,
+			entry.Currency, entry.Application,
 		})
 	}
 	want := []row{
 		{
 			"os-a", instance.Platform, instance.ResourceType, "z-9", "proj-a", "ram_gb",
-			"29.76", "24.96", "-4.80", currency,
+			"29.76", "24.96", "-4.80", currency, "untagged",
 		},
 		{
 			"os-a", instance.Platform, instance.ResourceType, "z-9", "proj-a", "vcpus",
-			"59.52", "49.92", "-9.60", currency,
+			"0.00", "9.60", "9.60", currency, "billing",
+		},
+		{
+			"os-a", instance.Platform, instance.ResourceType, "z-9", "proj-a", "vcpus",
+			"59.52", "49.92", "-9.60", currency, "checkout",
 		},
 		{
 			"os-a", instance.Platform, instance.ResourceType, "z-9", "proj-b", "vcpus",
-			"4.00", "5.00", "1.00", currency,
+			"4.00", "5.00", "1.00", currency, "untagged",
 		},
 		{
 			"os-b", instance.Platform, instance.ResourceType, "a-1", "proj-a", "vcpus",
-			"8.00", "6.00", "-2.00", currency,
+			"8.00", "6.00", "-2.00", currency, "untagged",
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

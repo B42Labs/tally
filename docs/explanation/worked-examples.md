@@ -1,6 +1,6 @@
 ---
 title: Worked examples
-description: "The concept's worked examples, kept verbatim, with the golden case each one seeded."
+description: "The concept's worked examples, with the golden case each one seeded."
 quadrant: explanation
 audience: all
 ---
@@ -9,7 +9,8 @@ audience: all
 
 The concept worked its metering and rating out on paper before any of it was
 built. Those examples are kept here as they were written, each one beside the
-golden case it seeded.
+golden case it seeded. The one addition is the `application` member on the line
+items, which the concept did not have and every statement now carries.
 
 The expected numbers of a golden case are derived by hand from these examples
 and from the pricing model. They are never regenerated from what the engine
@@ -327,7 +328,9 @@ Record 3 (active, 11 days):
 
 ### Step 3: rating output
 
-The rating output aggregates per resource and shows the state breakdown:
+The rating output aggregates per resource and application and shows the state
+breakdown. No event of the example names an application, so the line is billed
+under `untagged`:
 
 ```json
 {
@@ -342,6 +345,7 @@ The rating output aggregates per resource and shows the state breakdown:
       "resource_type": "instance",
       "resource_id": "abc-123",
       "platform": "openstack",
+      "application": "untagged",
       "description": "m1.large instance",
       "periods": [
         {
@@ -410,6 +414,7 @@ which bills `shoot-abc` and `worker-1` for 44640 minutes each.
       "resource_type": "shoot",
       "resource_id": "shoot-abc",
       "platform": "gardener",
+      "application": "untagged",
       "description": "Shoot cluster shoot-abc (management fee)",
       "periods": [
         { "state": "active", "hours": 744, "usage": { "worker_count": 3 },
@@ -428,6 +433,7 @@ which bills `shoot-abc` and `worker-1` for 44640 minutes each.
           "resource_type": "instance",
           "resource_id": "worker-1",
           "platform": "openstack",
+          "application": "untagged",
           "description": "m1.xlarge worker node",
           "periods": [
             { "state": "active", "hours": 744,

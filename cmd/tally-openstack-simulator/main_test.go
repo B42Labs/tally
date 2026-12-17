@@ -1064,7 +1064,7 @@ const testEgress = "12.3456"
 var ratedHeader = []string{
 	"run_id", "kind", "corrects_run_id", "period_from", "period_to",
 	"cloud", "platform", "resource_type", "resource_id", "project_id", "state",
-	"from_ts", "to_ts", "dimension", "quantity", "amount", "currency",
+	"from_ts", "to_ts", "dimension", "quantity", "amount", "currency", "application",
 }
 
 // columnResourceID is where resource_id stands in ratedHeader, which is how
@@ -1346,7 +1346,7 @@ func ratedRow(oracle simulator.Oracle, resource simulator.OracleResource,
 		oracle.Cloud, "openstack", resource.ResourceType, resource.ResourceID,
 		interval.ProjectID, interval.State,
 		instantCell(interval.From), instantCell(interval.To), dimension, quantity,
-		"0.00", "EUR",
+		"0.00", "EUR", "untagged",
 	}
 }
 

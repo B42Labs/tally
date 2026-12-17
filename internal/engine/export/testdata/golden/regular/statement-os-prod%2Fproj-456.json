@@ -10,6 +10,7 @@
       "resource_type": "instance",
       "resource_id": "abc-123",
       "platform": "openstack",
+      "application": "untagged",
       "description": "m1.large instance",
       "periods": [
         {

@@ -10,6 +10,7 @@
       "resource_type": "volume",
       "resource_id": "vol-789",
       "platform": "openstack",
+      "application": "untagged",
       "description": "200 GB volume",
       "periods": [
         {

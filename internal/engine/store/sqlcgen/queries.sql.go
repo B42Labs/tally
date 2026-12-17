@@ -102,6 +102,7 @@ type CreateCorrectionDeltasParams struct {
 	NewAmount     pgtype.Numeric
 	Delta         pgtype.Numeric
 	Currency      string
+	Application   string
 }
 
 type CreateCostSnapshotRecordsParams struct {
@@ -158,6 +159,7 @@ type CreateUsageRecordsParams struct {
 	ToTs         pgtype.Timestamptz
 	Seconds      int64
 	Usage        []byte
+	Application  string
 }
 
 const deleteAllCostSnapshots = `-- name: DeleteAllCostSnapshots :execrows
@@ -715,10 +717,10 @@ func (q *Queries) ListBillingPeriods(ctx context.Context) ([]ListBillingPeriodsR
 
 const listCorrectionDeltas = `-- name: ListCorrectionDeltas :many
 SELECT cloud, platform, resource_type, resource_id, project_id, dimension,
-       old_amount, new_amount, delta, currency
+       old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = $1
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application
 `
 
 type ListCorrectionDeltasRow struct {
@@ -732,6 +734,7 @@ type ListCorrectionDeltasRow struct {
 	NewAmount    pgtype.Numeric
 	Delta        pgtype.Numeric
 	Currency     string
+	Application  string
 }
 
 // The delta rows of a correction run, in the order corrections.Diff sorts by
@@ -757,6 +760,7 @@ func (q *Queries) ListCorrectionDeltas(ctx context.Context, runID pgtype.UUID) (
 			&i.NewAmount,
 			&i.Delta,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}
@@ -842,7 +846,7 @@ func (q *Queries) ListProjectStatements(ctx context.Context, runID pgtype.UUID) 
 
 const listRatedRecords = `-- name: ListRatedRecords :many
 SELECT u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, u.state,
-       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency
+       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = $1
@@ -862,6 +866,7 @@ type ListRatedRecordsRow struct {
 	Dimension    string
 	Amount       pgtype.Numeric
 	Currency     string
+	Application  string
 }
 
 // One row per rated record of a run, joined to the usage record it rates. The
@@ -892,6 +897,7 @@ func (q *Queries) ListRatedRecords(ctx context.Context, runID pgtype.UUID) ([]Li
 			&i.Dimension,
 			&i.Amount,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}
@@ -1004,12 +1010,13 @@ func (q *Queries) SetBillingPeriodStatus(ctx context.Context, arg SetBillingPeri
 
 const sumRatedByRun = `-- name: SumRatedByRun :many
 SELECT u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension,
-       sum(r.amount)::numeric AS amount, r.currency
+       sum(r.amount)::numeric AS amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = $1
-GROUP BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension, r.currency
-ORDER BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension
+GROUP BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension, r.currency,
+         u.application
+ORDER BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension, u.application
 `
 
 type SumRatedByRunRow struct {
@@ -1021,12 +1028,13 @@ type SumRatedByRunRow struct {
 	Dimension    string
 	Amount       pgtype.Numeric
 	Currency     string
+	Application  string
 }
 
 // The amounts of one run summed per the key a correction diffs by (decision D6:
-// cloud, platform, resource type, resource id, project id, dimension). The
-// currency is grouped too, so a run rated in one currency yields one row per
-// key. idx_rated_run serves the filter.
+// cloud, platform, resource type, resource id, project id, dimension,
+// application). The currency is grouped too, so a run rated in one currency
+// yields one row per key. idx_rated_run serves the filter.
 func (q *Queries) SumRatedByRun(ctx context.Context, runID pgtype.UUID) ([]SumRatedByRunRow, error) {
 	rows, err := q.db.Query(ctx, sumRatedByRun, runID)
 	if err != nil {
@@ -1045,6 +1053,7 @@ func (q *Queries) SumRatedByRun(ctx context.Context, runID pgtype.UUID) ([]SumRa
 			&i.Dimension,
 			&i.Amount,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}

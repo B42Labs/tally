@@ -15,11 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/counters"
 	"github.com/b42labs/tally/internal/engine/metering"
 	"github.com/b42labs/tally/internal/engine/pricing"
 	"github.com/b42labs/tally/internal/engine/runs"
 	"github.com/b42labs/tally/internal/engine/source"
+	"github.com/b42labs/tally/internal/engine/store"
 	"github.com/b42labs/tally/internal/engine/store/sqlcgen"
 	enginetest "github.com/b42labs/tally/internal/engine/store/storetest"
 	reportingtest "github.com/b42labs/tally/internal/reporting/store/storetest"
@@ -163,14 +165,7 @@ func newFixtureWith(t *testing.T, document string) fixture {
 	engineDB := enginetest.NewDB(t)
 	reportingDB := reportingtest.NewDB(t)
 
-	validFrom, _ := month(-36)
-	model, doc, err := pricing.Parse([]byte(fmt.Sprintf(document, validFrom.Format(time.RFC3339))))
-	if err != nil {
-		t.Fatalf("parsing the pricing model: %v", err)
-	}
-	if _, err := pricing.Import(t.Context(), sqlcgen.New(engineDB.Store.Pool()), model, doc); err != nil {
-		t.Fatalf("importing the pricing model: %v", err)
-	}
+	importPricing(t, engineDB, document)
 
 	src, err := source.New(t.Context(), reportingDB.URL)
 	if err != nil {
@@ -179,6 +174,43 @@ func newFixtureWith(t *testing.T, document string) fixture {
 	t.Cleanup(src.Close)
 
 	return fixture{engine: engineDB, reporting: reportingDB, source: src}
+}
+
+// importPricing imports the model of document into an engine database, with a
+// valid_from before every period the cases meter.
+func importPricing(t *testing.T, engineDB enginetest.DB, document string) {
+	t.Helper()
+
+	validFrom, _ := month(-36)
+	model, doc, err := pricing.Parse([]byte(fmt.Sprintf(document, validFrom.Format(time.RFC3339))))
+	if err != nil {
+		t.Fatalf("parsing the pricing model: %v", err)
+	}
+	if _, err := pricing.Import(t.Context(), sqlcgen.New(engineDB.Store.Pool()), model, doc); err != nil {
+		t.Fatalf("importing the pricing model: %v", err)
+	}
+}
+
+// withOwnEngine is the fixture over an engine database of its own on the server
+// of the shared one, migrated and with the model of document imported. It is
+// for a case that does something to the schema. The reporting database stays the
+// shared one.
+func (f fixture) withOwnEngine(t *testing.T, name, document string) fixture {
+	t.Helper()
+
+	url := f.engine.NewSiblingDB(t, name)
+	if _, err := store.Migrate(t.Context(), url); err != nil {
+		t.Fatalf("migrating the engine database %s: %v", name, err)
+	}
+	s, err := store.New(t.Context(), url)
+	if err != nil {
+		t.Fatalf("opening the engine database %s: %v", name, err)
+	}
+	t.Cleanup(s.Close)
+
+	own := enginetest.DB{Store: s, URL: url, Container: f.engine.Container}
+	importPricing(t, own, document)
+	return fixture{engine: own, reporting: f.reporting, source: f.source}
 }
 
 // execute runs one period against the fixture, on the test's own context. The
@@ -423,13 +455,14 @@ func (f fixture) countRuns(t *testing.T, from time.Time) int {
 
 // usageRow is a usage_records row as the cases read it back.
 type usageRow struct {
-	id        uuid.UUID
-	projectID string
-	state     string
-	fromTS    time.Time
-	toTS      time.Time
-	seconds   int64
-	usage     []byte
+	id          uuid.UUID
+	projectID   string
+	state       string
+	application string
+	fromTS      time.Time
+	toTS        time.Time
+	seconds     int64
+	usage       []byte
 }
 
 // readUsage reads a run's usage records, ordered the way they were written.
@@ -437,7 +470,7 @@ func (f fixture) readUsage(t *testing.T, runID uuid.UUID) []usageRow {
 	t.Helper()
 
 	rows, err := f.engine.Store.Pool().Query(t.Context(),
-		`SELECT id, project_id, state, from_ts, to_ts, seconds, usage
+		`SELECT id, project_id, state, application, from_ts, to_ts, seconds, usage
 		 FROM usage_records WHERE run_id = $1 ORDER BY from_ts, resource_id`, runID)
 	if err != nil {
 		t.Fatalf("reading the usage records of run %s: %v", runID, err)
@@ -447,7 +480,7 @@ func (f fixture) readUsage(t *testing.T, runID uuid.UUID) []usageRow {
 	var records []usageRow
 	for rows.Next() {
 		var row usageRow
-		if err := rows.Scan(&row.id, &row.projectID, &row.state, &row.fromTS,
+		if err := rows.Scan(&row.id, &row.projectID, &row.state, &row.application, &row.fromTS,
 			&row.toTS, &row.seconds, &row.usage); err != nil {
 			t.Fatalf("scanning a usage record of run %s: %v", runID, err)
 		}
@@ -578,6 +611,7 @@ type deltaRow struct {
 	correctsRunID uuid.UUID
 	projectID     string
 	dimension     string
+	application   string
 	oldAmount     string
 	newAmount     string
 	delta         string
@@ -590,10 +624,10 @@ func (f fixture) readDeltas(t *testing.T, runID uuid.UUID) []deltaRow {
 	t.Helper()
 
 	rows, err := f.engine.Store.Pool().Query(t.Context(),
-		`SELECT corrects_run_id, project_id, dimension, old_amount::text, new_amount::text,
+		`SELECT corrects_run_id, project_id, dimension, application, old_amount::text, new_amount::text,
 		        delta::text, currency
 		 FROM correction_deltas WHERE run_id = $1
-		 ORDER BY cloud, resource_id, project_id, dimension`, runID)
+		 ORDER BY cloud, resource_id, project_id, dimension, application`, runID)
 	if err != nil {
 		t.Fatalf("reading the deltas of run %s: %v", runID, err)
 	}
@@ -602,7 +636,7 @@ func (f fixture) readDeltas(t *testing.T, runID uuid.UUID) []deltaRow {
 	var deltas []deltaRow
 	for rows.Next() {
 		var row deltaRow
-		if err := rows.Scan(&row.correctsRunID, &row.projectID, &row.dimension,
+		if err := rows.Scan(&row.correctsRunID, &row.projectID, &row.dimension, &row.application,
 			&row.oldAmount, &row.newAmount, &row.delta, &row.currency); err != nil {
 			t.Fatalf("scanning a delta of run %s: %v", runID, err)
 		}
@@ -871,6 +905,10 @@ func TestExecute(t *testing.T) {
 		}
 		if usage[0].projectID != "proj-complete" || usage[0].state != "active" {
 			t.Errorf("usage record = (%s, %s), want (proj-complete, active)", usage[0].projectID, usage[0].state)
+		}
+		// None of the resource's events names an application.
+		if usage[0].application != application.Untagged {
+			t.Errorf("application = %q, want %q", usage[0].application, application.Untagged)
 		}
 
 		rated := f.readRated(t, result.RunID)

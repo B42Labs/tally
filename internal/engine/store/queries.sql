@@ -231,17 +231,18 @@ ORDER BY started_at DESC
 LIMIT 1;
 
 -- The amounts of one run summed per the key a correction diffs by (decision D6:
--- cloud, platform, resource type, resource id, project id, dimension). The
--- currency is grouped too, so a run rated in one currency yields one row per
--- key. idx_rated_run serves the filter.
+-- cloud, platform, resource type, resource id, project id, dimension,
+-- application). The currency is grouped too, so a run rated in one currency
+-- yields one row per key. idx_rated_run serves the filter.
 -- name: SumRatedByRun :many
 SELECT u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension,
-       sum(r.amount)::numeric AS amount, r.currency
+       sum(r.amount)::numeric AS amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = $1
-GROUP BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension, r.currency
-ORDER BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension;
+GROUP BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension, r.currency,
+         u.application
+ORDER BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.dimension, u.application;
 
 -- One row per rated record of a run, joined to the usage record it rates. The
 -- ordering is a total one: the drafts of one resource never overlap (draftsOf
@@ -251,7 +252,7 @@ ORDER BY u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, r.di
 -- makes two exports of one run byte-identical. idx_rated_run serves the filter.
 -- name: ListRatedRecords :many
 SELECT u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, u.state,
-       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency
+       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = $1
@@ -262,10 +263,10 @@ ORDER BY u.cloud, u.platform, u.resource_type, u.resource_id, u.from_ts, r.dimen
 -- correction computed them. idx_delta_run serves the filter.
 -- name: ListCorrectionDeltas :many
 SELECT cloud, platform, resource_type, resource_id, project_id, dimension,
-       old_amount, new_amount, delta, currency
+       old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = $1
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension;
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application;
 
 -- The adjustments a run applied, in a total order over the rows one run writes:
 -- a project's adjustments come from distinct relations, and one relation
@@ -286,8 +287,8 @@ ORDER BY project_id, relation_id, type, scope, rate, amount;
 -- written.
 -- name: CreateUsageRecords :copyfrom
 INSERT INTO usage_records (id, run_id, cloud, platform, resource_type, resource_id,
-                           project_id, state, from_ts, to_ts, seconds, usage)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
+                           project_id, state, from_ts, to_ts, seconds, usage, application)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 
 -- name: CreateRatedRecords :copyfrom
 INSERT INTO rated_records (id, run_id, usage_record_id, dimension, amount, currency)
@@ -295,8 +296,9 @@ VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: CreateCorrectionDeltas :copyfrom
 INSERT INTO correction_deltas (id, run_id, corrects_run_id, cloud, platform, resource_type, resource_id,
-                               project_id, dimension, old_amount, new_amount, delta, currency)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
+                               project_id, dimension, old_amount, new_amount, delta, currency,
+                               application)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
 
 -- The adjustment rows of a run, over the same protocol and naming id for the
 -- same reason: COPY evaluates no defaults.

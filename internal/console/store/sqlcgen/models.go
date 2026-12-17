@@ -141,4 +141,5 @@ type UsageRecord struct {
 	ToTs         pgtype.Timestamptz
 	Seconds      int64
 	Usage        []byte
+	Application  string
 }

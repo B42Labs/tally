@@ -1,0 +1,66 @@
+{
+  "events": [
+    {
+      "event_id": "ev-create-i-moving",
+      "timestamp": "2026-02-10T00:00:00Z",
+      "event_type": "compute.instance.create.end",
+      "platform": "openstack",
+      "cloud": "os-golden-application",
+      "resource_type": "instance",
+      "resource_id": "i-moving",
+      "project_id": "proj-456",
+      "payload": {
+        "state": "active",
+        "size": {"vcpus": 4, "ram_gb": 8, "disk_gb": 80, "flavor": "m1.large"},
+        "application": "shop"
+      }
+    },
+    {
+      "event_id": "ev-create-i-steady",
+      "timestamp": "2026-02-10T00:00:00Z",
+      "event_type": "compute.instance.create.end",
+      "platform": "openstack",
+      "cloud": "os-golden-application",
+      "resource_type": "instance",
+      "resource_id": "i-steady",
+      "project_id": "proj-456",
+      "payload": {
+        "state": "active",
+        "size": {"vcpus": 2, "ram_gb": 4, "disk_gb": 40, "flavor": "m1.small"},
+        "application": "shop"
+      }
+    },
+    {
+      "event_id": "ev-create-vol-untagged",
+      "timestamp": "2026-02-10T00:00:00Z",
+      "event_type": "volume.create.end",
+      "platform": "openstack",
+      "cloud": "os-golden-application",
+      "resource_type": "volume",
+      "resource_id": "vol-untagged",
+      "project_id": "proj-456",
+      "payload": {
+        "state": "in-use",
+        "size": {"size_gb": 500, "type": "ssd"},
+        "application": ""
+      }
+    },
+    {
+      "event_id": "ev-retag-i-moving",
+      "timestamp": "2026-03-16T06:00:00Z",
+      "event_type": "sync.update",
+      "platform": "openstack",
+      "cloud": "os-golden-application",
+      "resource_type": "instance",
+      "resource_id": "i-moving",
+      "project_id": "proj-456",
+      "source": "reconciliation",
+      "payload": {
+        "state": "active",
+        "size": {"vcpus": 4, "ram_gb": 8, "disk_gb": 80, "flavor": "m1.large"},
+        "application": "billing"
+      }
+    }
+  ],
+  "bulk": []
+}
