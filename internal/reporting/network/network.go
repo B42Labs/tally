@@ -15,6 +15,10 @@
 // stays with the project that owns it.
 package network
 
+// Platform is the platform the floating IPs and routers belong to. The
+// OpenStack adapter is the one that lists a network.
+const Platform = "openstack"
+
 // Kind is what a network resource is.
 type Kind string
 

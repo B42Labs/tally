@@ -22,7 +22,16 @@
 // thresholds in tally_instance_usage_days and tally_instance_usage_threshold
 // and the projects the series limit left out in
 // tally_instance_usage_projects_dropped; InstanceUsageRefresher writes them
-// from the instance usage report. It registers them together with the Go
+// from the instance usage report. Six more report the floating IPs and routers
+// of the clouds that observe their network: tally_network_resources counts them
+// per project by kind and finding, tally_network_sent_bytes holds what the
+// instances of a project sent on the newest measured day,
+// tally_network_last_day_timestamp_seconds and
+// tally_network_observed_timestamp_seconds the end of that day and the instant
+// of the newest network listing per cloud, tally_network_idle_min_days the
+// threshold, and tally_network_projects_folded the projects summed under the
+// overflow value; NetworkRefresher writes them from the network usage report.
+// It registers them together with the Go
 // runtime and process collectors on a registry of its own, which Handler then
 // serves.
 //
@@ -119,6 +128,17 @@ type Metrics struct {
 	instanceUsageDays            *prometheus.GaugeVec
 	instanceUsageThreshold       *prometheus.GaugeVec
 	instanceUsageProjectsDropped *prometheus.GaugeVec
+
+	// The network usage gauges are written by the network refresher alone.
+	// The threshold and the folded projects carry no label, and are vectors
+	// for the reason the last three cost gauges are: nothing is exported
+	// before the first refresh.
+	networkResources      *prometheus.GaugeVec
+	networkSentBytes      *prometheus.GaugeVec
+	networkLastDay        *prometheus.GaugeVec
+	networkObserved       *prometheus.GaugeVec
+	networkIdleMinDays    *prometheus.GaugeVec
+	networkProjectsFolded *prometheus.GaugeVec
 }
 
 // New builds the instruments and registers them on reg, along with the Go
@@ -266,6 +286,30 @@ func New(reg *prometheus.Registry) *Metrics {
 			Name: "tally_instance_usage_projects_dropped",
 			Help: "Projects with instances that the series limit left out of the instance usage gauges.",
 		}, nil),
+		networkResources: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_network_resources",
+			Help: "Floating IPs or routers of a project with one finding of the network usage report.",
+		}, []string{"platform", "cloud", "project_id", "kind", "finding"}),
+		networkSentBytes: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_network_sent_bytes",
+			Help: "Bytes the instances of a project sent on the newest measured day of its cloud.",
+		}, []string{"platform", "cloud", "project_id"}),
+		networkLastDay: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_network_last_day_timestamp_seconds",
+			Help: "End of the newest day the instances of a cloud are measured for, as the network usage report reads it.",
+		}, []string{"platform", "cloud"}),
+		networkObserved: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_network_observed_timestamp_seconds",
+			Help: "Instant of the newest network listing of a cloud.",
+		}, []string{"platform", "cloud"}),
+		networkIdleMinDays: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_network_idle_min_days",
+			Help: "Days a floating IP or router has to be unbound or without traffic to count as idle in the network usage gauges.",
+		}, nil),
+		networkProjectsFolded: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_network_projects_folded",
+			Help: "Projects summed per cloud under the overflow value rather than exported under their own label.",
+		}, nil),
 	}
 	// The alert rules and the Fleet Overview select state!="deleted", so the
 	// state deleted rows carry is admitted before any an event sends and is
@@ -307,6 +351,12 @@ func New(reg *prometheus.Registry) *Metrics {
 		m.instanceUsageDays,
 		m.instanceUsageThreshold,
 		m.instanceUsageProjectsDropped,
+		m.networkResources,
+		m.networkSentBytes,
+		m.networkLastDay,
+		m.networkObserved,
+		m.networkIdleMinDays,
+		m.networkProjectsFolded,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)

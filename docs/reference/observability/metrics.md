@@ -57,6 +57,12 @@ is answered 503. A scrape that outlives the budget of 10 seconds is cut off.
 | `tally_instance_usage_threshold` | gauge | `name` | Threshold the instance usage gauges were judged by, by the name of its query parameter. |
 | `tally_instance_usage_used_ram_gb` | gauge | `platform`, `cloud`, `project_id` | Mean memory in GB the instances of a project used on the newest measured day. |
 | `tally_instance_usage_used_vcpus` | gauge | `platform`, `cloud`, `project_id` | Mean vCPUs the instances of a project used on the newest measured day. |
+| `tally_network_idle_min_days` | gauge | none | Days a floating IP or router has to be unbound or without traffic to count as idle in the network usage gauges. |
+| `tally_network_last_day_timestamp_seconds` | gauge | `platform`, `cloud` | End of the newest day the instances of a cloud are measured for, as the network usage report reads it. |
+| `tally_network_observed_timestamp_seconds` | gauge | `platform`, `cloud` | Instant of the newest network listing of a cloud. |
+| `tally_network_projects_folded` | gauge | none | Projects summed per cloud under the overflow value rather than exported under their own label. |
+| `tally_network_resources` | gauge | `platform`, `cloud`, `project_id`, `kind`, `finding` | Floating IPs or routers of a project with one finding of the network usage report. |
+| `tally_network_sent_bytes` | gauge | `platform`, `cloud`, `project_id` | Bytes the instances of a project sent on the newest measured day of its cloud. |
 | `tally_project_budget_warn_share` | gauge | `cloud`, `project_id`, `share` | Share of its budget a project warns at, one series per share, valued at the share. |
 | `tally_project_budget` | gauge | `cloud`, `project_id` | Budget of the running billing period, for each project with a budget. |
 | `tally_project_cost_anomaly_factor` | gauge | `cloud`, `project_id` | Factor of its trend the last full day of a project has to cost more than for the anomaly rule. |
@@ -261,6 +267,52 @@ last successful refresh wrote it.
 The route carries no credential, so the capacity, the use and the rated cost
 of these instances per project are readable by whatever can reach `/metrics`,
 as the cost gauges are.
+
+### Network usage gauges
+
+The six `tally_network_` gauges sum what the network usage report says of the
+floating IPs and routers of the clouds that set `observe_network`, per project.
+A fifth refresher writes them while `TALLY_METRICS_ENABLED` is `true`, with or
+without `TALLY_REPORTING_VM_URL`, on the interval
+`TALLY_REPORTING_NETWORK_REFRESH_S` names, 900 seconds by default. One refresh
+reads the same sums as `GET /api/v1/reports/network-usage/projects`. A server
+that starts ahead of its migration logs
+`network usage waits for the reporting schema` and refreshes once the
+migration has run.
+
+- `tally_network_resources` is how many floating IPs or routers of a project
+  have a finding. `kind` is `floating_ip` or `router`, `finding` is `unbound`,
+  `silent`, `unmeasured` or `used`, and a project has all eight series, zeros
+  included. Without `TALLY_REPORTING_VM_URL` every bound resource older than
+  the threshold is `unmeasured`.
+- `tally_network_sent_bytes` is what the instances of a project sent on the
+  newest measured day of its cloud. A project none of whose instances has a
+  value for that day has no series.
+- `tally_network_last_day_timestamp_seconds` is the Unix time at which the
+  newest measured day of a cloud ended, and
+  `tally_network_observed_timestamp_seconds` the Unix time of the cloud's
+  newest network listing.
+- `tally_network_idle_min_days` is `TALLY_REPORTING_NETWORK_IDLE_DAYS`, the
+  threshold the findings are judged by, 30 by default.
+- `tally_network_projects_folded` counts the projects without a label of
+  their own.
+
+`platform` is `openstack`. The series with a `project_id` carry at most 2,000
+projects under their own label: the ones with the most floating IPs and
+routers, ties broken by cloud and project id. A `project_id` longer than 128
+characters, or one that is `other` already, takes none of those places. Every
+project without a label of its own is summed per cloud under `other` rather
+than left out, so a sum over a cloud stays whole, and
+`tally_network_projects_folded` counts them for either reason. A project with
+no floating IP, no router and no instance on the newest measured day loses
+its series on the next refresh.
+
+A refresh that fails is logged as `could not refresh the network usage gauges`
+and leaves every gauge as the last successful refresh wrote it.
+
+The route carries no credential, so the idle floating IPs and routers and the
+traffic per project are readable by whatever can reach `/metrics`, as the
+other gauges are.
 
 ## OpenStack collector
 

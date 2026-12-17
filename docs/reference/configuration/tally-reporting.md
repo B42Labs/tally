@@ -64,7 +64,8 @@ so a lower-case `info` is refused.
 | `TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS` | number | `10240` | no | InstanceIdleDiskBPS is the disk traffic, in bytes per second read and written together, an instance has to stay below in its busiest hour to be idle. It must be a finite number that is not negative. |
 | `TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT` | number | `30` | no | InstanceOversizedCPUPercent is the share of its vCPUs an instance that is not idle has to stay below in its busiest hour to be oversized. It must be between 0 and 100. |
 | `TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT` | number | `50` | no | InstanceOversizedMemoryPercent is the share of its memory an instance that is not idle has to stay below in its busiest hour to be oversized. It must be between 0 and 100. |
-| `TALLY_REPORTING_NETWORK_IDLE_DAYS` | integer | `30` | no | NetworkIdleDays is how many days a floating IP or router has to be unbound, or bound without traffic, before the network usage report calls it idle. The three report operations apply it to a request that names no min_days. It must be between 1 and 3650. |
+| `TALLY_REPORTING_NETWORK_IDLE_DAYS` | integer | `30` | no | NetworkIdleDays is how many days a floating IP or router has to be unbound, or bound without traffic, before the network usage report calls it idle. The three report operations apply it to a request that names no min_days, and the network usage gauges count under it. It must be between 1 and 3650. |
+| `TALLY_REPORTING_NETWORK_REFRESH_S` | integer | `900` | no | NetworkRefreshSeconds is the interval on which the network usage gauges are summed again. The rows behind them change with each sync and each measured day. It must be positive. |
 <!-- refdoc:end settings -->
 
 ## What is checked
@@ -95,6 +96,7 @@ then checks:
 - `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS` and
   `TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS` are finite numbers and not negative.
 - `TALLY_REPORTING_NETWORK_IDLE_DAYS` is between 1 and 3650.
+- `TALLY_REPORTING_NETWORK_REFRESH_S` is positive.
 - `TALLY_REPORTING_ATTRIBUTING_RELATION_TYPES` carries no empty entry. The
   variable set to the empty string is the empty list, which turns the cycle
   guard off; an empty entry anywhere else is a stray comma and is refused.

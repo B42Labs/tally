@@ -34,9 +34,10 @@ without restarting it.
 
 `GET /metrics` serves the Prometheus exposition, also without a credential.
 A deployment that sets `TALLY_METRICS_ENABLED` to `false` is answered 404 there,
-and none of the four gauge refreshers runs: the one that keeps the projection
+and none of the five gauge refreshers runs: the one that keeps the projection
 counts current, the one that writes the cost gauges, the one that sums the
-unattached volumes, and the one that sums the instance usage.
+unattached volumes, the one that sums the instance usage, and the one that sums
+the floating IPs and routers.
 
 ## Startup
 
@@ -80,7 +81,13 @@ VictoriaMetrics has none of that day left. A pass that fails logs
 `could not measure instance usage` with the error of each cloud that failed. A
 server that starts ahead of its migration logs
 `instance usage waits for the reporting schema` and measures as soon as the
-migration has run. Without the variable the server logs
+migration has run. The network usage gauges wait the same way and log
+`network usage waits for the reporting schema`. A
+[usage queries file](/reference/configuration/usage-queries-file) without the
+`egress` key logs
+`the bytes instances send are not measured: the usage queries file has no egress expression`
+once at start, with the file, and the other four values are measured as before.
+Without the variable the server logs
 `instance usage is not measured: TALLY_REPORTING_VM_URL is unset` once.
 
 The clouds file `TALLY_REPORTING_CLOUDS_CONFIG` names is read once at startup
