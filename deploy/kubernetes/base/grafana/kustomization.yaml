@@ -25,3 +25,4 @@ configMapGenerator:
       - dashboards/reconciliation-drift.json
       - dashboards/unattached-volumes.json
       - dashboards/instance-usage.json
+      - dashboards/network-usage.json

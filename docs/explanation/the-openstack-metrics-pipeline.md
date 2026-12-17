@@ -257,8 +257,12 @@ port belongs to is in Neutron and in no label, so no expression over the store
 can join the two. A port id read as an instance id does no harm: it matches no
 instance, and the instances behind those ports have no network value. The
 report then lists an instance whose CPU is low as `unmeasured` rather than as
-idle. A deployment with such series relabels them on the way into the store, or
-replaces the `network` expression in the
+idle. The `egress` expression reads the same series, so those instances send
+no bytes the store can name either: their days carry no sent bytes, and the
+floating IPs and routers in front of them are `unmeasured` in the
+[network usage report](/how-to/observability/report-network-usage) rather than
+silent. A deployment with such series relabels them on the way into the store,
+or replaces the `network` and `egress` expressions in the
 [usage queries file](/reference/configuration/usage-queries-file).
 
 ### The recorded default

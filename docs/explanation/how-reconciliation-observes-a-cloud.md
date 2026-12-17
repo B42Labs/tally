@@ -702,8 +702,9 @@ notification beyond the project's id is stored.
 
 A cloud whose entry sets `observe_network` has every run list its floating IPs,
 routers and ports from neutron as the last step, after the corrections are
-stored, and keep the result in `network_resources`. The network usage report
-reads that table to say which addresses and routers are unbound or idle. The
+stored, and keep the result in `network_resources`. The
+[network usage report](/how-to/observability/report-network-usage) reads that
+table to say which addresses and routers are unbound or idle. The
 listing books no event: the corrections a run stores are the same with the
 switch on and off, and so are the bills.
 

@@ -1,6 +1,6 @@
 ---
 title: Watch the month in Grafana
-description: Open the dev cluster's Grafana as an anonymous viewer, measure what the instances used, point its six dashboards at the simulated cloud and the simulated month, and find the one alert the dev stack fires by design.
+description: Open the dev cluster's Grafana as an anonymous viewer, measure what the instances used, point its seven dashboards at the simulated cloud and the simulated month, and find the one alert the dev stack fires by design.
 quadrant: tutorial
 audience: all
 ---
@@ -9,7 +9,7 @@ audience: all
 # Watch the month in Grafana
 
 In this lesson you measure what the simulated instances used of their size,
-open the Grafana the cluster runs, point its six dashboards at the simulated
+open the Grafana the cluster runs, point its seven dashboards at the simulated
 cloud and at the simulated month, read what each of them shows, and find the
 one alert the dev stack fires by design in vmalert and in Alertmanager.
 
@@ -43,10 +43,11 @@ This lesson takes about 10 minutes.
   ```
 
 - Four of the dashboards read only what lesson 2 wrote, the events and the
-  pushed series. The other two, `Tally / Instance Usage` and
-  `Tally / Unattached Volumes`, read sums the Reporting API takes at its start
-  and then on an interval, priced from the engine's run of lesson 3. The first
-  section below has it take them again.
+  pushed series. The other three, `Tally / Instance Usage`,
+  `Tally / Network Usage` and `Tally / Unattached Volumes`, read sums the
+  Reporting API takes at its start and then on an interval, two of them priced
+  from the engine's run of lesson 3. The first section below has it take them
+  again.
 
 ## Measure what the instances used
 
@@ -68,8 +69,8 @@ This lesson takes about 10 minutes.
    31 lines have to come, one per day, and the counts have to match. A day
    counts every instance that lived on it, so a weekday with many CI runners
    stands above a weekend. For each day the command reads the CPU, memory,
-   network and disk samples from VictoriaMetrics and stores one row per
-   instance. `skipped 2026-07-01: too few CPU samples` instead means that the
+   network and disk samples and the bytes sent from VictoriaMetrics and stores
+   one row per instance. `skipped 2026-07-01: too few CPU samples` instead means that the
    store lacks samples of that day, so lesson 2 did not finish.
 
    The Reporting API does the same on its own once an hour for the last 14
@@ -121,14 +122,15 @@ This lesson takes about 10 minutes.
    [install the Grafana dashboards](/how-to/observability/install-the-grafana-dashboards)
    covers a deployment with logins.
 
-   Go to the folder `Tally`. It carries six dashboards, `Tally / Fleet
+   Go to the folder `Tally`. It carries seven dashboards, `Tally / Fleet
    Overview`, `Tally / Ingestion Health`, `Tally / Instance Usage`,
-   `Tally / Project Drilldown`, `Tally / Reconciliation Drift` and
-   `Tally / Unattached Volumes`, in the order the folder lists them, and
+   `Tally / Network Usage`, `Tally / Project Drilldown`,
+   `Tally / Reconciliation Drift` and `Tally / Unattached Volumes`, in the
+   order the folder lists them, and
    [Grafana dashboards](/reference/observability/dashboards) names every panel
    and the expression it reads.
 
-3. Read the same six through the API:
+3. Read the same seven through the API:
 
    ```sh
    curl --cacert tally-ca.crt 'https://grafana.tally.127-0-0-1.nip.io:8443/api/search?type=dash-db' | jq '.[] | {folderTitle, title, uid}'
@@ -138,13 +140,14 @@ This lesson takes about 10 minutes.
    {"folderTitle":"Tally","title":"Tally / Fleet Overview","uid":"tally-fleet-overview"}
    {"folderTitle":"Tally","title":"Tally / Ingestion Health","uid":"tally-ingestion-health"}
    {"folderTitle":"Tally","title":"Tally / Instance Usage","uid":"tally-instance-usage"}
+   {"folderTitle":"Tally","title":"Tally / Network Usage","uid":"tally-network-usage"}
    {"folderTitle":"Tally","title":"Tally / Project Drilldown","uid":"tally-project-drilldown"}
    {"folderTitle":"Tally","title":"Tally / Reconciliation Drift","uid":"tally-reconciliation-drift"}
    {"folderTitle":"Tally","title":"Tally / Unattached Volumes","uid":"tally-unattached-volumes"}
    ```
 
    The call carries no credential, so this is the anonymous viewer again. The
-   six titles and the six uids have to match. A 401 page in the browser or
+   seven titles and the seven uids have to match. A 401 page in the browser or
    here means anonymous access is off, which is not the dev overlay.
 
 ## Set the cloud and the month
@@ -172,9 +175,9 @@ This lesson takes about 10 minutes.
    Every dashboard file carries `"timezone": "utc"`, so both ranges are read in
    UTC and no time zone setting is needed.
 
-## Read the six dashboards
+## Read the seven dashboards
 
-The six read one store from six angles, and each of them narrows to what the
+The seven read one store from seven angles, and each of them narrows to what the
 `cloud` variable is set to. What you see on them:
 
 - `Tally / Fleet Overview`, the fleet the events built. It counts the resources
@@ -191,6 +194,10 @@ The six read one store from six angles, and each of them narrows to what the
   that could not be judged, sums what the engine rated of the first two, lists
   the projects with the most of that cost, and draws what each project reserved
   against what it used.
+- `Tally / Network Usage`, the floating IPs and routers nobody uses. It counts
+  the ones each project holds, the ones that stay unbound or carry no traffic,
+  and the ones the report cannot judge, lists the projects with the most idle
+  addresses, and draws what the instances sent on the newest measured day.
 - `Tally / Project Drilldown`, one tenant at a time. It counts that tenant's
   servers, volumes, floating IPs, routers, images and load balancers, sums the
   GB its volumes hold, and reads its usage of the three nova quotas. Its last
@@ -205,8 +212,8 @@ The six read one store from six angles, and each of them narrows to what the
   since, lists the projects with the most of both, and draws the capacity over
   time.
 
-Which panels carry a value in this lesson and which stay empty is what the six
-steps below say, and each of them names the time range its panels need.
+Which panels carry a value in this lesson and which stay empty is what the
+seven steps below say, and each of them names the time range its panels need.
 
 1. `Tally / Fleet Overview`. With `Last 3 hours`, `Resources by type and state`
    shows 36 instances `active`, 15 volumes `available` and 17 `in-use`,
@@ -282,7 +289,19 @@ steps below say, and each of them names the time range its panels need.
    lesson 1 lists the one idle and the two oversized instances of that project
    from the same URL.
 
-4. `Tally / Project Drilldown`. Set its `Reporting API` textbox to
+4. `Tally / Network Usage`. With `Last 3 hours`, `Sent bytes per project` and
+   `Sent bytes per cloud` draw what the instances sent on the 31st of July, and
+   `Newest measured day` shows `2026-08-01 00:00:00`, as on Instance Usage.
+   Only these three carry what the month did. `Floating IPs`, `Routers`,
+   `Idle floating IPs`, `Idle routers` and `Unmeasured resources` read 0,
+   `Floating IPs and routers held per cloud` draws two lines at 0,
+   `Projects by idle floating IPs` lists nothing, and `Last network listing`
+   shows `No data`. Those read the network listing a sync stores, and this
+   track runs no sync.
+   [Report network usage](/how-to/observability/report-network-usage) runs one
+   against a simulated month.
+
+5. `Tally / Project Drilldown`. Set its `Reporting API` textbox to
    `https://api.tally.127-0-0-1.nip.io:8443`, as on Instance Usage.
    Pick `005be5adeef3d87e280d03d9d57c38b4` in the `project_id` variable, one of
    the six ids and the Gardener tenant with the largest statement of lesson 3.
@@ -298,13 +317,13 @@ steps below say, and each of them names the time range its panels need.
    does. `curl` with the token of lesson 1 reads the project's events from the
    same URL.
 
-5. `Tally / Reconciliation Drift`. Every query panel is empty (`No data`),
+6. `Tally / Reconciliation Drift`. Every query panel is empty (`No data`),
    because no sync ran in this track, and the `Drift interpretation` text panel
    says how to read them once one does.
    [Reconcile the simulated cloud](/how-to/simulator/reconcile-the-simulated-cloud)
    runs that loop against this same stack.
 
-6. `Tally / Unattached Volumes`. Set its `Reporting API` textbox to
+7. `Tally / Unattached Volumes`. Set its `Reporting API` textbox to
    `https://api.tally.127-0-0-1.nip.io:8443`, as on Instance Usage.
 
    With `Last 3 hours`, `Unattached volumes` is 15, the 15 volumes `available`

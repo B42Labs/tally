@@ -3,8 +3,9 @@
 // titles, the datasource each query target names, the template variables the
 // expressions read, the quota gauges' reading of an unlimited quota, the
 // deleted filter of the two Fleet Overview count panels, the drift note, the
-// links of the two Unattached Volumes tables, and the project list, the pairs
-// of reserved and used capacity and the link of Instance Usage. Grafana loads
+// links of the two Unattached Volumes tables, the project list, the pairs of
+// reserved and used capacity and the link of Instance Usage, and the idle
+// filter and the link of Network Usage. Grafana loads
 // these files at startup and reports a broken one only in its own log, so without this test a
 // truncated file or a renamed datasource reaches a cluster before anyone sees
 // it. The test reads the files from disk and needs no Grafana and no cluster.
@@ -46,6 +47,7 @@ var dashboards = map[string]struct {
 	"reconciliation-drift.json": {uid: "tally-reconciliation-drift"},
 	"unattached-volumes.json":   {uid: "tally-unattached-volumes", variables: []string{"api_base"}},
 	"instance-usage.json":       {uid: "tally-instance-usage", variables: []string{"project_id", "api_base"}},
+	"network-usage.json":        {uid: "tally-network-usage", variables: []string{"project_id", "api_base"}},
 }
 
 // dashboard is the part of the Grafana model this test asserts over. Every
@@ -440,6 +442,52 @@ func TestInstanceUsage(t *testing.T) {
 			for i, want := range series {
 				if !strings.Contains(targets[i].Expr, want) {
 					t.Errorf("query %d of %s is %q, want it to read %s}", i, title, targets[i].Expr, want)
+				}
+			}
+		}
+	})
+}
+
+func TestNetworkUsage(t *testing.T) {
+	panels := flatten(load(t, "network-usage.json").Panels)
+	find := func(t *testing.T, title string) panel {
+		t.Helper()
+
+		i := slices.IndexFunc(panels, func(p panel) bool { return p.Title == title })
+		if i < 0 {
+			t.Fatalf("network-usage.json carries no %s panel", title)
+		}
+		return panels[i]
+	}
+
+	t.Run("links the project table to the resources of the row's project", func(t *testing.T) {
+		// The gauges carry sums per project alone, so the link is the way from
+		// a row to the addresses and routers behind it. A link that drops the
+		// cloud or the project lists those of every project instead.
+		const link = "${api_base}/api/v1/reports/network-usage" +
+			"?cloud=${__data.fields.cloud}&project_id=${__data.fields.project_id}"
+
+		links := find(t, "Projects by idle floating IPs").FieldConfig.Defaults.Links
+		if !slices.ContainsFunc(links, func(l dataLink) bool { return l.URL == link }) {
+			t.Errorf("the project table links to %v, want %s", links, link)
+		}
+	})
+
+	t.Run("counts the unbound and the silent resources as idle", func(t *testing.T) {
+		// The list the table links to serves these two findings when it names
+		// none, so a panel that counted another one would disagree with it.
+		// Unmeasured is a resource the report could not judge, and used one
+		// that is not idle.
+		const idle = `finding=~"unbound|silent"`
+
+		for _, title := range []string{"Idle floating IPs", "Idle routers", "Projects by idle floating IPs"} {
+			targets := find(t, title).Targets
+			if len(targets) == 0 {
+				t.Errorf("%s carries no query target, so nothing pins its %s filter", title, idle)
+			}
+			for _, tgt := range targets {
+				if !strings.Contains(tgt.Expr, idle) {
+					t.Errorf("%s target %q carries no %s:\n%s", title, tgt.RefID, idle, tgt.Expr)
 				}
 			}
 		}
