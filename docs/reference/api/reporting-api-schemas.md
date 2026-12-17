@@ -455,6 +455,114 @@ One half-open span `[from, to)` over which nothing billable about a resource cha
 | `state` | string | yes | The state the resource was in over the interval. |
 | `to` | string or null, `date-time` | yes | When the interval ends, the exclusive bound. It is null while the interval is open, which the last interval of a living resource is. |
 
+### `NetworkBilledMonth`
+
+What the engine billed for the egress of the instances in one period.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `egress_gb` | number | yes | The sum of the `egress_gb` member of the instances' usage records in the run, for the whole period. |
+| `period_from` | string, `date-time` | yes | The inclusive start of the billing period. |
+| `period_to` | string, `date-time` | yes | The exclusive end of the billing period. |
+| `run_id` | string, `uuid` | yes | The regular run the sum is read from. |
+
+### `NetworkTraffic`
+
+The measured days and the billed periods of one cloud or project.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `billed_months` | array of [NetworkBilledMonth](#networkbilledmonth) | yes | One item per finished billing period, oldest first. |
+| `days` | array of [NetworkTrafficDay](#networktrafficday) | yes | One item per measured day with at least one instance, oldest first. |
+
+### `NetworkTrafficDay`
+
+What the instances sent on one measured day.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `day` | string, `date` | yes | The UTC day. |
+| `instances` | integer | yes | How many instances the day was measured for. |
+| `sent_bytes` | integer or null, `int64` | yes | The bytes the instances sent on the day, summed over those that have a value. It is null where none has one. |
+| `unmeasured_instances` | integer | yes | How many of them have no value, so that `sent_bytes` is lower than what was sent. |
+
+### `NetworkUsage`
+
+One floating IP or router and what the report finds of it.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `binding_since` | string, `date-time` | yes | The instant of the first listing that named the resource bound or unbound as it is now. A floating IP moved to another port starts again. |
+| `bound` | boolean | yes | Whether the floating IP has a port or the router has at least one interface. |
+| `cloud` | string | yes | The installation the resource lives in. |
+| `finding` | `unbound`, `silent`, `unmeasured`, `used` | yes | What the report finds of the resource. |
+| `idle_since` | string or null, `date-time` | yes | `binding_since` for `unbound`, and for `silent` the later of `binding_since` and the end of `last_active_day`. It is null for the other findings. |
+| `instances` | integer | yes | How many instances the resource is judged by. |
+| `kind` | `floating_ip`, `router` | yes | What the resource is. |
+| `last_active_day` | string or null, `date` | yes | The newest UTC day since the binding began on which one of the instances behind the resource reached the idle network threshold. It is null where there is none. |
+| `name` | string | yes | The address of a floating IP and the name of a router. It is empty where neutron names none. |
+| `project_id` | string | yes | The project that owns the resource. |
+| `resource_id` | string | yes | The resource as its cloud names it. |
+| `unmeasured_ports` | integer | yes | How many ports behind the resource belong to no instance, so that nothing measures their traffic. |
+
+### `NetworkUsageCloud`
+
+What the entries of one cloud add up to.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation. |
+| `floating_ips` | [NetworkUsageFindings](#networkusagefindings) | yes | How many resources of one kind have each finding. |
+| `last_day` | string or null, `date` | yes | The cloud's newest measured day. It is null where the cloud has none or the deployment measures nothing. |
+| `observed_at` | string or null, `date-time` | yes | The instant of the cloud's newest network listing. It is null for a cloud that is measured and was never listed. |
+| `routers` | [NetworkUsageFindings](#networkusagefindings) | yes | How many resources of one kind have each finding. |
+| `sent_bytes` | integer or null, `int64` | yes | The sum of the entries' `sent_bytes`. It is null where every one of them is. |
+
+### `NetworkUsageFindings`
+
+How many resources of one kind have each finding.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `silent` | integer | yes | How many are `silent`. |
+| `unbound` | integer | yes | How many are `unbound`. |
+| `unmeasured` | integer | yes | How many are `unmeasured`. |
+| `used` | integer | yes | How many are `used`. |
+
+### `NetworkUsageList`
+
+One page of floating IPs and routers.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `as_of` | string, `date-time` | yes | The instant the resources were judged at. |
+| `items` | array of [NetworkUsage](#networkusage) | yes | The resources of this page, ordered by cloud, kind and resource id. |
+| `min_days` | integer | yes | The threshold applied: the request's `min_days`, or the deployment's setting when the request names none. |
+| `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
+
+### `NetworkUsageProject`
+
+What the network of one project in one cloud adds up to.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the project lives in. |
+| `floating_ips` | [NetworkUsageFindings](#networkusagefindings) | yes | How many resources of one kind have each finding. |
+| `project_id` | string | yes | The project as its cloud names it. |
+| `routers` | [NetworkUsageFindings](#networkusagefindings) | yes | How many resources of one kind have each finding. |
+| `sent_bytes` | integer or null, `int64` | yes | What the instances of the project sent on the cloud's newest measured day, in bytes. It is null where none of them has a value. |
+
+### `NetworkUsageProjectList`
+
+The floating IPs and routers summed per project and per cloud.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `as_of` | string, `date-time` | yes | The instant the resources were judged at. |
+| `clouds` | array of [NetworkUsageCloud](#networkusagecloud) | yes | The sums per cloud, ordered by cloud. |
+| `items` | array of [NetworkUsageProject](#networkusageproject) | yes | The sums per project, ordered by cloud and project id. |
+| `min_days` | integer | yes | The threshold applied: the request's `min_days`, or the deployment's setting when the request names none. |
+
 ### `PriceModifier`
 
 The factor one state or one type is rated at.

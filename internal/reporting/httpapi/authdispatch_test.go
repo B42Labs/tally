@@ -245,13 +245,16 @@ func TestAuthDispatch(t *testing.T) {
 		}
 	})
 
-	t.Run("puts the two reports behind a credential", func(t *testing.T) {
+	t.Run("puts the three reports behind a credential", func(t *testing.T) {
 		for _, tc := range []struct{ pattern, path string }{
 			{pattern: unattachedVolumesRoute, path: "/api/v1/reports/unattached-volumes?min_days=90"},
 			{pattern: unattachedVolumeProjectsRoute, path: "/api/v1/reports/unattached-volumes/projects"},
 			{pattern: instanceUsageRoute, path: "/api/v1/reports/instance-usage?days=7"},
 			{pattern: instanceUsageProjectsRoute, path: "/api/v1/reports/instance-usage/projects"},
 			{pattern: instanceUsageTrendRoute, path: "/api/v1/reports/instance-usage/trend"},
+			{pattern: networkUsageRoute, path: "/api/v1/reports/network-usage?finding=silent"},
+			{pattern: networkUsageProjectsRoute, path: "/api/v1/reports/network-usage/projects"},
+			{pattern: networkTrafficRoute, path: "/api/v1/reports/network-usage/traffic?cloud=os-prod"},
 		} {
 			t.Run(tc.pattern, func(t *testing.T) {
 				ran := false

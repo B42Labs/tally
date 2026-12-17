@@ -220,6 +220,10 @@ func run(ctx context.Context) error {
 	// One report serves the two unattached-volume operations and the gauges.
 	// Without the engine database it prices nothing.
 	report := unattached.New(queries, ratedCost)
+	// One report serves the three network usage operations. Without
+	// TALLY_REPORTING_VM_URL it reads no measured traffic, even where day rows
+	// of an earlier measurement remain.
+	networkReport := network.New(queries, ratedCost, cfg.VMURL != "")
 
 	router, err := httpapi.NewRouter(httpapi.Options{
 		Logger:                   logger,
@@ -243,6 +247,8 @@ func run(ctx context.Context) error {
 		InstanceUsage:            usageReport,
 		InstanceUsageDays:        cfg.InstanceUsageDays,
 		InstanceUsageThresholds:  usageThresholds,
+		Network:                  networkReport,
+		NetworkIdleDays:          cfg.NetworkIdleDays,
 	})
 	if err != nil {
 		return fmt.Errorf("building the router: %w", err)

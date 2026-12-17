@@ -60,6 +60,7 @@ const (
 	envIdleDisk           = "TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS"
 	envOversizedCPU       = "TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT"
 	envOversizedMemory    = "TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT"
+	envNetworkIdleDays    = "TALLY_REPORTING_NETWORK_IDLE_DAYS"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -102,6 +103,7 @@ var EnvNames = []string{
 	envIdleDisk,
 	envOversizedCPU,
 	envOversizedMemory,
+	envNetworkIdleDays,
 }
 
 // The accepted values of TALLY_REPORTING_AUTH_MODE.
@@ -123,6 +125,10 @@ const maxSyncSettleSeconds = 3600
 // maxUnattachedVolumeDays caps TALLY_REPORTING_UNATTACHED_VOLUME_DAYS at ten
 // years, the bound the min_days parameter of the Reporting API has.
 const maxUnattachedVolumeDays = 3650
+
+// maxNetworkIdleDays caps TALLY_REPORTING_NETWORK_IDLE_DAYS at ten years, the
+// bound the min_days parameter of the network usage reports has.
+const maxNetworkIdleDays = 3650
 
 // The bounds of the two instance usage settings counted in days. The window is
 // capped at 90 days, the bound the days parameter of the Reporting API has, and
@@ -273,7 +279,9 @@ type Config struct {
 	// VMURL is the base URL of the VictoriaMetrics read endpoint the instance
 	// usage is measured from, such as http://victoriametrics:8428. It is
 	// optional: left empty, nothing is measured, the instance usage gauges have
-	// no series, and the instance usage operations answer 404.
+	// no series, and the instance usage operations answer 404. The network
+	// usage reports still answer, with every bound resource unmeasured and no
+	// daily traffic.
 	// counters.NewVMClient checks it at startup, and it must be http or https
 	// with a host.
 	VMURL string `env:"TALLY_REPORTING_VM_URL"`
@@ -317,6 +325,11 @@ type Config struct {
 	// is not idle has to stay below in its busiest hour to be oversized. It must
 	// be between 0 and 100.
 	InstanceOversizedMemoryPercent float64 `env:"TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT" envDefault:"50"`
+	// NetworkIdleDays is how many days a floating IP or router has to be
+	// unbound, or bound without traffic, before the network usage report
+	// calls it idle. The three report operations apply it to a request that
+	// names no min_days. It must be between 1 and 3650.
+	NetworkIdleDays int `env:"TALLY_REPORTING_NETWORK_IDLE_DAYS" envDefault:"30"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -384,6 +397,13 @@ func Load() (Config, error) {
 	}
 	if cfg.UnattachedVolumeRefreshSeconds <= 0 {
 		return Config{}, fmt.Errorf("%s: %d must be positive", envUnattachedRefresh, cfg.UnattachedVolumeRefreshSeconds)
+	}
+	if cfg.NetworkIdleDays <= 0 {
+		return Config{}, fmt.Errorf("%s: %d must be positive", envNetworkIdleDays, cfg.NetworkIdleDays)
+	}
+	if cfg.NetworkIdleDays > maxNetworkIdleDays {
+		return Config{}, fmt.Errorf("%s: %d must be at most %d", envNetworkIdleDays, cfg.NetworkIdleDays,
+			maxNetworkIdleDays)
 	}
 	if err := cfg.checkInstanceUsage(); err != nil {
 		return Config{}, err

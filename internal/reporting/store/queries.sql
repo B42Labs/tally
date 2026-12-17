@@ -1059,3 +1059,197 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
 INSERT INTO network_observed_clouds (cloud, observed_at)
 VALUES ($1, $2)
 ON CONFLICT (cloud) DO UPDATE SET observed_at = EXCLUDED.observed_at;
+
+-- One page of the floating IPs and routers with their finding, ordered by
+-- cloud, kind and id, the order of the primary key. The cursor is the row
+-- comparison ListUnattachedVolumes explains.
+--
+-- The window of a cloud is the min_days days that end with its newest measured
+-- day, however old that day is, or with default_to_day where the cloud has
+-- none. A window day counts as measured when it is in
+-- instance_usage_measured_days and not before recent_from, so a window that
+-- went stale counts fewer days the longer the measurement stays away. The
+-- caller states the instants: judged_before is now minus min_days days and
+-- recent_from the UTC day of it, so every judged binding began on or before
+-- every counted day.
+--
+-- The first branch of the CASE that holds names the finding. A binding younger
+-- than min_days is used. An unbound resource is unbound. An active day in the
+-- window makes a bound one used. Without the measurement, with fewer than half
+-- of the window's days counted, with a port nothing measures, or with an
+-- instance behind it that was active without a busiest hour of network traffic
+-- on a window day since the binding began, it is unmeasured. Otherwise it is
+-- silent. SummarizeNetworkUsage repeats the CASE, because sqlc shares no SQL
+-- between two queries.
+--
+-- idle_since is binding_since for an unbound resource and, for a silent one,
+-- the later of binding_since and the end of last_active_day.
+-- name: ListNetworkResources :many
+WITH windows AS (
+    SELECT o.cloud, w.to_day - sqlc.arg('min_days')::int + 1 AS from_day, w.to_day,
+           (SELECT count(*) FROM instance_usage_measured_days m
+            WHERE m.cloud = o.cloud
+              AND m.day > w.to_day - sqlc.arg('min_days')::int AND m.day <= w.to_day
+              AND m.day >= sqlc.arg('recent_from')::date) AS measured_days
+    FROM network_observed_clouds o
+    CROSS JOIN LATERAL (
+        SELECT coalesce(max(m.day), sqlc.arg('default_to_day')::date) AS to_day
+        FROM instance_usage_measured_days m
+        WHERE m.cloud = o.cloud AND sqlc.arg('measured')::bool
+    ) w
+    WHERE sqlc.narg('cloud')::text IS NULL OR o.cloud = sqlc.narg('cloud')
+), judged AS (
+    SELECT r.cloud, r.kind, r.resource_id, r.project_id, r.name, r.bound, r.binding_since,
+           r.last_active_day, cardinality(r.instance_ids) AS instances, r.unmeasured_ports,
+           CASE
+               WHEN r.binding_since > sqlc.arg('judged_before')::timestamptz THEN 'used'
+               WHEN NOT r.bound THEN 'unbound'
+               WHEN sqlc.arg('measured')::bool AND r.last_active_day >= w.from_day THEN 'used'
+               WHEN NOT sqlc.arg('measured')::bool
+                    OR w.measured_days * 2 < sqlc.arg('min_days')::int
+                    OR r.unmeasured_ports > 0
+                    OR EXISTS (SELECT 1 FROM instance_usage_days d
+                               WHERE d.cloud = r.cloud
+                                 AND d.day >= greatest(w.from_day, (r.binding_since AT TIME ZONE 'UTC')::date)
+                                 AND d.day <= w.to_day
+                                 AND d.resource_id = ANY(r.instance_ids)
+                                 AND d.active_seconds > 0
+                                 AND d.peak_network_bps IS NULL)
+                   THEN 'unmeasured'
+               ELSE 'silent'
+           END AS finding
+    FROM windows w
+    JOIN network_resources r ON r.cloud = w.cloud
+    WHERE (sqlc.narg('project_id')::text IS NULL OR r.project_id = sqlc.narg('project_id'))
+      AND (sqlc.narg('kind')::text IS NULL OR r.kind = sqlc.narg('kind'))
+      AND (sqlc.narg('cursor_cloud')::text IS NULL
+           OR (r.cloud, r.kind, r.resource_id) > (sqlc.narg('cursor_cloud')::text,
+                                                  sqlc.narg('cursor_kind')::text,
+                                                  sqlc.narg('cursor_resource_id')::text))
+)
+SELECT cloud, kind, resource_id, project_id, name, finding::text AS finding, bound, binding_since,
+       (CASE finding
+            WHEN 'unbound' THEN binding_since
+            WHEN 'silent' THEN greatest(binding_since, (last_active_day + 1)::timestamp AT TIME ZONE 'UTC')
+        END)::timestamptz AS idle_since,
+       last_active_day, instances::int AS instances, unmeasured_ports
+FROM judged
+WHERE finding = ANY(sqlc.arg('findings')::text[])
+ORDER BY cloud, kind, resource_id
+LIMIT sqlc.arg('page_size')::int;
+
+-- What the floating IPs and routers of each cloud and project add up to, by
+-- kind and finding, beside the bytes the instances of the project sent on the
+-- newest measured day of the cloud. The windows and the CASE are those of
+-- ListNetworkResources. A project has a row when it holds a floating IP or a
+-- router, or had an instance on that day. A cloud that is observed or measured
+-- and has no such project has one row without an entry.
+-- name: SummarizeNetworkUsage :many
+WITH newest AS (
+    SELECT cloud, max(day) AS day
+    FROM instance_usage_measured_days
+    WHERE sqlc.arg('measured')::bool
+      AND (sqlc.narg('cloud')::text IS NULL OR cloud = sqlc.narg('cloud'))
+    GROUP BY cloud
+), clouds AS (
+    SELECT cloud FROM network_observed_clouds
+    WHERE sqlc.narg('cloud')::text IS NULL OR cloud = sqlc.narg('cloud')
+    UNION
+    SELECT cloud FROM newest
+), windows AS (
+    SELECT c.cloud, n.day AS newest,
+           coalesce(n.day, sqlc.arg('default_to_day')::date) - sqlc.arg('min_days')::int + 1 AS from_day,
+           coalesce(n.day, sqlc.arg('default_to_day')::date) AS to_day
+    FROM clouds c
+    LEFT JOIN newest n ON n.cloud = c.cloud
+), counted AS (
+    SELECT w.*,
+           (SELECT count(*) FROM instance_usage_measured_days m
+            WHERE m.cloud = w.cloud AND m.day >= w.from_day AND m.day <= w.to_day
+              AND m.day >= sqlc.arg('recent_from')::date) AS measured_days
+    FROM windows w
+), judged AS (
+    SELECT r.cloud, r.project_id, r.kind,
+           CASE
+               WHEN r.binding_since > sqlc.arg('judged_before')::timestamptz THEN 'used'
+               WHEN NOT r.bound THEN 'unbound'
+               WHEN sqlc.arg('measured')::bool AND r.last_active_day >= w.from_day THEN 'used'
+               WHEN NOT sqlc.arg('measured')::bool
+                    OR w.measured_days * 2 < sqlc.arg('min_days')::int
+                    OR r.unmeasured_ports > 0
+                    OR EXISTS (SELECT 1 FROM instance_usage_days d
+                               WHERE d.cloud = r.cloud
+                                 AND d.day >= greatest(w.from_day, (r.binding_since AT TIME ZONE 'UTC')::date)
+                                 AND d.day <= w.to_day
+                                 AND d.resource_id = ANY(r.instance_ids)
+                                 AND d.active_seconds > 0
+                                 AND d.peak_network_bps IS NULL)
+                   THEN 'unmeasured'
+               ELSE 'silent'
+           END AS finding
+    FROM counted w
+    JOIN network_resources r ON r.cloud = w.cloud
+    WHERE sqlc.narg('project_id')::text IS NULL OR r.project_id = sqlc.narg('project_id')
+), held AS (
+    SELECT cloud, project_id,
+           count(*) FILTER (WHERE kind = 'floating_ip' AND finding = 'unbound') AS floating_ips_unbound,
+           count(*) FILTER (WHERE kind = 'floating_ip' AND finding = 'silent') AS floating_ips_silent,
+           count(*) FILTER (WHERE kind = 'floating_ip' AND finding = 'unmeasured') AS floating_ips_unmeasured,
+           count(*) FILTER (WHERE kind = 'floating_ip' AND finding = 'used') AS floating_ips_used,
+           count(*) FILTER (WHERE kind = 'router' AND finding = 'unbound') AS routers_unbound,
+           count(*) FILTER (WHERE kind = 'router' AND finding = 'silent') AS routers_silent,
+           count(*) FILTER (WHERE kind = 'router' AND finding = 'unmeasured') AS routers_unmeasured,
+           count(*) FILTER (WHERE kind = 'router' AND finding = 'used') AS routers_used
+    FROM judged
+    GROUP BY cloud, project_id
+), sent AS (
+    SELECT d.cloud, d.project_id, sum(d.sent_bytes) AS sent_bytes
+    FROM newest n
+    JOIN instance_usage_days d ON d.cloud = n.cloud AND d.day = n.day
+    WHERE sqlc.narg('project_id')::text IS NULL OR d.project_id = sqlc.narg('project_id')
+    GROUP BY d.cloud, d.project_id
+), entries AS (
+    SELECT coalesce(h.cloud, s.cloud) AS cloud, coalesce(h.project_id, s.project_id) AS project_id,
+           h.floating_ips_unbound, h.floating_ips_silent, h.floating_ips_unmeasured, h.floating_ips_used,
+           h.routers_unbound, h.routers_silent, h.routers_unmeasured, h.routers_used, s.sent_bytes
+    FROM held h
+    FULL JOIN sent s ON s.cloud = h.cloud AND s.project_id = h.project_id
+)
+SELECT w.cloud, (e.cloud IS NOT NULL)::bool AS has_entry, coalesce(e.project_id, '')::text AS project_id,
+       coalesce(e.floating_ips_unbound, 0)::int AS floating_ips_unbound,
+       coalesce(e.floating_ips_silent, 0)::int AS floating_ips_silent,
+       coalesce(e.floating_ips_unmeasured, 0)::int AS floating_ips_unmeasured,
+       coalesce(e.floating_ips_used, 0)::int AS floating_ips_used,
+       coalesce(e.routers_unbound, 0)::int AS routers_unbound,
+       coalesce(e.routers_silent, 0)::int AS routers_silent,
+       coalesce(e.routers_unmeasured, 0)::int AS routers_unmeasured,
+       coalesce(e.routers_used, 0)::int AS routers_used,
+       e.sent_bytes::numeric AS sent_bytes, o.observed_at::timestamptz AS observed_at,
+       w.newest::date AS last_day
+FROM windows w
+LEFT JOIN entries e ON e.cloud = w.cloud
+LEFT JOIN network_observed_clouds o ON o.cloud = w.cloud
+ORDER BY w.cloud, e.project_id;
+
+-- The newest measured day of one cloud, NULL for a cloud without one.
+-- name: GetNewestMeasuredDay :one
+SELECT max(day)::date AS day
+FROM instance_usage_measured_days
+WHERE cloud = $1;
+
+-- The bytes the instances of one cloud, or of one project of it, sent on each
+-- day from from_day to to_day, oldest first. A day the cloud is not measured
+-- for, or on which it or the project had no instance, has no row. An instance
+-- without a value adds nothing to the sum and is counted as unmeasured, and a
+-- day on which no instance has a value sums to NULL.
+-- name: ListNetworkTraffic :many
+SELECT d.day::date AS day, count(*)::int AS instances,
+       count(*) FILTER (WHERE d.sent_bytes IS NULL)::int AS unmeasured_instances,
+       sum(d.sent_bytes)::numeric AS sent_bytes
+FROM instance_usage_days d
+WHERE d.cloud = sqlc.arg('cloud')
+  AND d.day >= sqlc.arg('from_day')::date
+  AND d.day <= sqlc.arg('to_day')::date
+  AND (sqlc.narg('project_id')::text IS NULL OR d.project_id = sqlc.narg('project_id'))
+GROUP BY d.day
+ORDER BY d.day;
