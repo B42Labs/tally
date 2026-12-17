@@ -1095,6 +1095,7 @@ type InsertInstanceUsageDaysParams struct {
 	PeakRamGb       pgtype.Numeric
 	PeakNetworkBps  pgtype.Numeric
 	PeakDiskBps     pgtype.Numeric
+	SentBytes       pgtype.Numeric
 }
 
 const insertInstanceUsageMeasuredDay = `-- name: InsertInstanceUsageMeasuredDay :execrows

@@ -29,6 +29,7 @@ cpu: rate(cpu{cloud="{cloud}"}[15m]) / 1e9
 memory: memory_usage{cloud="{cloud}"} / 1024
 network: net{cloud="{cloud}"}
 disk: disk{cloud="{cloud}"}
+egress: out{cloud="{cloud}"}
 `
 
 func TestLoadQueries(t *testing.T) {
@@ -51,6 +52,7 @@ func TestLoadQueries(t *testing.T) {
 				"disk", got.Disk,
 				[]string{"ceilometer_disk_device_read_bytes_total", "ceilometer_disk_device_write_bytes_total"},
 			},
+			{"egress", got.Egress, []string{"ceilometer_network_outgoing_bytes_total"}},
 		} {
 			for _, series := range tc.series {
 				if want := series + `{cloud="{cloud}"}`; !strings.Contains(tc.expr, want) {
@@ -73,9 +75,20 @@ func TestLoadQueries(t *testing.T) {
 			Memory:  `memory_usage{cloud="{cloud}"} / 1024`,
 			Network: `net{cloud="{cloud}"}`,
 			Disk:    `disk{cloud="{cloud}"}`,
+			Egress:  `out{cloud="{cloud}"}`,
 		}
 		if got != want {
 			t.Errorf("LoadQueries() = %+v, want %+v", got, want)
+		}
+
+		// A file written for a release without egress loads as it is.
+		older := strings.Replace(validQueries, "egress: out{cloud=\"{cloud}\"}\n", "", 1)
+		if got, err = instanceusage.LoadQueries(writeQueries(t, older)); err != nil {
+			t.Fatalf("LoadQueries() without egress error = %v, want nil", err)
+		}
+		want.Egress = ""
+		if got != want {
+			t.Errorf("LoadQueries() without egress = %+v, want %+v", got, want)
 		}
 	})
 
@@ -103,6 +116,11 @@ func TestLoadQueries(t *testing.T) {
 		replaced := func(line string) string {
 			return strings.Replace(validQueries, `disk: disk{cloud="{cloud}"}`, line, 1)
 		}
+		// egress swaps the optional line, which obeys the same rules when it is
+		// there.
+		egress := func(line string) string {
+			return strings.Replace(validQueries, `egress: out{cloud="{cloud}"}`, line, 1)
+		}
 		const patternErr = "disk: the expression matches {cloud} with =~ or !~"
 
 		tests := []struct {
@@ -128,6 +146,14 @@ func TestLoadQueries(t *testing.T) {
 			{
 				"the cloud as a pattern behind a quantifier",
 				replaced(`disk: disk{cloud=~"[0-9]{1,3}{cloud}"}`), patternErr,
+			},
+			{"an egress without a value", egress("egress:"), "egress: the expression must be set"},
+			{"an egress of spaces", egress(`egress: "  "`), "egress: the expression must be set"},
+			{"an egress without the placeholder", egress("egress: out"), "egress: the expression must use {cloud}"},
+			{"an egress that is no text", egress("egress: [out]"), "egress: yaml: unmarshal errors"},
+			{
+				"an egress with the cloud as a pattern", egress(`egress: out{cloud=~"{cloud}"}`),
+				"egress: the expression matches {cloud} with =~ or !~",
 			},
 		}
 
@@ -160,7 +186,7 @@ func TestEmbeddedQueriesReadTheInstanceID(t *testing.T) {
 	const id = "0b7c6f0e-3c7b-4f0a-9a53-5f1f8f0c2d11"
 	source := regexp.MustCompile(`"instance_id",\s*"\$1",\s*"resource_id",\s*"([^"]+)"`)
 	for key, expr := range map[string]string{
-		"cpu": got.CPU, "memory": got.Memory, "network": got.Network, "disk": got.Disk,
+		"cpu": got.CPU, "memory": got.Memory, "network": got.Network, "disk": got.Disk, "egress": got.Egress,
 	} {
 		t.Run(key, func(t *testing.T) {
 			patterns := source.FindAllStringSubmatch(expr, -1)

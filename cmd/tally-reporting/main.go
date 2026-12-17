@@ -167,6 +167,12 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("TALLY_REPORTING_USAGE_QUERIES: %w", err)
 		}
+		// Only a file of the operator's can lack the key, one written for a
+		// release that had none.
+		if usageQueries.Egress == "" {
+			logger.Warn("the bytes instances send are not measured: the usage queries file has no egress expression",
+				"file", cfg.UsageQueriesPath)
+		}
 		measurer = measure.New(db, vm, usageQueries)
 		usageReport = instanceusage.New(queries, ratedCost)
 	}

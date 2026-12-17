@@ -277,11 +277,13 @@ type Config struct {
 	// counters.NewVMClient checks it at startup, and it must be http or https
 	// with a host.
 	VMURL string `env:"TALLY_REPORTING_VM_URL"`
-	// UsageQueriesPath is the path to the usage queries file, the four MetricsQL
+	// UsageQueriesPath is the path to the usage queries file, the MetricsQL
 	// expressions the instance usage is measured with. Left empty, the file
 	// embedded in the binary is used, which reads the series names the simulator
 	// pushes. instanceusage.LoadQueries reads the file at startup, and only when
-	// TALLY_REPORTING_VM_URL is set.
+	// TALLY_REPORTING_VM_URL is set. A file without the optional egress
+	// expression measures no sent bytes, and the start logs a warning that names
+	// it.
 	UsageQueriesPath string `env:"TALLY_REPORTING_USAGE_QUERIES"`
 	// InstanceUsageDays is how many full UTC days the instance usage report
 	// judges an instance over. The pass measures the missing ones among them,

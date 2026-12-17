@@ -209,8 +209,8 @@ func (m *Measurer) Pass(
 }
 
 // chunk measures at most chunkDays days. The CPU samples of every day are
-// counted before any history is read, and the other six vectors of a day are
-// read when its turn comes, so one day's vectors are held at a time.
+// counted before any history is read, and the other vectors of a day are read
+// when its turn comes, so one day's vectors are held at a time.
 func (m *Measurer) chunk(
 	ctx context.Context, cloud string, exprs instanceusage.Queries, due []sqlcgen.ListInstanceUsageDueDaysRow,
 	replace bool,
@@ -254,6 +254,7 @@ func (m *Measurer) chunk(
 			}
 			used.samples = samples[i]
 		}
+		used.measuresEgress = exprs.Egress != ""
 
 		if result.Measured, err = m.write(ctx, cloud, due[i], alive[i].instances, used, replace); err != nil {
 			return done, err
@@ -269,24 +270,33 @@ func (m *Measurer) chunk(
 // text of each instance's sample, by instance id.
 type usedCapacity struct {
 	samples                                   map[string]string
-	meanVCPUs, meanRAM                        map[string]string
+	meanVCPUs, meanRAM, meanEgress            map[string]string
 	peakVCPUs, peakRAM, peakNetwork, peakDisk map[string]string
+	// measuresEgress says that the deployment has an egress expression. It is set
+	// for a day without a sample as well.
+	measuresEgress bool
 }
 
-// used reads the six vectors of one day beside the sample count.
+// used reads the vectors of one day beside the sample count. The egress is read
+// only where the deployment has an expression for it.
 func (m *Measurer) used(ctx context.Context, exprs instanceusage.Queries, day time.Time) (usedCapacity, error) {
 	var used usedCapacity
-	for _, query := range []struct {
+	type query struct {
 		key, expr string
 		values    *map[string]string
-	}{
+	}
+	queries := []query{
 		{"cpu", meanOver(exprs.CPU), &used.meanVCPUs},
 		{"memory", meanOver(exprs.Memory), &used.meanRAM},
 		{"cpu", busiestHour(exprs.CPU), &used.peakVCPUs},
 		{"memory", busiestHour(exprs.Memory), &used.peakRAM},
 		{"network", busiestHour(exprs.Network), &used.peakNetwork},
 		{"disk", busiestHour(exprs.Disk), &used.peakDisk},
-	} {
+	}
+	if exprs.Egress != "" {
+		queries = append(queries, query{"egress", meanOver(exprs.Egress), &used.meanEgress})
+	}
+	for _, query := range queries {
 		values, err := m.vector(ctx, query.key, query.expr, day)
 		if err != nil {
 			return usedCapacity{}, err
@@ -363,10 +373,14 @@ func stepsOver(expr string) string {
 	return fmt.Sprintf("count_over_time((count(%s))[1d:%dm])", expr, sampleMinutes)
 }
 
-// render substitutes the cloud into the four expressions. A cloud name that is
-// not inert in MetricsQL is an error.
+// render substitutes the cloud into the expressions. A missing egress stays
+// missing. A cloud name that is not inert in MetricsQL is an error.
 func render(q instanceusage.Queries, cloud string) (instanceusage.Queries, error) {
-	for _, expr := range []*string{&q.CPU, &q.Memory, &q.Network, &q.Disk} {
+	exprs := []*string{&q.CPU, &q.Memory, &q.Network, &q.Disk}
+	if q.Egress != "" {
+		exprs = append(exprs, &q.Egress)
+	}
+	for _, expr := range exprs {
 		rendered, err := counters.RenderQuery(*expr, cloud, "", "", 0)
 		if err != nil {
 			return instanceusage.Queries{}, err
@@ -668,7 +682,25 @@ func rowOf(cloud string, day time.Time, d instanceDay, used usedCapacity) sqlcge
 			*column.into = numeric(value)
 		}
 	}
+	if used.measuresEgress {
+		row.SentBytes = sentBytes(d, used)
+	}
 	return row
+}
+
+// sentBytes is how many bytes an instance sent on the day, rounded to whole
+// ones: the mean rate over the day times its seconds. Like the other values, it
+// is 0 for an instance that was never active, and NULL where the store has no
+// usable rate.
+func sentBytes(d instanceDay, used usedCapacity) pgtype.Numeric {
+	if d.activeSeconds == 0 {
+		return numeric(decimal.Zero)
+	}
+	rate, err := decimal.NewFromString(used.meanEgress[d.resourceID])
+	if err != nil {
+		return pgtype.Numeric{}
+	}
+	return numeric(rate.Mul(decimal.NewFromInt(daySeconds)).Round(0))
 }
 
 // measuredSeconds is how much of a day a count of samples stands for, at most

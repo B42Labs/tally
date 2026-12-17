@@ -27,14 +27,22 @@ var (
 	nextDay = day.AddDate(0, 0, 1)
 )
 
-// queries are the four expressions of the tests, short enough to be told apart
-// inside the functions the measurement wraps them in.
+// queries are the expressions of the tests, short enough to be told apart inside
+// the functions the measurement wraps them in. They have no egress, as a file
+// written for a release without it.
 var queries = instanceusage.Queries{
 	CPU:     `cpu{cloud="{cloud}"}`,
 	Memory:  `memory{cloud="{cloud}"}`,
 	Network: `network{cloud="{cloud}"}`,
 	Disk:    `disk{cloud="{cloud}"}`,
 }
+
+// egressQueries are the same with an egress.
+var egressQueries = func() instanceusage.Queries {
+	q := queries
+	q.Egress = `egress{cloud="{cloud}"}`
+	return q
+}()
 
 // daySteps is how many five-minute steps a day has.
 const daySteps = 288
@@ -72,7 +80,7 @@ func untilHour(hour int, value string) steps {
 // held is what the fake store holds of one day: the steps of each instance, per
 // expression.
 type held struct {
-	cpu, memory, network, disk map[string]steps
+	cpu, memory, network, disk, egress map[string]steps
 }
 
 // fakeStore answers the queries of the measurement from the steps it holds. It
@@ -101,7 +109,7 @@ func (f *fakeStore) QueryVector(_ context.Context, expr string, at time.Time) ([
 	on := f.on(at.AddDate(0, 0, -1))
 	var values map[string]steps
 	for name, v := range map[string]map[string]steps{
-		"cpu": on.cpu, "memory": on.memory, "network": on.network, "disk": on.disk,
+		"cpu": on.cpu, "memory": on.memory, "network": on.network, "disk": on.disk, "egress": on.egress,
 	} {
 		if strings.Contains(expr, "("+name+"{") {
 			values = v
@@ -201,7 +209,7 @@ func everywhere(value string, ids ...string) held {
 	for _, id := range ids {
 		all[id] = constant(value)
 	}
-	return held{cpu: all, memory: all, network: all, disk: all}
+	return held{cpu: all, memory: all, network: all, disk: all, egress: all}
 }
 
 // change is one event of an instance's history.
@@ -798,6 +806,106 @@ func TestDays(t *testing.T) {
 		if err == nil || !strings.HasPrefix(err.Error(), "loading the history of instance i-999: ") {
 			t.Errorf("Days() replacing with samples error = %v, want the history it could not read", err)
 		}
+	})
+}
+
+// TestDaysSentBytes covers the one value with an optional expression.
+func TestDaysSentBytes(t *testing.T) {
+	db := storetest.NewDB(t)
+	// sent renders the sent bytes of the day, one line per instance.
+	sent := func(t *testing.T, cloud string) []string {
+		t.Helper()
+
+		rows, err := db.Store.Pool().Query(t.Context(),
+			`SELECT resource_id || ' ' || coalesce(sent_bytes::text, '-')
+			 FROM instance_usage_days WHERE cloud = $1 AND day = $2 ORDER BY resource_id`, cloud, day)
+		if err != nil {
+			t.Fatalf("reading the sent bytes: %v", err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("reading the sent bytes: %v", err)
+		}
+		return lines
+	}
+	measureWith := func(t *testing.T, q instanceusage.Queries, vm measure.Vectors, cloud string) error {
+		t.Helper()
+
+		_, err := measure.New(db.Store, vm, q).Days(t.Context(), cloud, day, nextDay, false)
+		return err
+	}
+
+	t.Run("stores the mean rate over the day times its seconds", func(t *testing.T) {
+		const cloud = "os-sent"
+		ids := []string{"constant", "half", "fraction", "stopped", "silent", "nan"}
+		for _, id := range ids {
+			state := "active"
+			if id == "stopped" {
+				state = "shutoff"
+			}
+			seed(t, db, cloud, id, created(state, small))
+		}
+		h := everywhere("1", ids...)
+		h.egress = map[string]steps{
+			"constant": constant("1000"),
+			"half":     firstHalf("1000", ""),
+			"fraction": constant("0.00001"),
+			// A Pushgateway repeats the last sample of a stopped instance.
+			"stopped": constant("1000"),
+			"nan":     constant("NaN"),
+		}
+		if err := measureWith(t, egressQueries, holding(h), cloud); err != nil {
+			t.Fatalf("Days() error = %v, want nil", err)
+		}
+		assertLines(t, "the sent bytes", sent(t, cloud), []string{
+			"constant 86400000", "fraction 1", "half 43200000", "nan -", "silent -", "stopped 0",
+		})
+	})
+
+	t.Run("stores 0 on a day shut off without a sample", func(t *testing.T) {
+		const cloud = "os-sent-asleep"
+		seed(t, db, cloud, "i-1", created("shutoff", small))
+		if err := measureWith(t, egressQueries, holding(held{}), cloud); err != nil {
+			t.Fatalf("Days() error = %v, want nil", err)
+		}
+		assertLines(t, "the sent bytes", sent(t, cloud), []string{"i-1 0"})
+	})
+
+	t.Run("stores NULL without an egress expression and measures the rest", func(t *testing.T) {
+		const cloud = "os-sent-older"
+		seed(t, db, cloud, "active", created("active", small))
+		seed(t, db, cloud, "stopped", created("shutoff", small))
+		vm := holding(everywhere("1", "active", "stopped"))
+		if err := measureWith(t, queries, vm, cloud); err != nil {
+			t.Fatalf("Days() error = %v, want nil", err)
+		}
+		assertLines(t, "the sent bytes", sent(t, cloud), []string{"active -", "stopped -"})
+		assertLines(t, "the rows", stored(t, db.Store, cloud, day), []string{
+			"active p-1 86400 0 86400 reserved 2 4 used 1 1 peak 1 1 1 1",
+			"stopped p-1 0 86400 86400 reserved 2 4 used 0 0 peak 0 0 0 0",
+		})
+		if got := len(vm.queried()); got != 7 {
+			t.Errorf("queries of the day = %d, want the seven without an egress", got)
+		}
+	})
+
+	t.Run("records nothing of a day whose egress query fails", func(t *testing.T) {
+		const cloud = "os-sent-down"
+		seed(t, db, cloud, "i-1", created("active", small))
+		down := errors.New("connection refused")
+		vm := holding(everywhere("1", "i-1"))
+		vm.before = func(expr string) error {
+			if strings.Contains(expr, "egress{") {
+				return down
+			}
+			return nil
+		}
+		err := measureWith(t, egressQueries, vm, cloud)
+		const want = "running the egress query for 2026-07-10: connection refused"
+		if !errors.Is(err, down) || err.Error() != want {
+			t.Errorf("Days() error = %v, want %q", err, want)
+		}
+		assertLines(t, "the measured days", recorded(t, db.Store, cloud), nil)
 	})
 }
 
