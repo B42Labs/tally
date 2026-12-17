@@ -52,12 +52,32 @@ so a lower-case `info` is refused.
 | `TALLY_OSC_UNHEALTHY_THRESHOLD_S` | integer | `600` | no | UnhealthyThresholdSeconds is how long readiness may keep failing before liveness fails too and the orchestrator restarts the pod. |
 | `TALLY_OSC_SUMMARY_INTERVAL_S` | integer | `60` | no | SummaryIntervalSeconds is how often the collector logs its summary line: the notifications consumed, skipped and unparseable and the events delivered since the previous line, with the state of the session and of the outbox. The line is logged whether or not anything happened, so a collector at rest still reports itself. It cannot be turned off; TALLY_LOG_LEVEL=WARN hides it. |
 | `TALLY_OSC_REFRESH_PROJECTS` | boolean | `false` | no | RefreshProjects has the collector pass keystone's project notifications on to the Reporting API, which then reads the project from keystone and registers it or updates its registry row. It needs the keystone exchange in TALLY_OSC_EXCHANGES and a clouds file entry that sets register_projects for TALLY_OSC_CLOUD; it is off unless set. |
+| `TALLY_OSC_APPLICATION_KEY` | string | none | no | ApplicationKey is the metadata key whose value the collector records as the application of an instance or a volume. It is matched exactly, case included, and surrounding whitespace is trimmed. It has to be the application_key of the cloud's entry in the clouds file: with two different keys, events and syncs overwrite each other. Empty records no application. |
 <!-- refdoc:end settings -->
+
+## The application key
+
+`TALLY_OSC_APPLICATION_KEY` and the `application_key` of the cloud's entry in the
+[clouds file](/reference/configuration/clouds-file#the-openstack-adapter) have to
+name the same key. The collector reads the key out of the notifications and the
+sync reads it off the platform's API, and nothing compares the two settings.
+With two different keys, the events and the syncs overwrite each other's value,
+and every overwrite splits the usage of the resource. The symptom is a steady
+`refreshed` count in the runs of that cloud, which
+`tally_sync_resources_reconciled_total{action="refreshed"}` shows as well.
+
+A new key applies from the moment it is configured, and usage recorded before
+keeps its value. An empty one turns the feature off and clears nothing.
+[The notification mapping](/reference/formats/notification-mapping#the-application)
+states how the value is read, and
+[Report cost by application](/how-to/openstack/report-cost-by-application) has
+the steps for setting the key.
 
 ## What is checked
 
 `Load` runs in both modes. It resolves the two file-backed secrets, trims a
-trailing slash off `TALLY_OSC_REPORTING_URL`, and then checks:
+trailing slash off `TALLY_OSC_REPORTING_URL` and the whitespace around
+`TALLY_OSC_APPLICATION_KEY`, and then checks:
 
 - `TALLY_LOG_LEVEL` is one of the four levels above.
 - `TALLY_OSC_QUEUE_TYPE` is `classic` or `quorum`.

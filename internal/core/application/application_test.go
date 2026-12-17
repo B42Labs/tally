@@ -32,3 +32,24 @@ func TestName(t *testing.T) {
 		})
 	}
 }
+
+func TestClean(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "a value without a NUL", value: "web shop", want: "web shop"},
+		{name: "NULs inside and at the end", value: "we\x00b\x00", want: "web"},
+		// Nothing is left of it, which is how a missing tag is reported.
+		{name: "nothing but NULs", value: "\x00\x00", want: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := application.Clean(tc.value); got != tc.want {
+				t.Errorf("Clean(%q) = %q, want %q", tc.value, got, tc.want)
+			}
+		})
+	}
+}

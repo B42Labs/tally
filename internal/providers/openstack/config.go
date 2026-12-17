@@ -60,6 +60,7 @@ const (
 	envUnhealthyThreshold = "TALLY_OSC_UNHEALTHY_THRESHOLD_S"
 	envSummaryInterval    = "TALLY_OSC_SUMMARY_INTERVAL_S"
 	envRefreshProjects    = "TALLY_OSC_REFRESH_PROJECTS"
+	envApplicationKey     = "TALLY_OSC_APPLICATION_KEY"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -88,6 +89,7 @@ var EnvNames = []string{
 	envUnhealthyThreshold,
 	envSummaryInterval,
 	envRefreshProjects,
+	envApplicationKey,
 }
 
 // logLevels maps the accepted values of TALLY_LOG_LEVEL to their slog level.
@@ -203,6 +205,12 @@ type Config struct {
 	// in TALLY_OSC_EXCHANGES and a clouds file entry that sets
 	// register_projects for TALLY_OSC_CLOUD; it is off unless set.
 	RefreshProjects bool `env:"TALLY_OSC_REFRESH_PROJECTS" envDefault:"false"`
+	// ApplicationKey is the metadata key whose value the collector records as the
+	// application of an instance or a volume. It is matched exactly, case
+	// included, and surrounding whitespace is trimmed. It has to be the
+	// application_key of the cloud's entry in the clouds file: with two different
+	// keys, events and syncs overwrite each other. Empty records no application.
+	ApplicationKey string `env:"TALLY_OSC_APPLICATION_KEY"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -227,6 +235,10 @@ func Load() (Config, error) {
 	// Reporting API routes nothing to it, which the sender sees as a status it
 	// retries forever.
 	cfg.ReportingURL = strings.TrimRight(cfg.ReportingURL, "/")
+
+	// No metadata key matches a padded name, so the padding would report every
+	// resource as untagged without an error.
+	cfg.ApplicationKey = strings.TrimSpace(cfg.ApplicationKey)
 
 	// A name with a space around it is an exchange the broker does not carry, and
 	// a missing exchange is skipped rather than refused, so the padding would cost

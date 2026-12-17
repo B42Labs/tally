@@ -235,7 +235,10 @@ member whose name contains `password`, `token`, `secret` or `connection_info`,
 in any letter case and at any depth, with `[redacted]`, whatever the value is.
 The rule goes by fragments and not by exact names because services name the
 same credential differently (`auth_token`, `_context_auth_token`,
-`auth_password`), and no member the mapping reads matches one.
+`auth_password`), and no member the mapping table reads matches one. An
+application key can: where `TALLY_OSC_APPLICATION_KEY` itself contains one of the
+four fragments, the dump withholds the tag in nova's `metadata` object, and the
+collector records it all the same.
 
 A body the dump cannot parse is printed under `unparseable`, with the same
 members replaced and the rest cut off after 512 bytes. A body that is not JSON
