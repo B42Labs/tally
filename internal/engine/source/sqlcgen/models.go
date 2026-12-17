@@ -89,6 +89,7 @@ type InstanceUsageDay struct {
 	PeakRamGb       pgtype.Numeric
 	PeakNetworkBps  pgtype.Numeric
 	PeakDiskBps     pgtype.Numeric
+	SentBytes       pgtype.Numeric
 }
 
 type InstanceUsageMeasuredDay struct {
@@ -97,6 +98,25 @@ type InstanceUsageMeasuredDay struct {
 	Instances      int32
 	KnownInstances int32
 	MeasuredAt     pgtype.Timestamptz
+}
+
+type NetworkObservedCloud struct {
+	Cloud      string
+	ObservedAt pgtype.Timestamptz
+}
+
+type NetworkResource struct {
+	Cloud           string
+	Kind            string
+	ResourceID      string
+	ProjectID       string
+	Name            string
+	PortID          pgtype.Text
+	Bound           bool
+	BindingSince    pgtype.Timestamptz
+	InstanceIds     []string
+	UnmeasuredPorts int32
+	LastActiveDay   pgtype.Date
 }
 
 type Project struct {
