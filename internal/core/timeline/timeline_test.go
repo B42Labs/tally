@@ -26,6 +26,13 @@ func withSize(size map[string]any) option {
 	return func(s *event.Stored) { s.Payload.Size = size }
 }
 
+// withApplication reports the application an event names. The empty string is a
+// resource without the tag, where leaving the option out is an event that names
+// no application at all.
+func withApplication(value string) option {
+	return func(s *event.Stored) { s.Payload.Application = &value }
+}
+
 func withProject(id string) option {
 	return func(s *event.Stored) { s.ProjectID = id }
 }
@@ -251,6 +258,160 @@ func TestBuildProjectTransferSplitsInterval(t *testing.T) {
 		t.Errorf("project ids = %q then %q, want p-1 then p-2",
 			got.Intervals[0].ProjectID, got.Intervals[1].ProjectID)
 	}
+}
+
+func TestBuildApplicationChangeSplitsInterval(t *testing.T) {
+	size := map[string]any{"vcpus": 2}
+
+	got := timeline.Build([]event.Stored{
+		ev("e1", "compute.instance.create.end", t0, withState("active"), withSize(size), withApplication("billing")),
+		// The application is the one member the update carries, so nothing else
+		// can be what splits the interval.
+		ev("e2", "sync.update", t1, withApplication("shop")),
+	})
+
+	if len(got.Intervals) != 2 {
+		t.Fatalf("got %d intervals, want 2: %+v", len(got.Intervals), got.Intervals)
+	}
+	first, second := got.Intervals[0], got.Intervals[1]
+	if first.Application != "billing" || second.Application != "shop" {
+		t.Errorf("applications = %q then %q, want billing then shop", first.Application, second.Application)
+	}
+	if !first.Start.Equal(t0) || first.End == nil || !first.End.Equal(t1) {
+		t.Errorf("first interval = [%v, %v), want it closed at the timestamp of the change, [%v, %v)",
+			first.Start, first.End, t0, t1)
+	}
+	if !second.Start.Equal(t1) || second.End != nil {
+		t.Errorf("second interval = [%v, %v), want it open from the change at %v", second.Start, second.End, t1)
+	}
+	for i, interval := range got.Intervals {
+		if interval.State != "active" || interval.ProjectID != "p-1" || !reflect.DeepEqual(interval.Size, size) {
+			t.Errorf("interval %d = %+v, want the state, size and project of the create", i, interval)
+		}
+	}
+}
+
+func TestBuildCarriesTheApplication(t *testing.T) {
+	small := map[string]any{"vcpus": 2}
+	large := map[string]any{"vcpus": 4}
+	create := ev("e1", "compute.instance.create.end", t0,
+		withState("active"), withSize(small), withApplication("billing"))
+
+	tests := []struct {
+		name string
+		// later is the history after the create that names billing.
+		later []event.Stored
+		// want is the application of every interval, in order.
+		want []string
+	}{
+		{
+			name:  "an event without the member does not split",
+			later: []event.Stored{ev("e2", "compute.instance.metadata.update.end", t1, withState("active"))},
+			want:  []string{"billing"},
+		},
+		{
+			name:  "an event repeating the value does not split",
+			later: []event.Stored{ev("e2", "sync.update", t1, withApplication("billing"))},
+			want:  []string{"billing"},
+		},
+		{
+			name:  "a resize that names none keeps it",
+			later: []event.Stored{ev("e2", "compute.instance.resize.end", t1, withSize(large))},
+			want:  []string{"billing", "billing"},
+		},
+		{
+			name:  "a transfer that names none keeps it",
+			later: []event.Stored{ev("e2", "volume.transfer.accept.end", t1, withProject("p-2"))},
+			want:  []string{"billing", "billing"},
+		},
+		{
+			name: "a create after a delete keeps it",
+			later: []event.Stored{
+				ev("e2", "compute.instance.delete.end", t1),
+				ev("e3", "compute.instance.create.end", t2, withState("active"), withSize(small)),
+			},
+			want: []string{"billing", "billing"},
+		},
+		// A delete opens no interval, so nothing it carries describes one: not
+		// the interval it closes, and not the one a later create opens.
+		{
+			name: "a delete that names another does not change it",
+			later: []event.Stored{
+				ev("e2", "compute.instance.delete.end", t1, withApplication("shop")),
+				ev("e3", "compute.instance.create.end", t2, withState("active"), withSize(small)),
+			},
+			want: []string{"billing", "billing"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := timeline.Build(append([]event.Stored{create}, tc.later...))
+
+			if names := applications(got); !slices.Equal(names, tc.want) {
+				t.Errorf("applications = %q, want %q: %+v", names, tc.want, got.Intervals)
+			}
+		})
+	}
+}
+
+func TestBuildWithoutApplication(t *testing.T) {
+	size := map[string]any{"vcpus": 2}
+
+	tests := []struct {
+		name   string
+		events []event.Stored
+		// want is the application of every interval, in order.
+		want []string
+	}{
+		{
+			name: "a history that never names one",
+			events: []event.Stored{
+				ev("e1", "compute.instance.create.end", t0, withState("active"), withSize(size)),
+				ev("e2", "compute.instance.power_off.end", t1, withState("shutoff")),
+				ev("e3", "compute.instance.delete.end", t2),
+				ev("e4", "compute.instance.create.end", t2.Add(time.Hour), withState("active"), withSize(size)),
+			},
+			want: []string{"untagged", "untagged", "untagged"},
+		},
+		// The tag is missing in both, once because nobody looked and once because
+		// the resource has none, and both are one name.
+		{
+			name: "an empty value after events that name none",
+			events: []event.Stored{
+				ev("e1", "compute.instance.create.end", t0, withState("active"), withSize(size)),
+				ev("e2", "sync.update", t1, withApplication("")),
+			},
+			want: []string{"untagged"},
+		},
+		{
+			name: "an empty value after a value",
+			events: []event.Stored{
+				ev("e1", "compute.instance.create.end", t0, withState("active"), withSize(size), withApplication("billing")),
+				ev("e2", "sync.update", t1, withApplication("")),
+			},
+			want: []string{"billing", "untagged"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := timeline.Build(tc.events)
+
+			if names := applications(got); !slices.Equal(names, tc.want) {
+				t.Errorf("applications = %q, want %q: %+v", names, tc.want, got.Intervals)
+			}
+		})
+	}
+}
+
+// applications is the application of every interval of tl, in order.
+func applications(tl timeline.Timeline) []string {
+	names := make([]string, 0, len(tl.Intervals))
+	for _, interval := range tl.Intervals {
+		names = append(names, interval.Application)
+	}
+	return names
 }
 
 func TestBuildHistoryStartingWithoutCreate(t *testing.T) {

@@ -38,7 +38,7 @@ const (
 	// CategoryCreate starts a resource's life: it sets created_at and requires a
 	// full payload (state and size).
 	CategoryCreate Category = "create"
-	// CategoryUpdate changes a resource's state, size, or owner.
+	// CategoryUpdate changes a resource's state, size, application, or owner.
 	CategoryUpdate Category = "update"
 	// CategoryDelete ends a resource's life: it sets deleted_at and forces the
 	// state to "deleted".
@@ -67,6 +67,12 @@ const identifierMaxLen = 512
 // this bound keeps the widest of the tuples under the btree limit.
 const stateMaxLen = 512
 
+// applicationMaxLen bounds payload.application, which a tenant chooses. It is in
+// no index, so the bound is not the btree limit of the others: it leaves room
+// for the 255 characters nova and cinder allow a metadata value, at most 1020
+// bytes in UTF-8, and refuses what neither of them can have sent.
+const applicationMaxLen = 1024
+
 var eventTypePattern = regexp.MustCompile(`^[a-z0-9_]+(\.[a-z0-9_]+)+$`)
 
 // PayloadEnvelope is the normalized payload every event carries. Collectors map
@@ -82,6 +88,10 @@ type PayloadEnvelope struct {
 	// Size is the full replacement size object, required on create and on any
 	// size-changing event. Absent means the size did not change.
 	Size map[string]any `json:"size,omitempty"`
+	// Application is the value of the metadata key the operator configured for
+	// the cloud. Absent means the application did not change, and the empty
+	// string means the resource carries no such tag.
+	Application *string `json:"application,omitempty"`
 	// Provider is free-form raw provider data, kept for debugging and audit. Core
 	// logic never reads it. The Reporting API writes size_as_reported into it,
 	// holding the value each size member arrived with that it replaced with a
@@ -107,6 +117,8 @@ func (p *PayloadEnvelope) UnmarshalJSON(data []byte) error {
 			err = json.Unmarshal(value, &p.State)
 		case "size":
 			err = json.Unmarshal(value, &p.Size)
+		case "application":
+			err = json.Unmarshal(value, &p.Application)
 		case "provider":
 			err = json.Unmarshal(value, &p.Provider)
 		default:
@@ -126,7 +138,7 @@ func (p *PayloadEnvelope) UnmarshalJSON(data []byte) error {
 // MarshalJSON encodes the named fields alongside every unknown field a previous
 // decode preserved.
 func (p PayloadEnvelope) MarshalJSON() ([]byte, error) {
-	out := make(map[string]json.RawMessage, len(p.extra)+3)
+	out := make(map[string]json.RawMessage, len(p.extra)+4)
 	for key, value := range p.extra {
 		out[key] = value
 	}
@@ -146,6 +158,11 @@ func (p PayloadEnvelope) MarshalJSON() ([]byte, error) {
 	}
 	if p.Size != nil {
 		if err := set("size", p.Size); err != nil {
+			return nil, err
+		}
+	}
+	if p.Application != nil {
+		if err := set("application", p.Application); err != nil {
 			return nil, err
 		}
 	}
@@ -239,6 +256,12 @@ func (e *Event) Validate() error {
 		if n := len(*e.Payload.State); n > stateMaxLen {
 			errs = append(errs, fmt.Errorf("payload.state: must be at most %d characters, got %d",
 				stateMaxLen, n))
+		}
+	}
+	if e.Payload.Application != nil {
+		if n := len(*e.Payload.Application); n > applicationMaxLen {
+			errs = append(errs, fmt.Errorf("payload.application: must be at most %d characters, got %d",
+				applicationMaxLen, n))
 		}
 	}
 

@@ -117,6 +117,48 @@ func TestValidateStateLength(t *testing.T) {
 	}
 }
 
+func TestValidateApplicationLength(t *testing.T) {
+	tests := []struct {
+		name        string
+		application string
+		want        string
+	}{
+		{name: "no tag", application: ""},
+		{name: "1024 bytes", application: strings.Repeat("x", 1024)},
+		{
+			name:        "1025 bytes",
+			application: strings.Repeat("x", 1025),
+			want:        "payload.application: must be at most 1024 characters, got 1025",
+		},
+		// The bound counts bytes. The longest value nova and cinder take is 255
+		// characters, which are 1020 bytes where each of them needs four.
+		{name: "255 characters of four bytes", application: strings.Repeat("\U0001F4B6", 255)},
+		{
+			name:        "257 characters of four bytes",
+			application: strings.Repeat("\U0001F4B6", 257),
+			want:        "payload.application: must be at most 1024 characters, got 1028",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := validEvent()
+			e.Payload.Application = &tc.application
+
+			// No other rule is broken, so the whole error is the one text.
+			err := e.Validate()
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("Validate() = %v, want nil", err)
+			case tc.want != "" && err == nil:
+				t.Fatalf("Validate() = nil, want %q for an application of %d bytes", tc.want, len(tc.application))
+			case tc.want != "" && err.Error() != tc.want:
+				t.Fatalf("Validate() = %q, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestValidateEventTypeLength(t *testing.T) {
 	// The pattern holds in every case, so only the length rule can refuse them.
 	tests := []struct {
@@ -366,6 +408,64 @@ func TestPayloadEnvelopeEmptyObject(t *testing.T) {
 	if p.Provider != nil {
 		t.Errorf("Provider = %v, want nil", p.Provider)
 	}
+}
+
+func TestPayloadEnvelopeApplication(t *testing.T) {
+	// An absent member and an empty one mean different things, "unchanged" and
+	// "no tag", so each has to come out of a round trip as it went in.
+	untagged, billing := "", "billing"
+	tests := []struct {
+		name string
+		raw  string
+		want *string
+		// encoded is the member as Marshal writes it, empty for none.
+		encoded string
+	}{
+		{name: "absent", raw: `{"state":"active"}`},
+		{name: "null", raw: `{"state":"active","application":null}`},
+		{name: "empty", raw: `{"state":"active","application":""}`, want: &untagged, encoded: `""`},
+		{name: "a value", raw: `{"state":"active","application":"billing"}`, want: &billing, encoded: `"billing"`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var p event.PayloadEnvelope
+			if err := json.Unmarshal([]byte(tc.raw), &p); err != nil {
+				t.Fatalf("Unmarshal() = %v, want nil", err)
+			}
+			switch {
+			case tc.want == nil && p.Application != nil:
+				t.Errorf("Application = %q, want nil", *p.Application)
+			case tc.want != nil && p.Application == nil:
+				t.Errorf("Application = nil, want %q", *tc.want)
+			case tc.want != nil && *p.Application != *tc.want:
+				t.Errorf("Application = %q, want %q", *p.Application, *tc.want)
+			}
+
+			encoded, err := json.Marshal(p)
+			if err != nil {
+				t.Fatalf("Marshal() = %v, want nil", err)
+			}
+			var out map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &out); err != nil {
+				t.Fatalf("decoding round-tripped payload: %v", err)
+			}
+			if got := string(out["application"]); got != tc.encoded {
+				t.Errorf("round-tripped application = %s, want %s in %s", got, tc.encoded, encoded)
+			}
+		})
+	}
+
+	t.Run("a number", func(t *testing.T) {
+		var p event.PayloadEnvelope
+		err := json.Unmarshal([]byte(`{"application":5}`), &p)
+		if err == nil {
+			t.Fatalf("Unmarshal() = nil, want an error, Application = %v", p.Application)
+		}
+		if want := `payload field "application": `; !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("Unmarshal() error = %v, want it to start with %q", err, want)
+		}
+	})
 }
 
 func TestPayloadEnvelopeMalformedJSON(t *testing.T) {

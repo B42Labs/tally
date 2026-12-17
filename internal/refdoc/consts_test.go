@@ -22,7 +22,7 @@ var realConstants = []struct {
 	{
 		"../core/event/event.go",
 		[]string{
-			"eventIDMaxLen", "eventTypeMaxLen", "identifierMaxLen", "stateMaxLen",
+			"eventIDMaxLen", "eventTypeMaxLen", "identifierMaxLen", "stateMaxLen", "applicationMaxLen",
 			"SourceCollector", "SourceReconciliation",
 			"CategoryCreate", "CategoryUpdate", "CategoryDelete",
 		},
