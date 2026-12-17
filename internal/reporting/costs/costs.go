@@ -3,13 +3,14 @@
 // cost snapshots of the running month the cost gauges read, what the current
 // state run of a resource was rated, which the unattached-volume report reads,
 // what a resource was rated within a window, which the instance usage report
-// reads, and the pricing model that rates a billing period, which the rates and
-// the price estimate read. Roadmap decision D1 has the engine read the reporting
-// database directly, and this is the mirror of it: tally-reporting opens the
-// engine database rather than holding a copy of what the engine billed.
-// Nothing in this package writes: queries.sql holds SELECTs alone, the pricing
-// model is read through pricing.ForPeriod over the engine's own SELECT, and the
-// connection is meant to be tally_reporting, a member of
+// reads, the egress the run of each billing period billed, which the network
+// usage report reads, and the pricing model that rates a billing period, which
+// the rates and the price estimate read. Roadmap decision D1 has the engine
+// read the reporting database directly, and this is the mirror of it:
+// tally-reporting opens the engine database rather than holding a copy of what
+// the engine billed. Nothing in this package writes: queries.sql holds SELECTs
+// alone, the pricing model is read through pricing.ForPeriod over the engine's
+// own SELECT, and the connection is meant to be tally_reporting, a member of
 // tally_reporting_reader, which engine migrations 4, 6, 7, 8 and 9 grant
 // SELECT on twelve tables and nothing else, so the database refuses a write as
 // well.
