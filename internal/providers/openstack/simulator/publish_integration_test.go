@@ -59,12 +59,19 @@ const testOutboxMax = 100_000
 // startBroker runs a RabbitMQ container for the test and returns the URL it is
 // reachable under, together with the stop that terminates it. The stop also runs
 // at the end of the test, so a test that never calls it leaves nothing behind.
+//
+// The broker keeps its data in memory. A run waits for the confirm of one
+// notification before it publishes the next, and the collector's quorum queue
+// syncs a message to disk before it confirms it. On a disk a month is therefore
+// more than 15,000 syncs in a row, which a slow one does not finish within
+// pollDeadline. No test needs the data to outlive its broker.
 func startBroker(t *testing.T) (string, func()) {
 	t.Helper()
 
 	ctx := context.Background()
 	container, err := testcontainers.Run(ctx, brokerImage,
 		testcontainers.WithExposedPorts(brokerPort),
+		testcontainers.WithTmpfs(map[string]string{"/var/lib/rabbitmq": "rw"}),
 		testcontainers.WithWaitStrategy(wait.ForLog(brokerReadyLog)),
 	)
 	stop := sync.OnceFunc(func() {
