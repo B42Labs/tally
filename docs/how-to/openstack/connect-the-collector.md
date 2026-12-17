@@ -488,6 +488,11 @@ the other collector.
    export TALLY_OSC_BUFFER_MAX_EVENTS=1000000
    ```
 
+   `TALLY_OSC_APPLICATION_KEY` stays unset here. It names the metadata key that
+   splits the cost of a project by application, and
+   [report cost by application](/how-to/openstack/report-cost-by-application)
+   sets it together with its counterpart in the clouds file.
+
 4. Set `TALLY_OSC_HTTP_PORT` to the port `/healthz`, `/readyz` and `/metrics`
    answer on, then start the collector and keep its log:
 

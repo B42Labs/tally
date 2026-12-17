@@ -4,7 +4,7 @@ description: Release the notifications the simulator held back, see the engine f
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-17 from commit d11bf92 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Book the late events as a credit note
 
@@ -67,7 +67,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```json
-   {"virtual_now":"2026-07-06T01:55:10Z","factor":0,"published":15681,"total":15777,"held":96,"holding":true,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-06T01:00:22Z","factor":0,"published":15681,"total":15777,"held":96,"holding":true,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
    `factor` 0, `published` 15681, `total` 15777, `held` 96 and `holding` true
@@ -81,7 +81,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```json
-   {"virtual_now":"2026-07-06T01:55:10Z","factor":0,"published":15681,"total":15777,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-06T01:00:22Z","factor":0,"published":15681,"total":15777,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
    The route answers with the document as it stood the moment before the
@@ -153,17 +153,17 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 read 2026-07 at 2026-12-13T21:32:49Z
-   os-sim/openstack/floating_ip/6992658c-fead-42e2-9760-16f3e8333c35: 1 late events, last received 2026-12-13T21:35:04Z
-   os-sim/openstack/floating_ip/c29ed24a-4466-41ec-a969-21793769b2b6: 1 late events, last received 2026-12-13T21:35:04Z
-   os-sim/openstack/instance/07be503e-ffc8-4ad0-9727-65e8b7a23a49: 1 late events, last received 2026-12-13T21:35:04Z
+   run 15a097cb-cfd6-4070-bf18-a0975e974803 read 2026-07 at 2026-12-17T17:25:27Z
+   os-sim/openstack/floating_ip/6992658c-fead-42e2-9760-16f3e8333c35: 1 late events, last received 2026-12-17T17:25:37Z
+   os-sim/openstack/floating_ip/c29ed24a-4466-41ec-a969-21793769b2b6: 1 late events, last received 2026-12-17T17:25:37Z
+   os-sim/openstack/instance/07be503e-ffc8-4ad0-9727-65e8b7a23a49: 1 late events, last received 2026-12-17T17:25:37Z
    ```
 
    86 more lines of the same shape follow, one per resource, and the report
    ends with these two lines:
 
    ```text
-   os-sim/openstack/volume/feb6860c-e5c7-427c-a2d2-9e091830a180: 1 late events, last received 2026-12-13T21:35:04Z
+   os-sim/openstack/volume/feb6860c-e5c7-427c-a2d2-9e091830a180: 1 late events, last received 2026-12-17T17:25:37Z
    book them with tally-engine correct --period 2026-07
    ```
 
@@ -192,7 +192,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run eb73f80e-3a3b-49dc-bd07-8810564fa603 completed as a correction of run f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 for 2026-07 with pricing model 2026-03
+   run 5b7709e6-315a-4321-9176-3de30cf6d663 completed as a correction of run 15a097cb-cfd6-4070-bf18-a0975e974803 for 2026-07 with pricing model 2026-03
    metered 883 candidates into 1385 usage records and 3642 rated records
    191 deltas and 5 adjustment deltas in 5 credit notes
    warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 0 unregistered projects
@@ -204,8 +204,9 @@ A connection error from any `go run` command means the cluster is not up, and
 
    A correction is a run of its own that names the run it corrects. It meters
    the month again in full with the finalized run's pricing model, diffs the
-   amounts against the finalized run per resource, project and dimension, and
-   stores the non-zero deltas. The finalized run stays as it is.
+   amounts against the finalized run per resource, project, dimension and
+   application, and stores the non-zero deltas. The finalized run stays as it
+   is.
 
    The counts moved because the 96 notifications changed the histories. There
    are 883 candidates rather than 879: the four new ones are resources whose
@@ -230,7 +231,7 @@ A connection error from any `go run` command means the cluster is not up, and
 2. Put the first id on the first line of your own output in place of this one:
 
    ```sh
-   export CORRECTION_ID=eb73f80e-3a3b-49dc-bd07-8810564fa603
+   export CORRECTION_ID=5b7709e6-315a-4321-9176-3de30cf6d663
    ```
 
    Every command below reads `CORRECTION_ID`.
@@ -259,7 +260,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run eb73f80e-3a3b-49dc-bd07-8810564fa603 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-notes
+   run 5b7709e6-315a-4321-9176-3de30cf6d663 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-notes
    wrote run.json and 5 credit notes
    wrote kickbacks.json with 1 kickback deltas
    ```
@@ -322,7 +323,7 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```json
    {
-     "corrects_run_id": "f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68",
+     "corrects_run_id": "15a097cb-cfd6-4070-bf18-a0975e974803",
      "items": 35,
      "base_delta": -484.61,
      "adjustments": [
@@ -330,7 +331,7 @@ A connection error from any `go run` command means the cluster is not up, and
          "type": "discount",
          "relation_type": "managed_by",
          "relation_target": "cloudhouse",
-         "relation_id": "aa47dc6f-ec57-4034-a33e-add38b202811",
+         "relation_id": "ce7109ed-0e35-416f-a641-42815ad927c6",
          "scope": "all",
          "rate": 0.150000,
          "old": -75.00,
@@ -341,7 +342,7 @@ A connection error from any `go run` command means the cluster is not up, and
          "type": "kickback",
          "relation_type": "managed_by",
          "relation_target": "cloudhouse",
-         "relation_id": "aa47dc6f-ec57-4034-a33e-add38b202811",
+         "relation_id": "ce7109ed-0e35-416f-a641-42815ad927c6",
          "scope": "all",
          "rate": 0.100000,
          "old": 42.50,
@@ -375,6 +376,7 @@ A connection error from any `go run` command means the cluster is not up, and
      "resource_type": "instance",
      "resource_id": "09b24542-f402-45b9-b78c-493f487d3ec2",
      "platform": "openstack",
+     "application": "untagged",
      "dimensions": {
        "disk_gb": {
          "old": 23.66,
@@ -437,9 +439,9 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```json
    {
-     "run_id": "eb73f80e-3a3b-49dc-bd07-8810564fa603",
+     "run_id": "5b7709e6-315a-4321-9176-3de30cf6d663",
      "kind": "correction",
-     "corrects_run_id": "f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68",
+     "corrects_run_id": "15a097cb-cfd6-4070-bf18-a0975e974803",
      "period_from": "2026-07-01T00:00:00Z",
      "period_to": "2026-08-01T00:00:00Z",
      "beneficiaries": [
@@ -452,7 +454,7 @@ A connection error from any `go run` command means the cluster is not up, and
            {
              "cloud": "os-sim",
              "project_id": "10e287d5788957a2a331cabd1b5dccdf",
-             "relation_id": "aa47dc6f-ec57-4034-a33e-add38b202811",
+             "relation_id": "ce7109ed-0e35-416f-a641-42815ad927c6",
              "scope": "all",
              "rate": 0.100000,
              "base": -411.91,
@@ -480,7 +482,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   correction run eb73f80e-3a3b-49dc-bd07-8810564fa603 finalized for 2026-07
+   correction run 5b7709e6-315a-4321-9176-3de30cf6d663 finalized for 2026-07
    ```
 
    The line has to match with your own correction id in it. A correction closes
@@ -493,12 +495,12 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   2026-07 finalized finalized_run=f8b61a6e-c6cf-4fd6-a8d7-7fc04aa17b68 finalized_at=2026-12-13T21:33:14Z
-   2026-11 grace
+   2026-07 finalized finalized_run=15a097cb-cfd6-4070-bf18-a0975e974803 finalized_at=2026-12-17T17:25:31Z
    ```
 
    `finalized_run` still names `RUN_ID`, the regular run that closed the month,
-   and not the correction. `finalized_at` and the `2026-11` line are your own.
+   and not the correction. `finalized_at` is your own, and so are the further
+   months the tick may have listed.
 
 3. Ask the month what arrived late once more:
 
@@ -507,7 +509,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run eb73f80e-3a3b-49dc-bd07-8810564fa603 read 2026-07 at 2026-12-13T21:35:20Z
+   run 5b7709e6-315a-4321-9176-3de30cf6d663 read 2026-07 at 2026-12-17T17:25:50Z
    no events arrived later
    ```
 

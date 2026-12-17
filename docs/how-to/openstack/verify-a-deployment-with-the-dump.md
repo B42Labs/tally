@@ -130,7 +130,32 @@ it, and compares that against the entries the mapping table carries.
    octavia payload names no `listeners` and no `pools` on any release, so
    neither is a member to look for.
 
-3. Compare the deliveries against the recorded samples under
+3. Where the collector is to record an application, check that the payloads of
+   instances and volumes carry `metadata`, which the value of
+   `TALLY_OSC_APPLICATION_KEY` is read from. Nova prints an object, cinder a
+   list of objects with a `key` and a `value`, and both are empty for a resource
+   without metadata:
+
+   ```sh
+   jq -c 'select(.event_type == "compute.instance.create.end" or .event_type == "volume.create.end")
+     | {event_type, metadata: .payload.metadata}' dump.jsonl
+   ```
+
+   ```json
+   {"event_type":"compute.instance.create.end","metadata":{}}
+   {"event_type":"volume.create.end","metadata":[]}
+   ```
+
+   A `null` is a release that publishes no metadata, and a cloud on it learns an
+   application from its syncs alone.
+
+   The dump prints `[redacted]` in place of the value of a nova key whose name
+   contains `password`, `token`, `secret` or `connection_info`, and the collector
+   records the value all the same.
+   [Report cost by application](/how-to/openstack/report-cost-by-application)
+   lists the keys a cloud uses and sets one.
+
+4. Compare the deliveries against the recorded samples under
    [`internal/providers/openstack/testdata/golden/`](https://github.com/B42Labs/tally/tree/main/internal/providers/openstack/testdata/golden/),
    whose `notifications` hold one recorded envelope each and whose `events`
    hold the event each envelope maps to. Where the deployment diverges, edit

@@ -31,7 +31,7 @@ the concept declares billing-critical (collector outage, schema drift, reconcili
 service module (SQL against `events` / `current_resources`).
 
 ```
-GET /api/v1/stats/resources?group_by=cloud,resource_type[,state|platform|project_id]&at=<ts>
+GET /api/v1/stats/resources?group_by=cloud,resource_type[,state|platform|project_id|application]&at=<ts>
     → counts from the projection (at=now) or — when `at` is historic — from a timeline
       replay is NOT attempted; historic `at` returns 501 in this phase (documented; the
       engine's usage records answer historic questions in Phase 3)

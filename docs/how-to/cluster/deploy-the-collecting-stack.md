@@ -175,6 +175,10 @@ replaces the add-on and the deploy steps.
    TALLY_OSC_EXCHANGES=nova,neutron,openstack,glance,octavia
    ```
 
+   `TALLY_OSC_APPLICATION_KEY` ships empty, which records no application.
+   [Report cost by application](/how-to/openstack/report-cost-by-application)
+   sets it together with the `application_key` of the next section.
+
    The [collector settings](/reference/configuration/tally-openstack-collector)
    page lists every variable. The broker URL and the ingest token are not
    among the lines of this file: both are Secrets, and the header of the file
@@ -201,7 +205,9 @@ replaces the add-on and the deploy steps.
    `secrets/clouds.yaml` that the Reporting API authenticates with, which
    [write the secrets](#write-the-secrets) fills. Set `include_octavia: true`
    when `TALLY_OSC_EXCHANGES` lists `octavia`, so the sync lists the load
-   balancers the events book.
+   balancers the events book. A third setting, `application_key`, belongs to a
+   deployment that sets `TALLY_OSC_APPLICATION_KEY` and has to name the same
+   metadata key. Leave the line out otherwise: an empty value fails every sync.
 
 2. Keep the `cloud` and the `os_cloud` line at their indentation, unquoted and
    with no comment after the value, because `make prod-up` reads the two lines
@@ -375,10 +381,19 @@ replaces the add-on and the deploy steps.
    [pod/tally-migrate-twtkd/reporting] applied migration 11
    [pod/tally-migrate-twtkd/reporting] applied migration 12
    [pod/tally-migrate-twtkd/reporting] applied migration 13
+   [pod/tally-migrate-twtkd/reporting] applied migration 14
+   [pod/tally-migrate-twtkd/reporting] applied migration 15
+   [pod/tally-migrate-twtkd/reporting] applied migration 16
    [pod/tally-migrate-twtkd/engine] applied migration 1
    [pod/tally-migrate-twtkd/engine] applied migration 2
    [pod/tally-migrate-twtkd/engine] applied migration 3
    [pod/tally-migrate-twtkd/engine] applied migration 4
+   [pod/tally-migrate-twtkd/engine] applied migration 5
+   [pod/tally-migrate-twtkd/engine] applied migration 6
+   [pod/tally-migrate-twtkd/engine] applied migration 7
+   [pod/tally-migrate-twtkd/engine] applied migration 8
+   [pod/tally-migrate-twtkd/engine] applied migration 9
+   [pod/tally-migrate-twtkd/engine] applied migration 10
    [pod/tally-migrate-twtkd/reporting-role] created the login role tally_reporting
    [pod/tally-migrate-twtkd/console-role] created the login role tally_console
    deployment "reporting-api" successfully rolled out

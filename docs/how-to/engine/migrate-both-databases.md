@@ -47,6 +47,8 @@ an operator runs by hand for a rollback or a repair.
   somewhere to put a dump, for the rollback below. Neither CLI copies anything
   before it drops, and a rollback drops what every migration above the target
   created.
+- `curl`, and the shared internal token of the Reporting API in
+  `TALLY_REPORTING_INTERNAL_TOKEN`, for the projection rebuild below.
 - A `~/.pgpass` at mode `0600` with one line per database:
   `db.internal:5432:tally_engine:tally:<password>` and the same for
   `tally_reporting`. The `psql`, `pg_dump` and `pg_restore` calls below
@@ -74,24 +76,30 @@ an operator runs by hand for a rollback or a repair.
    applied migration 13
    applied migration 14
    applied migration 15
+   applied migration 16
    ```
 
    A chain already at its head answers `nothing to apply`.
 
-   The chain goes before the image that expects it. Migration 15 takes the
-   reporting database to the version a Reporting API built from this tree
-   requires, and that build's readiness check refuses a database below it, so
-   rolling the image first leaves the new pods out of rotation until this
+   The chain goes before the image that expects it. Reporting migration 16
+   takes the reporting database to the version a Reporting API built from this
+   tree requires, and that build's readiness check refuses a database below it,
+   so rolling the image first leaves the new pods out of rotation until this
    command has run.
 
    Two of the migrations add what the Reporting API fills after the upgrade.
-   Migration 14 adds `state_since` to the projection empty, and the first start
-   fills it, as
+   Reporting migration 14 adds `state_since` to the projection empty, and the
+   first start fills it, as
    [report unattached volumes](/how-to/observability/report-unattached-volumes#wait-for-state-since)
-   shows. Migration 15 creates the two tables of the daily instance
+   shows. Reporting migration 15 creates the two tables of the daily instance
    measurement, and a Reporting API with `TALLY_REPORTING_VM_URL` set measures
    the days of its report window into them, as
    [report idle and oversized instances](/how-to/observability/report-idle-and-oversized-instances)
+   shows.
+
+   Reporting migration 16 adds `application` to the projection. Every row reads
+   `untagged`, which holds until a metadata key is set for its cloud, as
+   [report cost by application](/how-to/openstack/report-cost-by-application)
    shows.
 
 2. Point the engine at its own database and apply the engine chain:
@@ -109,7 +117,12 @@ an operator runs by hand for a rollback or a repair.
    applied migration 7
    applied migration 8
    applied migration 9
+   applied migration 10
    ```
+
+   Engine migration 10 adds `application` to the usage records and the
+   correction deltas. The rows stored before it read `untagged`, those of
+   finalized runs included.
 
 3. Create or update the console's login role. Write a password into a file only
    you can read, and pass the file to `ensure-console-role`:
@@ -132,7 +145,7 @@ an operator runs by hand for a rollback or a repair.
    The role is a member of `tally_console_reader`, which engine migration 3
    creates. The subcommand refuses a database below the chain's head before it
    creates anything, with
-   `the database is on schema version 3, this build needs 9: run tally-engine migrate`
+   `the database is on schema version 3, this build needs 10: run tally-engine migrate`
    on a database at version 3.
 
 4. Create or update the Reporting API's login role the same way, with a
@@ -150,23 +163,56 @@ an operator runs by hand for a rollback or a repair.
    Later runs print `updated the login role tally_reporting`, and the password
    follows the rules of the console's. The role is a member of
    `tally_reporting_reader`, which engine migration 4 creates and grants
-   `SELECT` on the seven tables a run's rated cost is read from. Migration 6
-   grants it `SELECT` on the two tables the cost of the running month is read
-   from, `cost_snapshots` and `cost_snapshot_totals`, migration 7 on
-   `cost_snapshot_resources`, which the unattached-volume report reads,
-   migration 8 on `pricing_models`, which the rates and the price estimate of
-   the Reporting API read, and migration 9 on `cost_snapshot_records`, which the
-   instance usage report reads. Keep the file: the Reporting API's `TALLY_REPORTING_ENGINE_DB_URL` carries the same
+   `SELECT` on the seven tables a run's rated cost is read from. Engine
+   migration 6 grants it `SELECT` on the two tables the cost of the running
+   month is read from, `cost_snapshots` and `cost_snapshot_totals`, engine
+   migration 7 on `cost_snapshot_resources`, which the unattached-volume report
+   reads, engine migration 8 on `pricing_models`, which the rates and the price
+   estimate of the Reporting API read, and engine migration 9 on
+   `cost_snapshot_records`, which the instance usage report reads. Keep the
+   file: the Reporting API's `TALLY_REPORTING_ENGINE_DB_URL` carries the same
    password, as the
    [Reporting API settings](/reference/configuration/tally-reporting) page
    describes.
 
+## Roll out the services after the chains
+
+The order below belongs to the release that brings reporting migration 16 and
+engine migration 10. Every document its engine writes names an application on
+each line, `untagged` included, and the previous release refuses to read such a
+document.
+
+1. Apply both chains, as above. The services of the previous release go on
+   working on the newer schema.
+
+2. Roll out the Reporting API and the console. For a run of the new engine, the
+   previous Reporting API answers the costs and every document 500 with
+   `the rated cost could not be read`. The previous console answers the JSON
+   file of a statement, `run.json` and `kickbacks.json` 503, and its run page
+   shows `the export refuses this run` in place of the files and the settlement.
+
+3. Roll out the engine, and update every `tally-engine` that runs outside the
+   cluster. An `export` of the previous release refuses the documents as well.
+
+4. Set the metadata key last, as
+   [report cost by application](/how-to/openstack/report-cost-by-application)
+   shows. A Reporting API of the previous release refuses the setting with
+   `unknown setting "application_key"`, which fails every sync of the cloud.
+   A month the previous engine finalized while events already named
+   applications holds its amounts under `untagged`, so its next correction
+   credits them there and debits them under the applications.
+
+The prod overlay rolls the services of one release in one apply, so
+`make prod-up` covers steps 1 to 3. Start it once the hourly `tally-engine` tick
+has finished, so the next tick finds the new Reporting API and console, and set
+the key in a `make prod-up` of its own afterwards.
+
 ## When an apply fails
 
-1. Migration 9 builds `idx_events_received` one chunk at a time and therefore
-   outside a transaction, so a build that is interrupted leaves the chunks it
-   finished indexed with the migration unrecorded, and the rerun fails on the
-   index that is already there. Drop it and apply the chain again:
+1. Reporting migration 9 builds `idx_events_received` one chunk at a time and
+   therefore outside a transaction, so a build that is interrupted leaves the
+   chunks it finished indexed with the migration unrecorded, and the rerun
+   fails on the index that is already there. Drop it and apply the chain again:
 
    ```sh
    psql 'postgres://tally@db.internal:5432/tally_reporting?sslmode=require' \
@@ -174,22 +220,41 @@ an operator runs by hand for a rollback or a repair.
    tally-reporting-admin migrate
    ```
 
-2. Migration 10 aborts by design in two ways. It counts the rows under the
-   reserved `meta` and `partner` platforms first and refuses a database that
-   holds any, naming them; which real cloud such a row belonged to is the
-   operator's to decide, so the chain waits until they are corrected. It then
-   adds its constraints under `SET LOCAL lock_timeout = '3s'`, and a failure
-   naming the lock is a run that queued behind a reader of `projects` or
-   `current_resources` — a metering run holds one for its whole length. That
+2. Reporting migration 10 aborts by design in two ways. It counts the rows
+   under the reserved `meta` and `partner` platforms first and refuses a
+   database that holds any, naming them; which real cloud such a row belonged
+   to is the operator's to decide, so the chain waits until they are corrected.
+   It then adds its constraints under `SET LOCAL lock_timeout = '3s'`, and a
+   failure naming the lock is a run that queued behind a reader of `projects`
+   or `current_resources`: a metering run holds one for its whole length. That
    one is rerun once the reader is gone, off the hour the CronJob fires on.
+
+3. Reporting migrations 11, 14 and 16 change `current_resources` under the same
+   three seconds. A failure naming the lock is rerun the same way.
+
+4. Engine migration 10 sets no such limit. It waits for a run that is writing
+   its records, so apply the engine chain off the hour as well.
 
 ## Roll a chain back
 
 A rollback runs the `Down` direction of every migration above the target, and
-those directions drop what their `Up` created. `tally-engine migrate-down-to 1`
-first runs the down of `migrations/engine/0009_cost_snapshot_records.sql`, which
-drops `cost_snapshot_records`: what each stretch of usage of the live instances
-cost in its month so far. It then runs the down of
+those directions drop what their `Up` created.
+
+`tally-engine migrate-down-to 1` first runs the down of
+`migrations/engine/0010_application.sql`, which drops `application` from
+`usage_records` and `correction_deltas`. The `migrate` that follows adds both
+columns back with `untagged` in every row, and the block in step 2 does not
+restore what they held. The amounts and the stored documents keep their
+content, so a statement of such a run names its applications while its rated
+records, its deltas and the CSV files read `untagged`. The next correction of a
+month finalized before the rollback credits the amounts of the tagged resources
+under `untagged` and debits them under their applications. The rows of a
+finalized run cannot be written again, so only a restore of the whole dump
+brings the column back; an open month gets it from a new run.
+
+It then runs the down of `migrations/engine/0009_cost_snapshot_records.sql`,
+which drops `cost_snapshot_records`: what each stretch of usage of the live
+instances cost in its month so far. It then runs the down of
 `migrations/engine/0008_reporting_reader_pricing_models.sql`, which revokes
 the Reporting API's read of `pricing_models`, and drops nothing. It then runs
 the down of `migrations/engine/0007_cost_snapshot_resources.sql`, which drops
@@ -301,6 +366,7 @@ says the rows are gone. The dump taken first is what they come back from.
    ```text
    cronjob.batch/tally-engine patched
    a tick is still there (tally-engine-29354280); waiting at 2026-07-09T14:22:00Z
+   rolled back migration 10
    rolled back migration 9
    rolled back migration 8
    rolled back migration 7
@@ -317,6 +383,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 7
    applied migration 8
    applied migration 9
+   applied migration 10
    cronjob.batch/tally-engine patched
    ```
 
@@ -398,6 +465,7 @@ says the rows are gone. The dump taken first is what they come back from.
    cronjob.batch/tally-engine patched
    deployment.apps/reporting-api scaled
    pod/reporting-api-7d9f4c8b5c-2xk9v condition met
+   rolled back migration 16
    rolled back migration 15
    rolled back migration 14
    rolled back migration 13
@@ -410,6 +478,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 13
    applied migration 14
    applied migration 15
+   applied migration 16
    deployment.apps/reporting-api scaled
    cronjob.batch/tally-engine patched
    ```
@@ -417,13 +486,13 @@ says the rows are gone. The dump taken first is what they come back from.
    The replica count is read before the scale to zero rather than written into
    the block, so the Deployment comes back at the count it ran at, and the
    `trap` is what puts it and the schedule back. Every path out of the block
-   runs it, including the one that matters most: the down of migration 10 drops
-   its constraints under the same three-second `lock_timeout` the previous
-   section describes, so an abort there is routine rather than exceptional, and
-   without the trap it would leave ingest refused, the query API down and
-   metering stopped until somebody noticed. Each restoring command carries its
-   own message, because a `set -e` that fired once would otherwise stop the
-   second one from being tried.
+   runs it, including the one that matters most: the down of reporting migration
+   10 drops its constraints under the same three-second `lock_timeout`
+   [when an apply fails](#when-an-apply-fails) describes, so an abort there is
+   routine rather than exceptional, and without the trap it would leave ingest
+   refused, the query API down and metering stopped until somebody noticed.
+   Each restoring command carries its own message, because a `set -e` that
+   fired once would otherwise stop the second one from being tried.
 
    The block waits for the pod to be gone rather than for `rollout status`,
    which reads a Deployment's replica counts: the ReplicaSet controller stops
@@ -474,13 +543,21 @@ says the rows are gone. The dump taken first is what they come back from.
    `tally-reporting-admin measure-instance-usage` over the range, while
    VictoriaMetrics still holds their samples.
 
+   The down of `migrations/reporting/0016_current_resources_application.sql`
+   drops `application` from the projection, and the `migrate` after it adds it
+   back with `untagged` in every row. After the block above, the pass that fills
+   `state_since` reads the applications from the events again. A rollback to 14
+   or 15 keeps `state_since`, so that pass skips every row, and
+   [rebuild the projection](#rebuild-the-projection) is what names the
+   applications.
+
    The `migrate-status` check refuses a chain that is not at its head, because
    a rerun of a block that stopped would lose the names. Each down commits on
-   its own, so a down of 10 that aborts leaves 15, 14, 13, 12 and 11 rolled back,
-   and `migrate-down-to` reports a `partial migration error` without a
-   `rolled back migration` line. `size-names.dump` is then the only copy of the
-   names, and a rerun would write both dumps over from the rolled-back
-   database. Finish a block that stopped in `migrate-down-to` or after it by
+   its own, so a down of reporting migration 10 that aborts leaves 16, 15, 14,
+   13, 12 and 11 rolled back, and `migrate-down-to` reports a
+   `partial migration error` without a `rolled back migration` line.
+   `size-names.dump` is then the only copy of the names, and a rerun would write
+   both dumps over from the rolled-back database. Finish a block that stopped in `migrate-down-to` or after it by
    running it again without the check and the two `pg_dump` commands, so the
    `pg_restore` reads the dump the stopped run wrote. That includes a stop in
    the `pg_restore` itself, which leaves the chain at its head and passes the
@@ -502,6 +579,69 @@ says the rows are gone. The dump taken first is what they come back from.
    --yes: rolling back drops the data of every migration above the target
    ```
 
+## Roll the services back
+
+The steps below take a deployment from the release that records applications
+back to the one before it. Both chains stay at their heads, because the services
+of the previous release work on the newer schema.
+
+1. Remove `application_key` from every entry of the clouds file and restart the
+   Reporting API before you roll it back. The previous release refuses the
+   setting, and every sync of that cloud fails until the line is gone. The
+   collector's `TALLY_OSC_APPLICATION_KEY` can stay: the previous collector
+   ignores it, and the previous Reporting API stores the applications with the
+   events and reports none.
+
+2. Roll back the engine, and the Reporting API and the console after it.
+
+3. Run every open month again with the engine you rolled back to, as in
+   [run a period](/how-to/engine/run-a-period). The previous release refuses the
+   documents of a run the newer engine wrote, and the new run replaces them. The
+   documents of a finalized month are immutable, so they stay unreadable for the
+   costs and the documents of the Reporting API, for the console's JSON files
+   and the settlement on its run page, and for `tally-engine export` until the
+   services are upgraded again.
+
+4. After that upgrade, [rebuild the projection](#rebuild-the-projection). The
+   previous Reporting API does not write `application`: a resource it saw first
+   reads `untagged`, and one that changed its tag keeps the old name, until the
+   next event or sync names the application.
+
+## Rebuild the projection
+
+A rebuild replays the events of every resource it selects into the projection,
+which names the applications of rows that lost or missed them. Bills do not
+depend on it: the engine reads the events.
+
+1. With every Reporting API pod at the release that records applications, and
+   before the next sync runs, rebuild the two resource types that carry one:
+
+   ```sh
+   for type in instance volume; do
+     curl -sS -X POST \
+       -H "Authorization: Bearer $TALLY_REPORTING_INTERNAL_TOKEN" \
+       -H 'Content-Type: application/json' \
+       -d "{\"resource_type\": \"$type\"}" \
+       https://tally-reporting.internal/internal/projection/rebuild
+   done
+   ```
+
+   ```json
+   {"rebuilt":1250}
+   {"rebuilt":842}
+   ```
+
+   A sync that runs first books one `refreshed` correction for every tagged
+   resource instead.
+
+2. A rebuild that does not finish within 45 seconds is answered 500 with
+   `the projection could not be rebuilt` and keeps the rows it got to. Add the
+   member `cloud` to the body and rebuild one cloud at a time:
+
+   ```json
+   {"cloud": "os-prod-eu1", "resource_type": "instance"}
+   ```
+
 ## Check the result
 
 1. Ask each chain what its database carries. Every migration of the chain gets
@@ -513,8 +653,8 @@ says the rows are gone. The dump taken first is what they come back from.
    ```
 
    ```text
-   migration 14 applied
    migration 15 applied
+   migration 16 applied
    migration 1 applied
    migration 2 applied
    migration 3 applied
@@ -524,6 +664,7 @@ says the rows are gone. The dump taken first is what they come back from.
    migration 7 applied
    migration 8 applied
    migration 9 applied
+   migration 10 applied
    ```
 
 2. A rollback prints one `rolled back migration <n>` line per migration it

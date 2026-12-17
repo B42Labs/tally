@@ -110,6 +110,21 @@ correction is held against, and what it leaves the month with, is in
    run.json
    ```
 
+   A note can add up to 0.00. A late event that only moves usage from one
+   [application](/how-to/openstack/report-cost-by-application) to another is a
+   credit under the first and a debit under the second
+   ([corrections](/explanation/billing-period-lifecycle-and-corrections#corrections)).
+   Read the line items for what moved:
+
+   ```sh
+   jq -c '{total, line_items: [.line_items[] | {resource_id, application, total}]}' \
+     './2026-07/notes/credit-note-os-prod-eu1%2F9c4a1b2d3e4f5061728394a5b6c7d8e9.json'
+   ```
+
+   ```json
+   {"total":0.00,"line_items":[{"resource_id":"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d","application":"billing-api","total":41.30},{"resource_id":"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d","application":"untagged","total":-41.30}]}
+   ```
+
 3. An `--out` that already holds files is refused, and nothing is written:
 
    ```text

@@ -56,6 +56,9 @@ Tally sit together.
 - [Meter volume backups and snapshots](/how-to/openstack/meter-volume-backups-and-snapshots)
   upgrades a deployment to the release that books cinder's volume snapshots
   and backups, and has a sync book the ones a cloud already holds.
+- [Report cost by application](/how-to/openstack/report-cost-by-application)
+  names the metadata key that carries the application of an instance or a
+  volume, and reads the cost of every project per application.
 
 ### Engine
 

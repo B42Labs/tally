@@ -4,7 +4,7 @@ description: Point the metering engine at the month lesson 2 ingested, import a 
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-13 from commit a357955 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-17 from commit d11bf92 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
 
 # Meter and rate your first month
 
@@ -112,7 +112,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   2026-03 valid_from=2026-03-01T00:00:00Z currency=EUR imported_at=2026-12-13T21:28:57Z
+   2026-03 valid_from=2026-03-01T00:00:00Z currency=EUR imported_at=2026-12-17T17:25:12Z
    ```
 
    The version, `valid_from` and `currency=EUR` have to match. `imported_at` is
@@ -140,7 +140,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   run bb9d26a2-7355-4bca-8384-cedca856ffe1 completed for 2026-07 with pricing model 2026-03
+   run 49d17c1f-c6df-446e-ba29-8017d1e973b0 completed for 2026-07 with pricing model 2026-03
    metered 879 candidates into 1313 usage records, 3447 rated records and 6 project statements
    warnings recorded in runs.stats: 31 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 6 unregistered projects
    ```
@@ -156,7 +156,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
 2. Put the id from the first line of your own output in place of this one:
 
    ```sh
-   export RUN_ID=bb9d26a2-7355-4bca-8384-cedca856ffe1
+   export RUN_ID=49d17c1f-c6df-446e-ba29-8017d1e973b0
    ```
 
    Every command below reads `RUN_ID`.
@@ -224,7 +224,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   run bb9d26a2-7355-4bca-8384-cedca856ffe1 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07
+   run 49d17c1f-c6df-446e-ba29-8017d1e973b0 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07
    wrote run.json and 6 statements
    wrote kickbacks.json with 0 kickbacks
    ```
@@ -278,7 +278,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
      ],
      "candidates": 879,
      "statements": 6,
-     "snapshot_at": "2026-12-13T21:29:00.943759Z",
+     "snapshot_at": "2026-12-17T17:25:13.353448Z",
      "rated_records": 3447,
      "usage_records": 1313,
      "metering_warnings": [
@@ -381,8 +381,10 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    316
    ```
 
-   The count has to match. There is one line item per resource the project is
-   billed for: 166 instances, 146 volumes and 4 floating IPs on this statement.
+   The count has to match. There is one line item per resource and application
+   the project is billed for. The simulated cloud tags nothing, so that is one
+   per resource: 166 instances, 146 volumes and 4 floating IPs on this
+   statement.
    Images and load balancers carry no line item at all, because the model
    prices neither.
 
@@ -397,6 +399,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
      "resource_type": "floating_ip",
      "resource_id": "9aca6b44-4a7f-4c45-b4fc-074281931c58",
      "platform": "openstack",
+     "application": "untagged",
      "description": "floating_ip 9aca6b44-4a7f-4c45-b4fc-074281931c58",
      "periods": [
        {
@@ -421,7 +424,8 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    here at four decimal places, `cost` what each dimension cost and their
    `total` at two places, and `state_modifier` the factor the state is billed
    at, 1.0000 for `active`. `hours` 563.57 is how long the address existed
-   within the month. The whole document has to match.
+   within the month. `application` is `untagged` for a resource that names
+   none. The whole document has to match.
 
 4. Read the first instance line item:
 
@@ -434,6 +438,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
      "resource_type": "instance",
      "resource_id": "01775514-2a32-4ba5-8b1e-4e2aeac85b8c",
      "platform": "openstack",
+     "application": "untagged",
      "description": "c1.large instance",
      "periods": [
        {

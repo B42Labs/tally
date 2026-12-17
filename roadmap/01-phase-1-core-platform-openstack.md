@@ -141,9 +141,10 @@ WP1.1 scaffolding ─▶ WP1.2 core library ─▶ WP1.3 API skeleton+DB ─▶ 
 
 ```go
 type PayloadEnvelope struct {
-	State    *string        `json:"state,omitempty"`    // resource state AT/AFTER the event
-	Size     map[string]any `json:"size,omitempty"`     // full-replacement size object
-	Provider map[string]any `json:"provider,omitempty"` // raw provider data (audit only)
+	State       *string        `json:"state,omitempty"`       // resource state AT/AFTER the event
+	Size        map[string]any `json:"size,omitempty"`        // full-replacement size object
+	Application *string        `json:"application,omitempty"` // tag value; absent = unchanged, "" = no such tag
+	Provider    map[string]any `json:"provider,omitempty"`    // raw provider data (audit only)
 	// unknown extra fields are preserved on round-trip (custom (Un)MarshalJSON)
 }
 
@@ -193,11 +194,12 @@ func SyntheticEventID(syncRunID, cloud, resourceType, resourceID, kind string) s
 
 ```go
 type Interval struct {
-	Start     time.Time      // inclusive
-	End       *time.Time     // exclusive; nil = open (resource still in this config)
-	State     string
-	Size      map[string]any
-	ProjectID string
+	Start       time.Time      // inclusive
+	End         *time.Time     // exclusive; nil = open (resource still in this config)
+	State       string
+	Size        map[string]any
+	ProjectID   string
+	Application string         // name the resource is reported under; "untagged" when it names none
 }
 
 type Timeline struct {
@@ -209,7 +211,7 @@ type Timeline struct {
 
 func Build(events []event.Stored) Timeline {
 	// 1. sort by (timestamp, received_at, event_id)
-	// 2. fold: track (state, size, project_id); on billable changes (deep-compare size)
+	// 2. fold: track (state, size, project_id, application); on billable changes (deep-compare size)
 	//    close the current interval and open a new one at e.Timestamp
 	// 3. DELETE closes the last interval at e.Timestamp and sets DeletedAt
 	//    (state "deleted" produces no interval — deleted resources accrue nothing)
@@ -368,6 +370,13 @@ CREATE TABLE sync_runs (
     stats        JSONB NOT NULL DEFAULT '{}'       -- {created: n, updated: n, deleted: n, errors: [..]}
 );
 CREATE INDEX idx_sync_runs_cloud ON sync_runs (cloud, started_at DESC);
+```
+
+Migration 0016 adds the application a resource is reported under (conventions §4.1). The column is
+in no index, because its value may be 1024 bytes long:
+
+```sql
+ALTER TABLE current_resources ADD COLUMN application TEXT NOT NULL DEFAULT 'untagged';
 ```
 
 Also: `GET /healthz`, `GET /readyz` (readiness = DB reachable; liveness = unhealthy-for >
@@ -597,7 +606,8 @@ GET /api/v1/resources/{cloud}/{resource_type}/{resource_id}/lifecycle
     → { "resource": {...projection row...},
         "events":   [...ordered history...],
         "intervals": [ {"from": "...", "to": "...|null", "state": "...",
-                        "size": {...}, "project_id": "..."} ],   // timeline.Build() output
+                        "size": {...}, "project_id": "...",
+                        "application": "..."} ],                 // timeline.Build() output
         "warnings": [] }
 
 GET /api/v1/resources?cloud=&platform=&project_id=&resource_type=&state=&status=active|deleted|all&limit=&cursor=
@@ -673,6 +683,7 @@ clouds:
     adapter_config:
       os_cloud: os-prod-eu1        # entry name in clouds.yaml (resolved via gophercloud/utils)
       include_octavia: false
+      application_key: app         # optional metadata key; the same one as TALLY_OSC_APPLICATION_KEY
 ```
 
 Adapter interface:
@@ -686,6 +697,7 @@ type ObservedResource struct {
 	Size         map[string]any
 	CreatedAt    *time.Time     // real creation time if the API exposes it
 	DeletedAt    *time.Time     // set only for resources reported as deleted
+	Application  *string        // value under application_key; nil = not observed, "" = no such tag
 }
 
 type Adapter interface {
@@ -717,7 +729,7 @@ func sync(ctx context.Context, cloudCfg CloudConfig) (SyncStats, error) {
 	for key, obs := range observed {
 		if obs.DeletedAt != nil { // platform reports real deletion
 			if row, ok := db[key]; ok && row.State != "deleted" {
-				synthetic = append(synthetic, ev("sync.delete", obs.DeletedAt, "deleted", nil))
+				synthetic = append(synthetic, ev("sync.delete", obs.DeletedAt, "deleted", nil, nil))
 			}
 			continue
 		}
@@ -725,14 +737,14 @@ func sync(ctx context.Context, cloudCfg CloudConfig) (SyncStats, error) {
 		switch {
 		case !ok || row.State == "deleted": // missed create (or resurrection)
 			synthetic = append(synthetic, ev("sync.create",
-				coalesce(obs.CreatedAt, now()), obs.State, obs.Size))
-		case changed(row, obs): // state, size, or project_id differ
-			synthetic = append(synthetic, ev("sync.update", now(), obs.State, obs.Size))
+				coalesce(obs.CreatedAt, now()), obs.State, obs.Size, obs.Application))
+		case changed(row, obs): // state, size, project_id, or an observed application differ
+			synthetic = append(synthetic, ev("sync.update", now(), obs.State, obs.Size, obs.Application))
 		}
 	}
 	for key, row := range db { // in DB, not observed → missed delete
 		if row.State != "deleted" && !observedLive[key] {
-			synthetic = append(synthetic, ev("sync.delete", now(), "deleted", nil))
+			synthetic = append(synthetic, ev("sync.delete", now(), "deleted", nil, nil))
 		}
 	}
 	ingest.Ingest(ctx, tx, synthetic, ingest.SourceReconciliation) // normal pipeline: dedup + projection
@@ -836,6 +848,11 @@ types are counted and skipped). `resource_id` ← `payload.instance_id` / `volum
 vm_state → tally state map: `active→active`, `stopped→shutoff`, `shelved_offloaded→shelved`,
 `paused→paused`, `suspended→suspended`, `error→error`.
 
+Instance and volume events other than deletes also carry `payload.application`: the value under
+the key `TALLY_OSC_APPLICATION_KEY` names in the payload's `metadata`, which nova sends as an object
+and cinder as a list of `{"key": …, "value": …}` objects. Metadata without the key gives `""`, and
+an absent `metadata` leaves the member out. Every other type carries no application.
+
 > ⚠️ Exact oslo notification names/payloads vary by OpenStack release, and exchange/topic
 > names depend on deployment configuration (`control_exchange`, `notification_topics`). The
 > mapping table is **data**, not code — verifying it (and the exchange/queue bindings) against
@@ -846,7 +863,8 @@ vm_state → tally state map: `active→active`, `stopped→shutoff`, `shelved_o
 
 **Config**: `TALLY_OSC_AMQP_URL` (RabbitMQ), `TALLY_OSC_EXCHANGES`, `TALLY_OSC_TOPICS`,
 `TALLY_OSC_CLOUD`, `TALLY_OSC_REPORTING_URL`, `TALLY_OSC_TOKEN`, `TALLY_OSC_BUFFER_PATH`,
-`TALLY_OSC_BATCH_MAX=500`, `TALLY_OSC_FLUSH_INTERVAL_S=5`, `TALLY_OSC_BUFFER_MAX_EVENTS`.
+`TALLY_OSC_BATCH_MAX=500`, `TALLY_OSC_FLUSH_INTERVAL_S=5`, `TALLY_OSC_BUFFER_MAX_EVENTS`,
+`TALLY_OSC_APPLICATION_KEY` (empty = off; must name the same key as the cloud's `application_key`).
 
 **Observability**: `/healthz` (consumer connected + outbox writable), `/metrics`:
 `tally_collector_consumed_total{event_type}`, `tally_collector_skipped_total{event_type}`,
@@ -875,9 +893,9 @@ Listings → `ObservedResource` (all with normalized state + size per WP 1.12 co
 
 | Resource type | API | Notes |
 |---|---|---|
-| `instance` | Nova `GET /servers/detail?all_tenants=1` | size via flavor (embedded or flavor cache `GET /flavors/detail`); vm_state → state map |
+| `instance` | Nova `GET /servers/detail?all_tenants=1` | size via flavor (embedded or flavor cache `GET /flavors/detail`); vm_state → state map; application ← `metadata[application_key]` |
 | `instance` (deleted) | Nova `GET /servers/detail?all_tenants=1&deleted=true&changes-since={last_success}` | yields `deleted_at` from the API → real deletion timestamps |
-| `volume` | Cinder `GET /volumes/detail?all_tenants=1` | size `{size_gb, type}` |
+| `volume` | Cinder `GET /volumes/detail?all_tenants=1` | size `{size_gb, type}`; application ← `metadata[application_key]` |
 | `floating_ip` | Neutron `GET /v2.0/floatingips` | size `{ip_version}` |
 | `image` | Glance `GET /v2/images` | size `{size_gb}`; skip images without owner |
 | `loadbalancer` | Octavia `GET /v2/lbs` | only when `include_octavia: true` |

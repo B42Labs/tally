@@ -83,8 +83,11 @@ it. The implementation is
 The envelope of an event's payload is normalised before it reaches the core. A
 collector maps the provider's own shape onto `payload.state`, the state of the
 resource at or after the event, and `payload.size`, the full replacement size
-object. That mapping is the collector's job so that the projection, the timeline
-and the metering stay free of provider-specific code (decision D1 of
+object. Where the operator names a metadata key, it also sets
+`payload.application`, the value the resource carries under that key. No other
+tag is stored, because the rest is tenant data that no bill is split by. That
+mapping is the collector's job so that the projection, the timeline and the
+metering stay free of provider-specific code (decision D1 of
 [the Phase 1 roadmap](https://github.com/B42Labs/tally/blob/main/roadmap/01-phase-1-core-platform-openstack.md)).
 
 The effect of an event is derived from its type and nothing else. A type
@@ -103,8 +106,8 @@ rejection for a production deployment (decision D9,
 
 The `size` object holds the dimensions of a resource that pricing can charge
 for, and its shape is specific to the resource type. Any change to `size`,
-`state` or `project_id` closes the current interval and opens a new one, which
-is what
+`state`, `project_id` or `application` closes the current interval and opens a
+new one, which is what
 [metering separated from rating](/explanation/metering-separated-from-rating)
 calls a split.
 
