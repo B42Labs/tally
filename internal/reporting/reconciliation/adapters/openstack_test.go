@@ -57,6 +57,8 @@ const (
 	snapshotsPath      = "/volume/v3/snapshots/detail"
 	backupsPath        = "/volume/v3/backups/detail"
 	floatingIPsPath    = "/network/v2.0/floatingips"
+	routersPath        = "/network/v2.0/routers"
+	portsPath          = "/network/v2.0/ports"
 	imagesPath         = "/image/v2/images"
 	loadBalancersPath  = "/load-balancer/v2.0/lbaas/loadbalancers"
 	projectsPath       = "/identity/v3/projects"

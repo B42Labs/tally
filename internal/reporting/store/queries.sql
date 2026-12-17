@@ -1022,3 +1022,40 @@ FROM (SELECT cloud, max(day) AS day FROM instance_usage_measured_days GROUP BY c
 LEFT JOIN instance_usage_days d ON d.cloud = n.cloud AND d.day = n.day
 GROUP BY n.cloud, n.day, d.project_id
 ORDER BY n.cloud, d.project_id;
+
+-- The floating IPs and routers stored for one cloud, with what the recorder
+-- carries over from one listing to the next: the binding and since when it
+-- holds, and the newest day an instance behind it was active.
+-- name: ListNetworkBindings :many
+SELECT kind, resource_id, port_id, bound, binding_since, last_active_day
+FROM network_resources
+WHERE cloud = $1;
+
+-- The newest day on which each of the given instances of a cloud reached the
+-- idle network threshold, one row per instance that ever did. The primary key
+-- leads with the cloud, so the read stays inside the rows of one cloud.
+-- name: ListNetworkActiveDays :many
+SELECT resource_id, max(day)::date AS day
+FROM instance_usage_days
+WHERE cloud = sqlc.arg('cloud')
+  AND resource_id = ANY(sqlc.arg('instance_ids')::text[])
+  AND peak_network_bps >= sqlc.arg('threshold')::numeric
+GROUP BY resource_id;
+
+-- Forgets the floating IPs and routers of one cloud, ahead of the rows of a new
+-- listing.
+-- name: DeleteNetworkResources :exec
+DELETE FROM network_resources WHERE cloud = $1;
+
+-- The rows of a network listing, over the COPY protocol.
+-- name: InsertNetworkResources :copyfrom
+INSERT INTO network_resources (
+    cloud, kind, resource_id, project_id, name, port_id, bound, binding_since,
+    instance_ids, unmeasured_ports, last_active_day)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+
+-- Records when the network of a cloud was last listed.
+-- name: UpsertNetworkObservedCloud :exec
+INSERT INTO network_observed_clouds (cloud, observed_at)
+VALUES ($1, $2)
+ON CONFLICT (cloud) DO UPDATE SET observed_at = EXCLUDED.observed_at;

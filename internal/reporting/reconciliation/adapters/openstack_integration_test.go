@@ -2,6 +2,7 @@ package adapters_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/reporting/ingest"
+	"github.com/b42labs/tally/internal/reporting/network"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/reconciliation/adapters"
 	"github.com/b42labs/tally/internal/reporting/registry"
@@ -682,6 +684,178 @@ func TestOpenStackSync(t *testing.T) {
 			size: map[string]any{"listeners": 3.0, "pools": 1.0},
 		}})
 	})
+
+	t.Run("stores the network of a cloud that observes it", func(t *testing.T) {
+		const cloud = "os-openstack-network"
+		openstack := newCloud(t)
+		openstack.serveObservedNetwork(t)
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newNetworkSyncer(t, db, pipeline, cloud, true)
+
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(5, 0, 0))
+		assertRun(t, db, res, statusCompleted)
+		assertNetwork(t, db, cloud, recordedNetwork, pollTime)
+	})
+
+	t.Run("keeps the stored network when neutron fails the ports listing", func(t *testing.T) {
+		const cloud = "os-openstack-network-failed"
+		openstack := newCloud(t)
+		openstack.serveObservedNetwork(t)
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newNetworkSyncer(t, db, pipeline, cloud, true)
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(5, 0, 0))
+
+		// Every address is gone by the next run, and neutron answers the ports
+		// listing with a 500. A network written from that run would hold no
+		// floating IP.
+		openstack.reload(t, floatingIPsPath, "floatingips_empty.json", "floatingips_empty.json")
+		openstack.reload(t, routersPath, "routers.json")
+		openstack.reload(t, portsPath)
+		later := pollTime.Add(time.Hour)
+		res, err := syncer.Sync(t.Context(), cloud, &later)
+
+		wantError := "listing the network of " + cloud + ": listing the ports: "
+		if err == nil || !strings.Contains(err.Error(), wantError) {
+			t.Fatalf("Sync() error = %v, want it to carry %q", err, wantError)
+		}
+		if len(res.Stats.Errors) != 1 || !strings.HasPrefix(res.Stats.Errors[0], wantError) {
+			t.Errorf("stats errors = %q, want the one prefixed %q", res.Stats.Errors, wantError)
+		}
+		assertRun(t, db, res, statusFailed)
+		// The deletes were stored before the network step ran.
+		if deletes := correctionsOf(t, db, cloud, "sync.delete"); len(deletes) != 5 {
+			t.Errorf("the run stored %d deletes, want the 5 addresses", len(deletes))
+		}
+		assertNetwork(t, db, cloud, recordedNetwork, pollTime)
+	})
+
+	t.Run("lists no network of a cloud that does not observe it", func(t *testing.T) {
+		const cloud = "os-openstack-network-off"
+		openstack := newCloud(t)
+		openstack.serveObservedNetwork(t)
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newNetworkSyncer(t, db, pipeline, cloud, false)
+
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(5, 0, 0))
+
+		for path, want := range map[string]int{floatingIPsPath: 1, routersPath: 0, portsPath: 0} {
+			if got := len(openstack.requestsTo(path)); got != want {
+				t.Errorf("the cloud answered %d requests for %s, want %d", got, path, want)
+			}
+		}
+		var rows int
+		if err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT (SELECT count(*) FROM network_resources WHERE cloud = $1)
+			      + (SELECT count(*) FROM network_observed_clouds WHERE cloud = $1)`,
+			cloud).Scan(&rows); err != nil {
+			t.Fatalf("reading the network of %s: %v", cloud, err)
+		}
+		if rows != 0 {
+			t.Errorf("the database holds %d network rows of %s, want none", rows, cloud)
+		}
+	})
+
+	t.Run("emits the same corrections whether the cloud observes its network or not", func(t *testing.T) {
+		corrections := map[bool][]correction{}
+		for _, observe := range []bool{true, false} {
+			cloud := fmt.Sprintf("os-openstack-network-events-%t", observe)
+			openstack := newCloud(t)
+			openstack.serveObservedNetwork(t)
+			writeCloudsYAML(t, openstack.URL)
+			mustSync(t, newNetworkSyncer(t, db, pipeline, cloud, observe), cloud)
+			corrections[observe] = correctionsOf(t, db, cloud, "sync.create")
+		}
+
+		if len(corrections[true]) != 5 || !reflect.DeepEqual(corrections[true], corrections[false]) {
+			t.Errorf("corrections with observe_network = %+v, want the 5 of the run without it, %+v",
+				corrections[true], corrections[false])
+		}
+	})
+}
+
+// serveObservedNetwork registers the recorded network listings for a sync. The
+// floating IPs are listed twice by a run that observes the network, once for
+// their corrections and once for the network, so their page is there twice.
+func (c *cloud) serveObservedNetwork(t *testing.T) {
+	t.Helper()
+
+	c.serve(t, floatingIPsPath, "floatingips_network.json", "floatingips_network.json")
+	c.serve(t, routersPath, "routers.json")
+	c.serve(t, portsPath, "ports_page1.json", "ports_page2.json")
+}
+
+// newNetworkSyncer builds the Syncer newSyncer builds, over a cloud that sets
+// observe_network as observe says, storing the network with the default
+// threshold.
+func newNetworkSyncer(t *testing.T, db storetest.DB, pipeline *ingest.Pipeline, cloud string,
+	observe bool,
+) *reconciliation.Syncer {
+	t.Helper()
+
+	cfg := reconciliation.Config{Clouds: []reconciliation.CloudConfig{{
+		Cloud: cloud, Platform: platform, Adapter: adapterName,
+		AdapterConfig: map[string]any{"os_cloud": testCloud}, ObserveNetwork: observe,
+	}}}
+	return reconciliation.New(db.Store, pipeline, cfg,
+		map[string]reconciliation.Adapter{adapterName: adapters.NewOpenStack(discardLogs)},
+		func() time.Time { return pollTime }, 0, nil).
+		WithNetwork(network.NewRecorder(db.Store, 10240))
+}
+
+// assertNetwork fails the test unless the stored network of cloud is want,
+// every resource bound since at, and the cloud listed at at.
+func assertNetwork(t *testing.T, db storetest.DB, cloud string, want []network.Resource, at time.Time) {
+	t.Helper()
+
+	found, err := db.Store.Pool().Query(t.Context(),
+		`SELECT kind, resource_id, project_id, name, coalesce(port_id, ''), bound, instance_ids,
+		        unmeasured_ports, binding_since
+		 FROM network_resources WHERE cloud = $1`, cloud)
+	if err != nil {
+		t.Fatalf("reading the network of %s: %v", cloud, err)
+	}
+	defer found.Close()
+
+	stored := map[string]network.Resource{}
+	for found.Next() {
+		var (
+			res   network.Resource
+			since time.Time
+		)
+		if err := found.Scan(&res.Kind, &res.ResourceID, &res.ProjectID, &res.Name, &res.PortID, &res.Bound,
+			&res.InstanceIDs, &res.UnmeasuredPorts, &since); err != nil {
+			t.Fatalf("scanning a network row: %v", err)
+		}
+		if len(res.InstanceIDs) == 0 {
+			res.InstanceIDs = nil
+		}
+		if !since.Equal(at) {
+			t.Errorf("binding_since of %s = %s, want %s", res.ResourceID, rfc(since), rfc(at))
+		}
+		stored[res.ResourceID] = res
+	}
+	if err := found.Err(); err != nil {
+		t.Fatalf("reading the network of %s: %v", cloud, err)
+	}
+
+	wanted := map[string]network.Resource{}
+	for _, res := range want {
+		wanted[res.ResourceID] = res
+	}
+	if !reflect.DeepEqual(stored, wanted) {
+		t.Errorf("stored network of %s = %+v, want %+v", cloud, stored, wanted)
+	}
+
+	var observedAt time.Time
+	if err := db.Store.Pool().QueryRow(t.Context(),
+		`SELECT observed_at FROM network_observed_clouds WHERE cloud = $1`, cloud).Scan(&observedAt); err != nil {
+		t.Fatalf("reading when %s was listed: %v", cloud, err)
+	}
+	if !observedAt.Equal(at) {
+		t.Errorf("observed_at of %s = %s, want %s", cloud, rfc(observedAt), rfc(at))
+	}
 }
 
 // newSyncer builds a Syncer that reconciles one cloud through the production
@@ -775,6 +949,16 @@ type correction struct {
 func assertCorrections(t *testing.T, db storetest.DB, cloud, eventType string, want []correction) {
 	t.Helper()
 
+	if got := correctionsOf(t, db, cloud, eventType); !reflect.DeepEqual(got, want) {
+		t.Errorf("stored %s corrections = %+v, want %+v", eventType, got, want)
+	}
+}
+
+// correctionsOf reads the corrections of one event type stored for cloud, in
+// the order the resources sort in.
+func correctionsOf(t *testing.T, db storetest.DB, cloud, eventType string) []correction {
+	t.Helper()
+
 	found, err := db.Store.Pool().Query(t.Context(),
 		`SELECT resource_type, resource_id, project_id, timestamp, payload
 		 FROM events
@@ -810,10 +994,7 @@ func assertCorrections(t *testing.T, db storetest.DB, cloud, eventType string, w
 	if err := found.Err(); err != nil {
 		t.Fatalf("reading the %s corrections of %s: %v", eventType, cloud, err)
 	}
-
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("stored %s corrections = %+v, want %+v", eventType, got, want)
-	}
+	return got
 }
 
 // projectionRow is a current_resources row as the assertions compare it. The

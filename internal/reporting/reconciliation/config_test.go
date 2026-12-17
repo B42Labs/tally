@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/b42labs/tally/internal/reporting/network"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 )
 
@@ -285,6 +286,63 @@ func TestLoadConfigRegistersProjectsOnlyThroughALister(t *testing.T) {
 		for i, want := range []bool{true, false, false} {
 			if got := cfg.Clouds[i].RegisterProjects; got != want {
 				t.Errorf("Clouds[%d].RegisterProjects = %t, want %t", i, got, want)
+			}
+		}
+	})
+}
+
+// networkStub is an adapter that lists the network of its platform.
+type networkStub struct {
+	stubAdapter
+}
+
+func (networkStub) ListNetwork(context.Context, map[string]any) ([]network.Resource, error) {
+	return nil, nil
+}
+
+func TestLoadConfigObservesTheNetworkOnlyThroughALister(t *testing.T) {
+	adapters := map[string]reconciliation.Adapter{
+		"openstack": networkStub{stubAdapter{platform: "openstack"}},
+		"plain":     stubAdapter{platform: "openstack"},
+	}
+
+	t.Run("refuses observe_network on an adapter that lists no network", func(t *testing.T) {
+		path := writeConfig(t, `clouds:
+  - cloud: os-prod-eu1
+    platform: openstack
+    adapter: plain
+    observe_network: true
+`)
+
+		_, err := reconciliation.LoadConfig(path, adapters)
+		want := `cloud "os-prod-eu1": adapter "plain" cannot list the network`
+		if err == nil || err.Error() != want {
+			t.Fatalf("LoadConfig() error = %v, want %q", err, want)
+		}
+	})
+
+	t.Run("reads the switch on an adapter that lists the network, and false without it", func(t *testing.T) {
+		path := writeConfig(t, `clouds:
+  - cloud: os-prod-eu1
+    platform: openstack
+    adapter: openstack
+    observe_network: true
+  - cloud: os-prod-eu2
+    platform: openstack
+    adapter: openstack
+  - cloud: os-prod-eu3
+    platform: openstack
+    adapter: plain
+    observe_network: false
+`)
+
+		cfg, err := reconciliation.LoadConfig(path, adapters)
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v, want nil", err)
+		}
+		for i, want := range []bool{true, false, false} {
+			if got := cfg.Clouds[i].ObserveNetwork; got != want {
+				t.Errorf("Clouds[%d].ObserveNetwork = %t, want %t", i, got, want)
 			}
 		}
 	})

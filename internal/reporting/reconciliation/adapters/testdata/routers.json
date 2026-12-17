@@ -1,0 +1,49 @@
+{
+  "routers": [
+    {
+      "id": "a9c5e3b1-7f42-4d08-96b5-2e8c4a1d6f30",
+      "name": "app-router",
+      "status": "ACTIVE",
+      "admin_state_up": true,
+      "distributed": true,
+      "ha": false,
+      "external_gateway_info": {
+        "network_id": "b7d3c1a9-5e28-4f60-9c14-8a3b5d7e2f91",
+        "enable_snat": true
+      },
+      "routes": [],
+      "project_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "tenant_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "description": "",
+      "tags": []
+    },
+    {
+      "id": "c3e7a1d5-9b24-4f68-a0c2-4e6b8d0f2a14",
+      "name": "lb-router",
+      "status": "ACTIVE",
+      "admin_state_up": true,
+      "distributed": false,
+      "ha": true,
+      "external_gateway_info": {
+        "network_id": "b7d3c1a9-5e28-4f60-9c14-8a3b5d7e2f91",
+        "enable_snat": true
+      },
+      "routes": [],
+      "project_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "description": "",
+      "tags": []
+    },
+    {
+      "id": "d4f8b2e6-0c35-4a79-b1d3-5f7c9e1a3b25",
+      "name": "spare-router",
+      "status": "ACTIVE",
+      "admin_state_up": true,
+      "external_gateway_info": null,
+      "routes": [],
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "description": "",
+      "tags": []
+    }
+  ]
+}

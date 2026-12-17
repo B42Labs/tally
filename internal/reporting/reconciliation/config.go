@@ -29,6 +29,12 @@ type CloudConfig struct {
 	// time. It is off unless set, because a registered name then follows the
 	// platform's and replaces a name an operator set by hand.
 	RegisterProjects bool `yaml:"register_projects"`
+	// ObserveNetwork has every sync of this cloud list its floating IPs, routers
+	// and ports, and store which address and router is bound and which instances
+	// are behind it, for the network usage report. It is off unless set, because
+	// the listing of every port costs the platform work on each sync. The events
+	// and the bills are the same either way.
+	ObserveNetwork bool `yaml:"observe_network"`
 }
 
 // Config is the set of clouds a deployment can reconcile. Having none is a
@@ -97,6 +103,9 @@ func LoadConfig(path string, adapters map[string]Adapter) (Config, error) {
 		}
 		if _, lists := adapter.(ProjectLister); cloud.RegisterProjects && !lists {
 			return Config{}, fmt.Errorf("%s: adapter %q cannot register projects", entry, cloud.Adapter)
+		}
+		if _, lists := adapter.(NetworkLister); cloud.ObserveNetwork && !lists {
+			return Config{}, fmt.Errorf("%s: adapter %q cannot list the network", entry, cloud.Adapter)
 		}
 	}
 

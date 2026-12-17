@@ -35,6 +35,7 @@ CloudConfig is one syncable cloud: which platform it belongs to, which adapter o
 | `adapter` | string | always | Adapter is the key of the adapter in the registry the process passes to LoadConfig. |
 | `adapter_config` | object | always | AdapterConfig is handed to the adapter unchanged. It stays uninterpreted here because only the adapter knows what belongs in it, which is what lets a new provider add settings without touching the framework. |
 | `register_projects` | boolean | always | RegisterProjects has every sync of this cloud register the projects the platform lists, and lets the cloud's collector ask for one project at a time. It is off unless set, because a registered name then follows the platform's and replaces a name an operator set by hand. |
+| `observe_network` | boolean | always | ObserveNetwork has every sync of this cloud list its floating IPs, routers and ports, and store which address and router is bound and which instances are behind it, for the network usage report. It is off unless set, because the listing of every port costs the platform work on each sync. The events and the bills are the same either way. |
 <!-- refdoc:end entry -->
 
 ## What is checked at startup
@@ -54,6 +55,10 @@ checks that:
   projects. Otherwise the error reads
   `cloud "<name>": adapter "<key>" cannot register projects`. The `openstack`
   adapter lists them.
+- an entry that sets `observe_network: true` names an adapter that lists the
+  network. Otherwise the error reads
+  `cloud "<name>": adapter "<key>" cannot list the network`. The `openstack`
+  adapter lists it.
 
 An entry is named in the error by its cloud, or by its position as `clouds[0]`
 while it carries none.
@@ -113,6 +118,16 @@ row held, a name set by hand included. The project's `domain_id` and
 `parent_id` are stored under the metadata member `keystone`, and every other
 member of the row stays. A listing Keystone cut short at its `list_limit` fails
 the run instead of registering part of the cloud.
+
+On an entry that sets `observe_network: true`, every sync lists the floating
+IPs, routers and ports of the cloud from Neutron with the same `clouds.yaml`
+entry, after the corrections are stored: `GET /v2.0/floatingips`,
+`GET /v2.0/routers` and `GET /v2.0/ports`, each unfiltered and followed through
+every page. The rows of the cloud in `network_resources` are replaced in one
+transaction. An instance is behind a port whose device owner starts with
+`compute:`. A port whose device owner starts with `network:` counts nowhere, and
+any other port is unmeasured. A failed listing fails the run and leaves the
+stored rows as they were.
 
 `OS_CLIENT_CONFIG_FILE` names the `clouds.yaml` gophercloud reads. It is not a
 Tally variable; the

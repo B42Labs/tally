@@ -629,6 +629,17 @@ func (q *Queries) DeleteInstanceUsageMeasuredDaysBefore(ctx context.Context, bef
 	return err
 }
 
+const deleteNetworkResources = `-- name: DeleteNetworkResources :exec
+DELETE FROM network_resources WHERE cloud = $1
+`
+
+// Forgets the floating IPs and routers of one cloud, ahead of the rows of a new
+// listing.
+func (q *Queries) DeleteNetworkResources(ctx context.Context, cloud string) error {
+	_, err := q.db.Exec(ctx, deleteNetworkResources, cloud)
+	return err
+}
+
 const deleteSizeNames = `-- name: DeleteSizeNames :exec
 DELETE FROM size_names WHERE cloud = $1
 `
@@ -1126,6 +1137,20 @@ func (q *Queries) InsertInstanceUsageMeasuredDay(ctx context.Context, arg Insert
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+type InsertNetworkResourcesParams struct {
+	Cloud           string
+	Kind            string
+	ResourceID      string
+	ProjectID       string
+	Name            string
+	PortID          pgtype.Text
+	Bound           bool
+	BindingSince    pgtype.Timestamptz
+	InstanceIds     []string
+	UnmeasuredPorts int32
+	LastActiveDay   pgtype.Date
 }
 
 const insertProject = `-- name: InsertProject :one
@@ -2194,6 +2219,94 @@ func (q *Queries) ListMembersOfTargetsValidAt(ctx context.Context, arg ListMembe
 	for rows.Next() {
 		var i ListMembersOfTargetsValidAtRow
 		if err := rows.Scan(&i.TargetID, &i.Cloud, &i.ExternalID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNetworkActiveDays = `-- name: ListNetworkActiveDays :many
+SELECT resource_id, max(day)::date AS day
+FROM instance_usage_days
+WHERE cloud = $1
+  AND resource_id = ANY($2::text[])
+  AND peak_network_bps >= $3::numeric
+GROUP BY resource_id
+`
+
+type ListNetworkActiveDaysParams struct {
+	Cloud       string
+	InstanceIds []string
+	Threshold   pgtype.Numeric
+}
+
+type ListNetworkActiveDaysRow struct {
+	ResourceID string
+	Day        pgtype.Date
+}
+
+// The newest day on which each of the given instances of a cloud reached the
+// idle network threshold, one row per instance that ever did. The primary key
+// leads with the cloud, so the read stays inside the rows of one cloud.
+func (q *Queries) ListNetworkActiveDays(ctx context.Context, arg ListNetworkActiveDaysParams) ([]ListNetworkActiveDaysRow, error) {
+	rows, err := q.db.Query(ctx, listNetworkActiveDays, arg.Cloud, arg.InstanceIds, arg.Threshold)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNetworkActiveDaysRow
+	for rows.Next() {
+		var i ListNetworkActiveDaysRow
+		if err := rows.Scan(&i.ResourceID, &i.Day); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNetworkBindings = `-- name: ListNetworkBindings :many
+SELECT kind, resource_id, port_id, bound, binding_since, last_active_day
+FROM network_resources
+WHERE cloud = $1
+`
+
+type ListNetworkBindingsRow struct {
+	Kind          string
+	ResourceID    string
+	PortID        pgtype.Text
+	Bound         bool
+	BindingSince  pgtype.Timestamptz
+	LastActiveDay pgtype.Date
+}
+
+// The floating IPs and routers stored for one cloud, with what the recorder
+// carries over from one listing to the next: the binding and since when it
+// holds, and the newest day an instance behind it was active.
+func (q *Queries) ListNetworkBindings(ctx context.Context, cloud string) ([]ListNetworkBindingsRow, error) {
+	rows, err := q.db.Query(ctx, listNetworkBindings, cloud)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNetworkBindingsRow
+	for rows.Next() {
+		var i ListNetworkBindingsRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.ResourceID,
+			&i.PortID,
+			&i.Bound,
+			&i.BindingSince,
+			&i.LastActiveDay,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -3307,6 +3420,23 @@ func (q *Queries) UpsertCurrentResource(ctx context.Context, arg UpsertCurrentRe
 		arg.StateSince,
 		arg.Application,
 	)
+	return err
+}
+
+const upsertNetworkObservedCloud = `-- name: UpsertNetworkObservedCloud :exec
+INSERT INTO network_observed_clouds (cloud, observed_at)
+VALUES ($1, $2)
+ON CONFLICT (cloud) DO UPDATE SET observed_at = EXCLUDED.observed_at
+`
+
+type UpsertNetworkObservedCloudParams struct {
+	Cloud      string
+	ObservedAt pgtype.Timestamptz
+}
+
+// Records when the network of a cloud was last listed.
+func (q *Queries) UpsertNetworkObservedCloud(ctx context.Context, arg UpsertNetworkObservedCloudParams) error {
+	_, err := q.db.Exec(ctx, upsertNetworkObservedCloud, arg.Cloud, arg.ObservedAt)
 	return err
 }
 

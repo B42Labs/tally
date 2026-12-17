@@ -1,0 +1,148 @@
+{
+  "ports": [
+    {
+      "id": "3d80bc96-7eac-4b5f-82c9-6fab2d8e4ab7",
+      "name": "",
+      "network_id": "b7d3c1a9-5e28-4f60-9c14-8a3b5d7e2f91",
+      "admin_state_up": true,
+      "status": "ACTIVE",
+      "mac_address": "fa:16:3e:00:00:3d",
+      "fixed_ips": [
+        {
+          "subnet_id": "b7d3c1a9-0000-4000-8000-000000000000",
+          "ip_address": "203.0.113.3"
+        }
+      ],
+      "device_owner": "network:router_gateway",
+      "device_id": "a9c5e3b1-7f42-4d08-96b5-2e8c4a1d6f30",
+      "project_id": "",
+      "tenant_id": "",
+      "security_groups": [],
+      "description": "",
+      "tags": [],
+      "created_at": "2026-05-10T12:00:00Z",
+      "updated_at": "2026-05-10T12:00:05Z"
+    },
+    {
+      "id": "71c4f03a-b2e0-4f93-86ad-a3ef6bc28ef1",
+      "name": "",
+      "network_id": "b7d3c1a9-5e28-4f60-9c14-8a3b5d7e2f91",
+      "admin_state_up": true,
+      "status": "ACTIVE",
+      "mac_address": "fa:16:3e:00:00:71",
+      "fixed_ips": [
+        {
+          "subnet_id": "b7d3c1a9-0000-4000-8000-000000000000",
+          "ip_address": "203.0.113.42"
+        }
+      ],
+      "device_owner": "network:floatingip",
+      "device_id": "e1a7c3b5-0d92-4f68-8a41-6b2c9d5e7f03",
+      "project_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "tenant_id": "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+      "security_groups": [],
+      "description": "",
+      "tags": [],
+      "created_at": "2026-05-10T12:00:00Z",
+      "updated_at": "2026-05-10T12:00:05Z"
+    },
+    {
+      "id": "7c1e5b39-8d24-4a06-bf95-2d3c7a1e6b48",
+      "name": "",
+      "network_id": "7da03f5b-9c46-4e8b-b124-8f3b5c7e9da2",
+      "admin_state_up": true,
+      "status": "ACTIVE",
+      "mac_address": "fa:16:3e:00:00:7c",
+      "fixed_ips": [
+        {
+          "subnet_id": "7da03f5b-0000-4000-8000-000000000000",
+          "ip_address": "192.0.2.24"
+        }
+      ],
+      "device_owner": "Octavia",
+      "device_id": "lb-4a5b6c7d-8e90-4123-a456-7b8c9d0e1f23",
+      "project_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "security_groups": [],
+      "description": "",
+      "tags": [],
+      "created_at": "2026-05-10T12:00:00Z",
+      "updated_at": "2026-05-10T12:00:05Z"
+    },
+    {
+      "id": "5fa2de18-90ce-4d71-a4eb-81cd4fa06cd9",
+      "name": "",
+      "network_id": "7da03f5b-9c46-4e8b-b124-8f3b5c7e9da2",
+      "admin_state_up": true,
+      "status": "ACTIVE",
+      "mac_address": "fa:16:3e:00:00:5f",
+      "fixed_ips": [
+        {
+          "subnet_id": "7da03f5b-0000-4000-8000-000000000000",
+          "ip_address": "192.0.2.25"
+        }
+      ],
+      "device_owner": "",
+      "device_id": "",
+      "project_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "security_groups": [],
+      "description": "",
+      "tags": [],
+      "created_at": "2026-05-10T12:00:00Z",
+      "updated_at": "2026-05-10T12:00:05Z"
+    },
+    {
+      "id": "4e91cda7-8fbd-4c60-93da-7abc3e9f5bc8",
+      "name": "",
+      "network_id": "7da03f5b-9c46-4e8b-b124-8f3b5c7e9da2",
+      "admin_state_up": true,
+      "status": "ACTIVE",
+      "mac_address": "fa:16:3e:00:00:4e",
+      "fixed_ips": [
+        {
+          "subnet_id": "7da03f5b-0000-4000-8000-000000000000",
+          "ip_address": "192.0.2.17"
+        }
+      ],
+      "device_owner": "network:ha_router_replicated_interface",
+      "device_id": "c3e7a1d5-9b24-4f68-a0c2-4e6b8d0f2a14",
+      "project_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "security_groups": [],
+      "description": "",
+      "tags": [],
+      "created_at": "2026-05-10T12:00:00Z",
+      "updated_at": "2026-05-10T12:00:05Z"
+    },
+    {
+      "id": "60b3ef29-a1df-4e82-b5fc-92de5ab17de0",
+      "name": "",
+      "network_id": "8eb14a6c-ad57-4f9c-b235-9a4c6d8fab03",
+      "admin_state_up": true,
+      "status": "ACTIVE",
+      "mac_address": "fa:16:3e:00:00:60",
+      "fixed_ips": [
+        {
+          "subnet_id": "8eb14a6c-0000-4000-8000-000000000000",
+          "ip_address": "169.254.192.5"
+        }
+      ],
+      "device_owner": "network:router_ha_interface",
+      "device_id": "c3e7a1d5-9b24-4f68-a0c2-4e6b8d0f2a14",
+      "project_id": "",
+      "tenant_id": "",
+      "security_groups": [],
+      "description": "",
+      "tags": [],
+      "created_at": "2026-05-10T12:00:00Z",
+      "updated_at": "2026-05-10T12:00:05Z"
+    }
+  ],
+  "ports_links": [
+    {
+      "rel": "previous",
+      "href": "https://openstack.invalid/network/v2.0/ports?limit=6&marker=3d80bc96-7eac-4b5f-82c9-6fab2d8e4ab7&page_reverse=True"
+    }
+  ]
+}
