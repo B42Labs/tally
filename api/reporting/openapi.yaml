@@ -2360,6 +2360,247 @@ paths:
         "500":
           $ref: "#/components/responses/Problem"
 
+  /api/v1/reports/network-usage:
+    get:
+      operationId: listNetworkUsage
+      summary: List the idle floating IPs and routers
+      description: >-
+        Serves the floating IPs and routers of the OpenStack clouds that set
+        `observe_network`, as the newest network listing of the sync named
+        them, one item per resource. The order is `(cloud, kind,
+        resource_id)` ascending.
+
+        Nothing a deployment reads measures the traffic of a floating IP or a
+        router, so a resource is judged by the instances behind it: the one on
+        the port of a floating IP, and every one with a port on a network a
+        router is connected to. The window of a cloud is the `min_days` days
+        that end with the newest day its instances are measured for, however
+        old that day is, or with the UTC day before `as_of` when none is. A
+        window day counts as measured only when it is not before the UTC day
+        of `as_of` minus `min_days` days, so a window counts fewer days the
+        longer the measurement stays away.
+
+        The first rule that holds names the finding. A resource whose current
+        binding began later than `as_of` minus `min_days` days is `used`. A
+        floating IP without a port and a router without an interface are
+        `unbound`. A bound resource is `used` when one of its instances
+        reached `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS` in its busiest
+        hour on a window day since the binding began. It is `unmeasured` when
+        its traffic is not fully known: fewer than half of the window's days
+        count as measured, a port behind it belongs to no instance, such as
+        the address of a load balancer, or an instance behind it was active
+        on a window day without a busiest hour of network traffic. Every
+        other bound resource is `silent`, a router with nothing behind it
+        included. The sync records the newest active day of the instances it
+        lists, so a day measured after the last sync reaches the finding with
+        the next one.
+
+        One call answers one page. `items` carries the resources, and
+        `next_cursor` is what the next call passes as `cursor`; a null
+        `next_cursor` is the end of the walk.
+
+        A deployment without `TALLY_REPORTING_VM_URL` measures nothing: it
+        still serves `unbound`, and every bound resource older than
+        `min_days` is `unmeasured`. The operation takes a `read_all` token, as
+        the other reports do, and a project token is answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Serve only the resources of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Serve only the resources of this project, named the way its cloud
+            names it.
+          schema:
+            type: string
+        - name: kind
+          in: query
+          description: Serve only the resources of this kind.
+          schema:
+            type: string
+            enum: [floating_ip, router]
+        - name: finding
+          in: query
+          description: >-
+            Serve only the resources with this finding. Leaving it out serves
+            the unbound and the silent ones.
+          schema:
+            type: string
+            enum: [unbound, silent, unmeasured, used]
+        - $ref: "#/components/parameters/NetworkMinDays"
+        - name: limit
+          in: query
+          description: How many items one page carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of floating IPs and routers.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkUsageList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/reports/network-usage/projects:
+    get:
+      operationId: listNetworkUsageProjects
+      summary: Sum the floating IPs and routers per project and cloud
+      description: >-
+        Serves what the resources of `listNetworkUsage` add up to. `items`
+        has one entry per cloud and project that holds a floating IP or a
+        router, or had an instance on the cloud's newest measured day. It
+        counts each kind by finding, every finding included, and carries
+        what the project's instances sent on that day. `clouds` has one entry
+        per cloud, which adds up the cloud's entries in `items` and names the
+        instant of its newest network listing and its newest measured day.
+        Both are ordered by cloud, then project id, ascending, and the window
+        and the rules are those of `listNetworkUsage`.
+
+        Without `project_id`, `clouds` lists every cloud that is observed or
+        measured, one without a resource with zeros. With `project_id`, it
+        lists exactly the clouds in which that project has an entry, summed
+        over the project alone. A cloud or project nothing is known of is
+        answered with two empty arrays.
+
+        The answer is not paginated. The database adds the resources up, so
+        its size grows with the number of projects and not with the number of
+        resources.
+
+        A deployment without `TALLY_REPORTING_VM_URL` counts every bound
+        resource older than `min_days` as `unmeasured` and answers
+        `sent_bytes` and `last_day` with null. The operation takes a
+        `read_all` token, as the other reports do, and a project token is
+        answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Sum only the resources of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Sum only the resources of this project, named the way its cloud
+            names it.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/NetworkMinDays"
+      responses:
+        "200":
+          description: The sums, one item per project and one per cloud.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkUsageProjectList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/reports/network-usage/traffic:
+    get:
+      operationId: getNetworkTraffic
+      summary: Report what the instances sent per day and what was billed
+      description: >-
+        Serves what the OpenStack instances of one cloud, or of one project of
+        it, sent on each measured day, oldest first, beside what the engine
+        billed for their egress. The days are the last `days` days that end
+        with the newest day the cloud is measured for, or with the UTC day
+        before the request when none is. A day that is not measured, or on
+        which the cloud or the project had no instance, has no item, so a gap
+        stays visible. An instance the metrics store held no value for is
+        counted in `unmeasured_instances` and adds nothing to `sent_bytes`.
+
+        `billed_months` has one item for every finished billing period that
+        overlaps those days. It sums the `egress_gb` of the instances over the
+        newest completed or finalized regular run of the period, and a
+        correction run adds nothing. A period is summed whole, also where it
+        begins before the first day or ends after the last. `egress_gb` is the
+        name every shipped counter source uses, and a deployment that bills
+        traffic under another name has no billed months.
+
+        The two figures differ, and neither checks the other. `sent_bytes` is
+        sampled every five minutes from the metrics store and counts bytes.
+        `egress_gb` is the increase of a counter over each usage interval, in
+        the unit of the deployment's counter source, before any correction.
+
+        A deployment without `TALLY_REPORTING_VM_URL` answers `days: []`, and
+        one without `TALLY_REPORTING_ENGINE_DB_URL` answers
+        `billed_months: []`. A cloud or project nothing is known of is
+        answered with two empty arrays. The operation takes a `read_all`
+        token, as the other reports do, and a project token is answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          required: true
+          description: The cloud the instances live in.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Read only the instances of this project, named the way its cloud
+            names it. Leaving it out reads the whole cloud.
+          schema:
+            type: string
+        - name: days
+          in: query
+          description: How many days the answer reaches back.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 400
+            default: 30
+      responses:
+        "200":
+          description: The measured days and the billed periods.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkTraffic"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
   /api/v1/pricing/rates:
     get:
       operationId: getPricingRates
@@ -2726,6 +2967,22 @@ components:
         format: double
         minimum: 0
         maximum: 100
+
+    # The list and the sums of the network usage report judge by the same
+    # window, so the parameter lives here once.
+    NetworkMinDays:
+      name: min_days
+      in: query
+      description: >-
+        How many days a floating IP or router has to be unbound, or bound
+        without traffic, to be idle, and how many days the window of a cloud
+        holds. Leaving it out applies the deployment's
+        `TALLY_REPORTING_NETWORK_IDLE_DAYS`, and the answer names the value
+        applied either way.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 3650
 
   schemas:
     Problem:
@@ -4877,6 +5134,279 @@ components:
           description: One item per measured day, oldest first.
           items:
             $ref: "#/components/schemas/InstanceUsageTrendDay"
+
+    NetworkUsage:
+      type: object
+      description: One floating IP or router and what the report finds of it.
+      required:
+        - cloud
+        - project_id
+        - kind
+        - resource_id
+        - name
+        - finding
+        - bound
+        - binding_since
+        - idle_since
+        - last_active_day
+        - instances
+        - unmeasured_ports
+      properties:
+        cloud:
+          type: string
+          description: The installation the resource lives in.
+        project_id:
+          type: string
+          description: The project that owns the resource.
+        kind:
+          type: string
+          enum: [floating_ip, router]
+          description: What the resource is.
+        resource_id:
+          type: string
+          description: The resource as its cloud names it.
+        name:
+          type: string
+          description: >-
+            The address of a floating IP and the name of a router. It is
+            empty where neutron names none.
+        finding:
+          type: string
+          enum: [unbound, silent, unmeasured, used]
+          description: What the report finds of the resource.
+        bound:
+          type: boolean
+          description: >-
+            Whether the floating IP has a port or the router has at least one
+            interface.
+        binding_since:
+          type: string
+          format: date-time
+          description: >-
+            The instant of the first listing that named the resource bound or
+            unbound as it is now. A floating IP moved to another port starts
+            again.
+        idle_since:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            `binding_since` for `unbound`, and for `silent` the later of
+            `binding_since` and the end of `last_active_day`. It is null for
+            the other findings.
+        last_active_day:
+          type: string
+          format: date
+          nullable: true
+          description: >-
+            The newest UTC day since the binding began on which one of the
+            instances behind the resource reached the idle network threshold.
+            It is null where there is none.
+        instances:
+          type: integer
+          description: How many instances the resource is judged by.
+        unmeasured_ports:
+          type: integer
+          description: >-
+            How many ports behind the resource belong to no instance, so that
+            nothing measures their traffic.
+
+    NetworkUsageList:
+      type: object
+      description: One page of floating IPs and routers.
+      required: [items, next_cursor, min_days, as_of]
+      properties:
+        items:
+          type: array
+          description: >-
+            The resources of this page, ordered by cloud, kind and resource
+            id.
+          items:
+            $ref: "#/components/schemas/NetworkUsage"
+        next_cursor:
+          type: string
+          nullable: true
+          description: >-
+            Where the next page starts, passed back as `cursor`. It is null on
+            the last page.
+        min_days:
+          type: integer
+          description: >-
+            The threshold applied: the request's `min_days`, or the
+            deployment's setting when the request names none.
+        as_of:
+          type: string
+          format: date-time
+          description: The instant the resources were judged at.
+
+    NetworkUsageFindings:
+      type: object
+      description: How many resources of one kind have each finding.
+      required: [unbound, silent, unmeasured, used]
+      properties:
+        unbound:
+          type: integer
+          description: How many are `unbound`.
+        silent:
+          type: integer
+          description: How many are `silent`.
+        unmeasured:
+          type: integer
+          description: How many are `unmeasured`.
+        used:
+          type: integer
+          description: How many are `used`.
+
+    NetworkUsageProject:
+      type: object
+      description: What the network of one project in one cloud adds up to.
+      required: [cloud, project_id, floating_ips, routers, sent_bytes]
+      properties:
+        cloud:
+          type: string
+          description: The installation the project lives in.
+        project_id:
+          type: string
+          description: The project as its cloud names it.
+        floating_ips:
+          $ref: "#/components/schemas/NetworkUsageFindings"
+        routers:
+          $ref: "#/components/schemas/NetworkUsageFindings"
+        sent_bytes:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            What the instances of the project sent on the cloud's newest
+            measured day, in bytes. It is null where none of them has a value.
+
+    NetworkUsageCloud:
+      type: object
+      description: What the entries of one cloud add up to.
+      required: [cloud, floating_ips, routers, sent_bytes, observed_at, last_day]
+      properties:
+        cloud:
+          type: string
+          description: The installation.
+        floating_ips:
+          $ref: "#/components/schemas/NetworkUsageFindings"
+        routers:
+          $ref: "#/components/schemas/NetworkUsageFindings"
+        sent_bytes:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            The sum of the entries' `sent_bytes`. It is null where every one
+            of them is.
+        observed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: >-
+            The instant of the cloud's newest network listing. It is null for
+            a cloud that is measured and was never listed.
+        last_day:
+          type: string
+          format: date
+          nullable: true
+          description: >-
+            The cloud's newest measured day. It is null where the cloud has
+            none or the deployment measures nothing.
+
+    NetworkUsageProjectList:
+      type: object
+      description: The floating IPs and routers summed per project and per cloud.
+      required: [items, clouds, min_days, as_of]
+      properties:
+        items:
+          type: array
+          description: The sums per project, ordered by cloud and project id.
+          items:
+            $ref: "#/components/schemas/NetworkUsageProject"
+        clouds:
+          type: array
+          description: The sums per cloud, ordered by cloud.
+          items:
+            $ref: "#/components/schemas/NetworkUsageCloud"
+        min_days:
+          type: integer
+          description: >-
+            The threshold applied: the request's `min_days`, or the
+            deployment's setting when the request names none.
+        as_of:
+          type: string
+          format: date-time
+          description: The instant the resources were judged at.
+
+    NetworkTrafficDay:
+      type: object
+      description: What the instances sent on one measured day.
+      required: [day, sent_bytes, instances, unmeasured_instances]
+      properties:
+        day:
+          type: string
+          format: date
+          description: The UTC day.
+        sent_bytes:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            The bytes the instances sent on the day, summed over those that
+            have a value. It is null where none has one.
+        instances:
+          type: integer
+          description: How many instances the day was measured for.
+        unmeasured_instances:
+          type: integer
+          description: >-
+            How many of them have no value, so that `sent_bytes` is lower
+            than what was sent.
+
+    NetworkBilledMonth:
+      type: object
+      description: What the engine billed for the egress of the instances in one period.
+      required: [period_from, period_to, run_id, egress_gb]
+      properties:
+        period_from:
+          type: string
+          format: date-time
+          description: The inclusive start of the billing period.
+        period_to:
+          type: string
+          format: date-time
+          description: The exclusive end of the billing period.
+        run_id:
+          type: string
+          format: uuid
+          description: The regular run the sum is read from.
+        egress_gb:
+          type: number
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The sum of the `egress_gb` member of the instances' usage records
+            in the run, for the whole period.
+
+    NetworkTraffic:
+      type: object
+      description: The measured days and the billed periods of one cloud or project.
+      required: [days, billed_months]
+      properties:
+        days:
+          type: array
+          description: >-
+            One item per measured day with at least one instance, oldest
+            first.
+          items:
+            $ref: "#/components/schemas/NetworkTrafficDay"
+        billed_months:
+          type: array
+          description: One item per finished billing period, oldest first.
+          items:
+            $ref: "#/components/schemas/NetworkBilledMonth"
 
     StateRunAmount:
       type: object

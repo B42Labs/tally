@@ -12,6 +12,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/instanceusage"
 	"github.com/b42labs/tally/internal/reporting/metrics"
+	"github.com/b42labs/tally/internal/reporting/network"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
@@ -67,6 +68,12 @@ type server struct {
 	// apply where a request names none.
 	instanceUsageDays       int
 	instanceUsageThresholds instanceusage.Thresholds
+	// network is the report the network usage operations answer from.
+	// NewRouter never leaves it nil.
+	network *network.Report
+	// networkIdleDays is the threshold those operations apply when a request
+	// names none.
+	networkIdleDays int
 	// now is the clock the project summary clips an open interval at, so that a
 	// window reaching into the future reports no time that has not been served
 	// yet, the one the unattached-volume report measures ages at, the one the

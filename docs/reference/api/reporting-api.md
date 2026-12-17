@@ -349,6 +349,96 @@ Security: `apiToken`
 | `403` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
+### `GET /api/v1/reports/network-usage/traffic`
+
+Report what the instances sent per day and what was billed
+
+Serves what the OpenStack instances of one cloud, or of one project of it, sent on each measured day, oldest first, beside what the engine billed for their egress. The days are the last `days` days that end with the newest day the cloud is measured for, or with the UTC day before the request when none is. A day that is not measured, or on which the cloud or the project had no instance, has no item, so a gap stays visible. An instance the metrics store held no value for is counted in `unmeasured_instances` and adds nothing to `sent_bytes`.
+
+`billed_months` has one item for every finished billing period that overlaps those days. It sums the `egress_gb` of the instances over the newest completed or finalized regular run of the period, and a correction run adds nothing. A period is summed whole, also where it begins before the first day or ends after the last. `egress_gb` is the name every shipped counter source uses, and a deployment that bills traffic under another name has no billed months.
+
+The two figures differ, and neither checks the other. `sent_bytes` is sampled every five minutes from the metrics store and counts bytes. `egress_gb` is the increase of a counter over each usage interval, in the unit of the deployment's counter source, before any correction.
+
+A deployment without `TALLY_REPORTING_VM_URL` answers `days: []`, and one without `TALLY_REPORTING_ENGINE_DB_URL` answers `billed_months: []`. A cloud or project nothing is known of is answered with two empty arrays. The operation takes a `read_all` token, as the other reports do, and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | yes | string | The cloud the instances live in. |
+| `project_id` | `query` | no | string | Read only the instances of this project, named the way its cloud names it. Leaving it out reads the whole cloud. |
+| `days` | `query` | no | integer, 1 to 400, default `30` | How many days the answer reaches back. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The measured days and the billed periods. | [NetworkTraffic](/reference/api/reporting-api-schemas#networktraffic) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/reports/network-usage/projects`
+
+Sum the floating IPs and routers per project and cloud
+
+Serves what the resources of `listNetworkUsage` add up to. `items` has one entry per cloud and project that holds a floating IP or a router, or had an instance on the cloud's newest measured day. It counts each kind by finding, every finding included, and carries what the project's instances sent on that day. `clouds` has one entry per cloud, which adds up the cloud's entries in `items` and names the instant of its newest network listing and its newest measured day. Both are ordered by cloud, then project id, ascending, and the window and the rules are those of `listNetworkUsage`.
+
+Without `project_id`, `clouds` lists every cloud that is observed or measured, one without a resource with zeros. With `project_id`, it lists exactly the clouds in which that project has an entry, summed over the project alone. A cloud or project nothing is known of is answered with two empty arrays.
+
+The answer is not paginated. The database adds the resources up, so its size grows with the number of projects and not with the number of resources.
+
+A deployment without `TALLY_REPORTING_VM_URL` counts every bound resource older than `min_days` as `unmeasured` and answers `sent_bytes` and `last_day` with null. The operation takes a `read_all` token, as the other reports do, and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Sum only the resources of this cloud. |
+| `project_id` | `query` | no | string | Sum only the resources of this project, named the way its cloud names it. |
+| `min_days` | `query` | no | integer, 1 to 3650 | How many days a floating IP or router has to be unbound, or bound without traffic, to be idle, and how many days the window of a cloud holds. Leaving it out applies the deployment's `TALLY_REPORTING_NETWORK_IDLE_DAYS`, and the answer names the value applied either way. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The sums, one item per project and one per cloud. | [NetworkUsageProjectList](/reference/api/reporting-api-schemas#networkusageprojectlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/reports/network-usage`
+
+List the idle floating IPs and routers
+
+Serves the floating IPs and routers of the OpenStack clouds that set `observe_network`, as the newest network listing of the sync named them, one item per resource. The order is `(cloud, kind, resource_id)` ascending.
+
+Nothing a deployment reads measures the traffic of a floating IP or a router, so a resource is judged by the instances behind it: the one on the port of a floating IP, and every one with a port on a network a router is connected to. The window of a cloud is the `min_days` days that end with the newest day its instances are measured for, however old that day is, or with the UTC day before `as_of` when none is. A window day counts as measured only when it is not before the UTC day of `as_of` minus `min_days` days, so a window counts fewer days the longer the measurement stays away.
+
+The first rule that holds names the finding. A resource whose current binding began later than `as_of` minus `min_days` days is `used`. A floating IP without a port and a router without an interface are `unbound`. A bound resource is `used` when one of its instances reached `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS` in its busiest hour on a window day since the binding began. It is `unmeasured` when its traffic is not fully known: fewer than half of the window's days count as measured, a port behind it belongs to no instance, such as the address of a load balancer, or an instance behind it was active on a window day without a busiest hour of network traffic. Every other bound resource is `silent`, a router with nothing behind it included. The sync records the newest active day of the instances it lists, so a day measured after the last sync reaches the finding with the next one.
+
+One call answers one page. `items` carries the resources, and `next_cursor` is what the next call passes as `cursor`; a null `next_cursor` is the end of the walk.
+
+A deployment without `TALLY_REPORTING_VM_URL` measures nothing: it still serves `unbound`, and every bound resource older than `min_days` is `unmeasured`. The operation takes a `read_all` token, as the other reports do, and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Serve only the resources of this cloud. |
+| `project_id` | `query` | no | string | Serve only the resources of this project, named the way its cloud names it. |
+| `kind` | `query` | no | `floating_ip`, `router` | Serve only the resources of this kind. |
+| `finding` | `query` | no | `unbound`, `silent`, `unmeasured`, `used` | Serve only the resources with this finding. Leaving it out serves the unbound and the silent ones. |
+| `min_days` | `query` | no | integer, 1 to 3650 | How many days a floating IP or router has to be unbound, or bound without traffic, to be idle, and how many days the window of a cloud holds. Leaving it out applies the deployment's `TALLY_REPORTING_NETWORK_IDLE_DAYS`, and the answer names the value applied either way. |
+| `limit` | `query` | no | integer, 1 to 1000, default `100` | How many items one page carries at most. |
+| `cursor` | `query` | no | string | The `next_cursor` of the page before this one. It is opaque: a client passes it back as it received it and reads nothing out of it. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | One page of floating IPs and routers. | [NetworkUsageList](/reference/api/reporting-api-schemas#networkusagelist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
 ### `GET /api/v1/reports/instance-usage/trend`
 
 Report what one project reserved and used per day

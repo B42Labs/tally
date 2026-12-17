@@ -126,6 +126,9 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.UnattachedVolumeRefreshSeconds != 900 {
 		t.Errorf("UnattachedVolumeRefreshSeconds = %d, want 900", cfg.UnattachedVolumeRefreshSeconds)
 	}
+	if cfg.NetworkIdleDays != 30 {
+		t.Errorf("NetworkIdleDays = %d, want 30", cfg.NetworkIdleDays)
+	}
 	// Nothing is measured unless a deployment names the metrics store.
 	if cfg.VMURL != "" || cfg.UsageQueriesPath != "" {
 		t.Errorf("VMURL = %q, UsageQueriesPath = %q, want both empty", cfg.VMURL, cfg.UsageQueriesPath)
@@ -349,6 +352,59 @@ func TestLoadBoundsTheUnattachedVolumeSettings(t *testing.T) {
 		{"TALLY_REPORTING_UNATTACHED_VOLUME_DAYS", "thirty", "parsing the environment:"},
 		{"TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S", "0", "TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S: 0 must be positive"},
 		{"TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S", "-1", "TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S: -1 must be positive"},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.variable+"="+tc.value, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+				tc.variable:              tc.value,
+			})
+
+			_, err := config.Load()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Load() error = %v, want it to carry %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadBoundsTheNetworkSettings(t *testing.T) {
+	loads := []struct {
+		name, variable, value string
+		check                 func(config.Config) bool
+	}{
+		{
+			name: "a threshold of 1 loads", variable: "TALLY_REPORTING_NETWORK_IDLE_DAYS", value: "1",
+			check: func(c config.Config) bool { return c.NetworkIdleDays == 1 },
+		},
+		{
+			name: "a threshold of 3650 loads", variable: "TALLY_REPORTING_NETWORK_IDLE_DAYS", value: "3650",
+			check: func(c config.Config) bool { return c.NetworkIdleDays == 3650 },
+		},
+	}
+	for _, tc := range loads {
+		t.Run(tc.name, func(t *testing.T) {
+			setEnv(t, map[string]string{
+				"TALLY_REPORTING_DB_URL": "postgres://tally@localhost/tally",
+				tc.variable:              tc.value,
+			})
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load() error = %v, want nil", err)
+			}
+			if !tc.check(cfg) {
+				t.Errorf("Load() = %+v, want %s read as %q", cfg, tc.variable, tc.value)
+			}
+		})
+	}
+
+	refusals := []struct {
+		variable, value, want string
+	}{
+		{"TALLY_REPORTING_NETWORK_IDLE_DAYS", "0", "TALLY_REPORTING_NETWORK_IDLE_DAYS: 0 must be positive"},
+		{"TALLY_REPORTING_NETWORK_IDLE_DAYS", "3651", "TALLY_REPORTING_NETWORK_IDLE_DAYS: 3651 must be at most 3650"},
+		{"TALLY_REPORTING_NETWORK_IDLE_DAYS", "thirty", "parsing the environment:"},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.variable+"="+tc.value, func(t *testing.T) {

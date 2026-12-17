@@ -137,7 +137,7 @@ func rowOf(cloud string, res Resource, before sqlcgen.ListNetworkBindingsRow, ac
 	}
 
 	// An active day before the day the binding began belongs to another binding.
-	first := since.Time.UTC().Truncate(24 * time.Hour)
+	first := utcDay(since.Time)
 	for _, id := range res.InstanceIDs {
 		day, ok := activeOn[id]
 		if ok && !day.Before(first) && (!lastActive.Valid || day.After(lastActive.Time)) {

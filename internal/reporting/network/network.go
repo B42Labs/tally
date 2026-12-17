@@ -47,3 +47,22 @@ type Resource struct {
 	// traffic nothing measures.
 	UnmeasuredPorts int
 }
+
+// Finding is what the report says of a floating IP or router.
+type Finding string
+
+const (
+	// Unbound is a resource that has not been bound for at least the minimum
+	// number of days.
+	Unbound Finding = "unbound"
+	// Silent is a resource bound for at least the minimum number of days whose
+	// instances reached the idle network threshold on none of the window's
+	// days.
+	Silent Finding = "silent"
+	// Unmeasured is a resource that would be silent, but whose traffic is not
+	// fully known.
+	Unmeasured Finding = "unmeasured"
+	// Used is every other resource, one bound for fewer than the minimum
+	// number of days included.
+	Used Finding = "used"
+)

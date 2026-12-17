@@ -36,6 +36,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/instanceusage"
 	"github.com/b42labs/tally/internal/reporting/metrics"
+	"github.com/b42labs/tally/internal/reporting/network"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
@@ -120,6 +121,14 @@ type Options struct {
 	// come from the TALLY_REPORTING_INSTANCE_* settings.
 	InstanceUsageDays       int
 	InstanceUsageThresholds instanceusage.Thresholds
+	// Network is the report the network usage operations answer from. When
+	// nil, NewRouter builds one over Queries and Costs that reads the
+	// measured traffic, the way Unattached defaults.
+	Network *network.Report
+	// NetworkIdleDays is the threshold in days the network usage operations
+	// apply when a request names none. It comes from
+	// TALLY_REPORTING_NETWORK_IDLE_DAYS.
+	NetworkIdleDays int
 }
 
 // NewRouter assembles the API: the middleware stack, the request validator, and
@@ -151,6 +160,10 @@ func NewRouter(opts Options) (http.Handler, error) {
 	report := opts.Unattached
 	if report == nil {
 		report = unattached.New(opts.Queries, opts.Costs)
+	}
+	networkReport := opts.Network
+	if networkReport == nil {
+		networkReport = network.New(opts.Queries, opts.Costs, true)
 	}
 
 	r := chi.NewRouter()
@@ -196,6 +209,9 @@ func NewRouter(opts Options) (http.Handler, error) {
 		instanceUsage:           opts.InstanceUsage,
 		instanceUsageDays:       opts.InstanceUsageDays,
 		instanceUsageThresholds: opts.InstanceUsageThresholds,
+
+		network:         networkReport,
+		networkIdleDays: opts.NetworkIdleDays,
 
 		now: now,
 	}

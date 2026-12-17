@@ -72,6 +72,15 @@ const (
 	instanceUsageTrendRoute    = instanceUsageRoute + "/trend"
 )
 
+// The chi patterns the network usage report is mounted under. The sums and the
+// traffic hang off the list, and each has to be the pattern the generated
+// wiring registers, letter for letter.
+const (
+	networkUsageRoute         = "/api/v1/reports/network-usage"
+	networkUsageProjectsRoute = networkUsageRoute + "/projects"
+	networkTrafficRoute       = networkUsageRoute + "/traffic"
+)
+
 // The chi patterns of the two pricing operations. Each has to be the pattern
 // the generated wiring registers, letter for letter.
 const (
@@ -167,6 +176,13 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		http.MethodGet + " " + instanceUsageRoute:         auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + instanceUsageProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + instanceUsageTrendRoute:    auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+
+		// The network usage report names the projects of every cloud and what
+		// they hold, and has no project-scoped view, so its three routes take
+		// read_all as the other reports do.
+		http.MethodGet + " " + networkUsageRoute:         auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + networkUsageProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + networkTrafficRoute:       auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 
 		// A price list has no project to scope it by, so every token reads the
 		// rates of every platform and estimates a price at them.
