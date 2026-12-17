@@ -79,18 +79,23 @@ the values of a row of `rated.csv`.
 ## Read the costs and one statement
 
 1. Read what the run billed every project. `base` is the sum of the line items
-   and the related costs before adjustments, `total` what the statement bills,
-   and `resource_types` adds up to `base`:
+   and the related costs before adjustments, and `total` what the statement
+   bills. `resource_types` and `applications` split `base`, and each of the two
+   adds up to it:
 
    ```sh
    curl -sS -H "$auth" "$TALLY_API/api/v1/runs/$run/costs" \
-     | jq -c '.items[] | {cloud, project_id, base, total, currency}'
+     | jq -c '.items[] | {cloud, project_id, base, total, currency, applications}'
    ```
 
    ```json
-   {"cloud":"os-dr","project_id":"proj-789","base":22.32,"total":22.32,"currency":"EUR"}
-   {"cloud":"os-prod","project_id":"proj-456","base":128.45,"total":128.45,"currency":"EUR"}
+   {"cloud":"os-dr","project_id":"proj-789","base":22.32,"total":22.32,"currency":"EUR","applications":[{"amount":22.32,"application":"untagged"}]}
+   {"cloud":"os-prod","project_id":"proj-456","base":128.45,"total":128.45,"currency":"EUR","applications":[{"amount":128.45,"application":"untagged"}]}
    ```
+
+   `untagged` holds every resource that names no application, and the line items
+   of a run that finished before the engine recorded applications. Naming them
+   is in [report cost by application](/how-to/openstack/report-cost-by-application).
 
    A page holds 100 items unless `limit` asks for up to 200. A
    `next_cursor` that is not null is passed back as `cursor` for the next
@@ -101,7 +106,7 @@ the values of a row of `rated.csv`.
 
    ```sh
    curl -sS -H "$auth" "$TALLY_API/api/v1/runs/$run/documents/os-prod/proj-456" \
-     | jq '{project_id, total, currency, line_items: [.line_items[] | {resource_id, total}]}'
+     | jq '{project_id, total, currency, line_items: [.line_items[] | {resource_id, application, total}]}'
    ```
 
    ```json
@@ -112,11 +117,16 @@ the values of a row of `rated.csv`.
      "line_items": [
        {
          "resource_id": "abc-123",
+         "application": "untagged",
          "total": 128.45
        }
      ]
    }
    ```
+
+   A resource whose application changed during the month has one line item per
+   application. A statement stored before the engine recorded applications has
+   no `application` member, and the same command prints `null` for it.
 
    For a correction run the same path answers the project's credit note.
 
@@ -159,12 +169,12 @@ the values of a row of `rated.csv`.
 
    ```sh
    page="$(curl -sS -H "$auth" "$TALLY_API/api/v1/runs/$run/rated-records?limit=2")"
-   echo "$page" | jq -c '.items[] | {resource_id, from_ts, dimension, quantity, amount}'
+   echo "$page" | jq -c '.items[] | {resource_id, application, from_ts, dimension, quantity, amount}'
    ```
 
    ```json
-   {"resource_id":"abc-123","from_ts":"2026-03-01T00:00:00Z","dimension":"disk_gb","quantity":80.0000,"amount":19.20}
-   {"resource_id":"abc-123","from_ts":"2026-03-01T00:00:00Z","dimension":"egress_gb","quantity":18.0000,"amount":1.62}
+   {"resource_id":"abc-123","application":"untagged","from_ts":"2026-03-01T00:00:00Z","dimension":"disk_gb","quantity":80.0000,"amount":19.20}
+   {"resource_id":"abc-123","application":"untagged","from_ts":"2026-03-01T00:00:00Z","dimension":"egress_gb","quantity":18.0000,"amount":1.62}
    ```
 
 2. Pass `next_cursor` back as `cursor` until it is null. The loop prints every
@@ -182,7 +192,9 @@ the values of a row of `rated.csv`.
    ```
 
    A correction run's deltas are walked the same way under
-   `/api/v1/runs/$run/deltas`.
+   `/api/v1/runs/$run/deltas`. Each names its `application` as well: usage that a
+   late event moved to another application is a credit under the one and a debit
+   under the other.
 
 ## Check the result
 

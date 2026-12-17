@@ -208,7 +208,7 @@ The upgrade has three consequences:
    ```
 
    ```json
-   {"items":[{"cloud":"os-prod-eu1","created_at":"2026-05-14T02:10:33Z","deleted_at":null,"first_event_at":"2026-05-14T02:10:33Z","last_event_at":"2026-05-14T02:10:33Z","last_event_type":"sync.create","last_payload":{"size":{"size_gb":100,"type":"incremental"},"state":"available"},"platform":"openstack","project_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0","resource_id":"6d4a2f18-3b9c-4e71-a5d0-8f2e6c1b9d47","resource_type":"volume_backup","size":{"size_gb":100,"type":"incremental"},"state":"available"}],"next_cursor":null}
+   {"items":[{"application":"untagged","cloud":"os-prod-eu1","created_at":"2026-05-14T02:10:33Z","deleted_at":null,"first_event_at":"2026-05-14T02:10:33Z","last_event_at":"2026-05-14T02:10:33Z","last_event_type":"sync.create","last_payload":{"size":{"size_gb":100,"type":"incremental"},"state":"available"},"platform":"openstack","project_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0","resource_id":"6d4a2f18-3b9c-4e71-a5d0-8f2e6c1b9d47","resource_type":"volume_backup","size":{"size_gb":100,"type":"incremental"},"state":"available"}],"next_cursor":null}
    ```
 
    Every backup carries its `size_gb` and whether it is `full` or

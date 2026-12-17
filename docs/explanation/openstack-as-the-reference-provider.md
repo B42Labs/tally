@@ -51,7 +51,9 @@ built on
 The collector consumes oslo.messaging notifications over AMQP, from the same bus
 Ceilometer listens on, and maps each one to a canonical event with a normalised
 `payload.state` and `payload.size` (see
-[events as the source of truth](/explanation/events-as-the-source-of-truth)).
+[events as the source of truth](/explanation/events-as-the-source-of-truth)). On
+an instance or a volume it sets `payload.application` as well, the value of the
+one metadata key `TALLY_OSC_APPLICATION_KEY` names.
 That mapping is the whole of the provider-specific work: nova's `vm_state`
 vocabulary and the units OpenStack reports its quantities in stop at the
 collector, and the core stores the canonical form. What comes out is buffered

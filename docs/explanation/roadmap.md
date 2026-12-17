@@ -63,13 +63,13 @@ and its Meta Issue is
 ## Phase 3: metering and rating
 
 Phase 3 built the metering and rating engine: usage records per resource per
-calendar month in neutral units, split on every change of size, state or
-project; the versioned pricing model applied to them in decimal arithmetic with
-normative rounding; the billing period lifecycle from open through grace to
-finalized and corrected, with immutable finalized runs and delta-based
-correction runs; and the attribution of related costs across the project graph
-without double billing. The concept's worked examples became the engine's golden
-test suite, with exact expected numbers and no tolerance.
+calendar month in neutral units, split on every change of size, state, project
+or application; the versioned pricing model applied to them in decimal
+arithmetic with normative rounding; the billing period lifecycle from open
+through grace to finalized and corrected, with immutable finalized runs and
+delta-based correction runs; and the attribution of related costs across the
+project graph without double billing. The concept's worked examples became the
+engine's golden test suite, with exact expected numbers and no tolerance.
 
 The phase is built, and
 [an acceptance drill](https://github.com/B42Labs/tally/issues/51) took a full

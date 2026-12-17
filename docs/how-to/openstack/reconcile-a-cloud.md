@@ -242,9 +242,13 @@ shows.
 
    [`cloud`, `platform`, `adapter` and `adapter_config`](/reference/configuration/clouds-file#entries)
    are the members of an entry, and
-   [`os_cloud` and `include_octavia`](/reference/configuration/clouds-file#the-openstack-adapter)
-   are the two settings this adapter takes. Parsing is strict: a key the
-   adapter does not know is refused with the key named.
+   [`os_cloud`, `include_octavia` and `application_key`](/reference/configuration/clouds-file#the-openstack-adapter)
+   are the three settings this adapter takes. Parsing is strict: a key the
+   adapter does not know is refused with the key named. `application_key` names
+   the metadata key whose value an instance or a volume is billed under, and
+   has to be the one the collector is set to, as
+   [report cost by application](/how-to/openstack/report-cost-by-application)
+   shows.
 
 2. Restart the Reporting API. It reads its clouds once, at startup:
 
@@ -404,8 +408,9 @@ instant its caller picked.
 
    `refreshed` counts the updates that changed only what no notification
    carries, the listener and pool counts of a load balancer or the name of an
-   image for example, or that added the image of an instance an older collector
-   did not book, and `updated` counts every other update
+   image for example, that added the image of an instance an older collector
+   did not book, or that changed only the application of an instance or a
+   volume. `updated` counts every other update
    ([what a run counts as refreshed](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed)).
    A row an earlier release wrote carries no `refreshed`.
 

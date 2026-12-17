@@ -26,7 +26,7 @@ fixes these terms.
 | projection | `current_resources`: derived, rebuildable state, never authoritative. |
 | collector | A provider-side service that pushes events with `source` `collector`. |
 | reconciliation | A server-side periodic sync that emits synthetic events with `source` `reconciliation`. |
-| timeline, interval | The per-resource sequence of half-open intervals `[from, to)` with a constant `(state, size, project_id)`, folded from the resource's event history. |
+| timeline, interval | The per-resource sequence of half-open intervals `[from, to)` with a constant `(state, size, project_id, application)`, folded from the resource's event history. |
 | usage record | Metering output: one interval clipped to a billing period, with a `usage` object. |
 | rated record | Rating output: money per dimension per usage record. |
 | run | One versioned metering and rating execution, `regular` or `correction`. |

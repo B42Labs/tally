@@ -64,7 +64,7 @@ the [metrics](/reference/observability/metrics#instance-usage-gauges) page.
    as well, and [migrate both databases](/how-to/engine/migrate-both-databases)
    covers the order, the roles and a failed apply.
 
-   Migration 9 fills nothing in for the snapshots that are stored already. Where
+   Engine migration 9 fills nothing in for the snapshots stored already. Where
    last month has no completed run yet, an instance whose window starts in last
    month is listed with `costs` empty and `cost_through` null until that run
    completes.

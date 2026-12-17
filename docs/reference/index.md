@@ -90,7 +90,7 @@ apart unnoticed.
   writes, their names, their JSON members and their CSV columns.
 - [OpenStack notification mapping](/reference/formats/notification-mapping)
   states which oslo notification types the collector records, the event each one
-  becomes, and how its state and size are read.
+  becomes, and how its state, size and application are read.
 
 ### Observability
 

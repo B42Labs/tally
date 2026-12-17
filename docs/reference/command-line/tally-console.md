@@ -206,17 +206,26 @@ the page the API answered, which its row count says, and its next link carries
 both parameters along. The timeline of a resource page draws every segment
 whatever the segment table is filtered to.
 
+The `segments` table names the application each interval was billed under, and
+the `deltas` table the one each delta belongs to. Two deltas can differ in it
+alone, where usage moved from one application to another. The timeline labels a
+bar with its state, so a tag that changed inside one state shows as two adjacent
+bars of that state.
+
 A statement is rendered in sections, the project's own line items and then one
 per related cost. A section opens with a summary table of its items, resource
-type, resource, description, hours and total, sorted by total descending until
-the viewer sorts it otherwise. The resource of a row leads to the item's detail
-block below, and the blocks follow the summary's order and filter, so filtering
-the summary to one resource shows that resource's detail alone. Every block
-starts folded. The resource of a summary row leads to its block unfolded: the
-link names the block in `open` and in its fragment, so the page comes back
-with that block open and scrolled to, and any other block unfolds by hand. A
-block's heading links the resource's page, and its table holds one row per
-metric of every period, with the period's total as a row of its own. A description that
+type, resource, application, description, hours and total, sorted by total
+descending until the viewer sorts it otherwise. A resource whose application
+changed within the period has one item per application, and an item of a document
+stored before its lines named an application shows `untagged`. The resource of a
+row leads to the item's detail block below, and the blocks follow the summary's
+order and filter, so filtering the summary to one resource shows that resource's
+detail alone. Every block starts folded. The resource of a summary row leads to
+its block unfolded: the link names the block in `open` and in its fragment, so
+the page comes back with that block open and scrolled to, and any other block
+unfolds by hand. A block's heading names the application beside the resource, a
+link below it opens the resource's page, and its table holds one row per metric
+of every period, with the period's total as a row of its own. A description that
 only repeats the item's type and id is left out. A value of exactly zero is
 printed in the muted colour, so the amounts that are not zero stand out.
 
@@ -227,11 +236,11 @@ document by. The head names the run the note corrects and carries the base,
 net and kickback deltas where the note holds them. The adjustments table shows
 each adjustment's rate beside what the corrected run applied, what the
 correction applied and the difference. A section's summary lists resource type,
-resource and total, and it opens in the order the note lists its items: a note
-credits some items and debits others, so neither direction of the total puts
-the largest movement first, and a heading still sorts it. An item's block holds
-one row per dimension, with the amount the corrected run billed, the amount
-the correction rated and the delta. A document stored under a correction run
+resource, application and total, and it opens in the order the note lists its
+items: a note credits some items and debits others, so neither direction of the
+total puts the largest movement first, and a heading still sorts it. An item's
+block holds one row per dimension, with the amount the corrected run billed, the
+amount the correction rated and the delta. A document stored under a correction run
 that names no run it corrects is not a credit note and is answered 503.
 
 ## A billing period

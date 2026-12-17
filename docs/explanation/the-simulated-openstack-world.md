@@ -667,15 +667,16 @@ and `compare` leaves one a model prices uncompared.
 
 The fold splits an interval where the state, the size, or the project changes,
 closes it on a delete, keeps two consecutive facts of equal state, size, and
-project in one interval, and drops an interval of no length. Every interval is
-then clipped to the month: a start before the period start moves to it, an open
-end or one past the period end moves to the period end, and a resource whose
-intervals all fall outside the month is left out. A month with every fault
-switch off emits no instant outside the period, so the clip there only closes
-the open interval of a resource that outlives it. The other end of the rule is
-what the `pre-existing` and the `missing-create` switches rely on: the
-transitions they move behind the period start open an interval the clip pulls
-back to it.
+project in one interval, and drops an interval of no length. The engine splits on
+a changed application as well, but the simulated cloud tags nothing, so its month
+is `untagged` throughout and the two folds agree. Every interval is then clipped
+to the month: a start before the period start moves to it, an open end or one
+past the period end moves to the period end, and a resource whose intervals all
+fall outside the month is left out. A month with every fault switch off emits no
+instant outside the period, so the clip there only closes the open interval of a
+resource that outlives it. The other end of the rule is what the `pre-existing`
+and the `missing-create` switches rely on: the transitions they move behind the
+period start open an interval the clip pulls back to it.
 
 The counts are one entry per project and Tally event type, one count per
 billable notification the collector records. The event types are the mapping's:
