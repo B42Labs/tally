@@ -51,9 +51,10 @@ groups:
 
       # A refreshed correction is a size member only a sync delivers, such as
       # the listener and pool counts of a load balancer or the name of an
-      # image, or the image of an instance an older collector did not book,
-      # which the first sync after an upgrade books. It is no missed event, so
-      # the drift sum leaves it out.
+      # image, the image of an instance an older collector did not book, which
+      # the first sync after an upgrade books, or a changed application tag,
+      # which no notification announces. It is no missed event, so the drift
+      # sum leaves it out.
       - alert: TallyReconciliationDriftHigh
         expr: sum by (cloud) (increase(tally_sync_resources_reconciled_total{action!="refreshed"}[6h])) > 50
         labels:

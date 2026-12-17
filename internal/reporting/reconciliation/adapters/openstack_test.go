@@ -718,6 +718,29 @@ func TestOpenStackRefusesAnUnusableConfig(t *testing.T) {
 			want: "include_octavia",
 		},
 		{
+			name: "application_key is not a string",
+			cfg:  map[string]any{"os_cloud": testCloud, "application_key": 42},
+			want: "application_key must be a string, got int",
+		},
+		{
+			// What a clouds file holds whose line names the setting and no value.
+			name: "application_key has no value",
+			cfg:  map[string]any{"os_cloud": testCloud, "application_key": nil},
+			want: "application_key must be a string, got <nil>",
+		},
+		{
+			name: "application_key is empty",
+			cfg:  map[string]any{"os_cloud": testCloud, "application_key": ""},
+			want: "application_key must not be empty",
+		},
+		{
+			// Whitespace alone is a key no resource carries, and every sync would
+			// observe the whole cloud as untagged.
+			name: "application_key is whitespace",
+			cfg:  map[string]any{"os_cloud": testCloud, "application_key": " \t "},
+			want: "application_key must not be empty",
+		},
+		{
 			// The scope is established against the cloud, so no setting names the
 			// role it is granted by, and this one is refused like any other the
 			// adapter does not know. A setting that named it would be the only guard
@@ -2556,6 +2579,131 @@ func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) 
 		if seenTypes[resourceType] == 0 {
 			t.Errorf("ListResources() observed no %s, want the recorded ones", resourceType)
 		}
+	}
+}
+
+// applicationsOf renders the application each observation of one type carries, in
+// the order of the listing. It tells a resource observed without the tag from one
+// whose application was not observed, which are the two the diff treats apart.
+func applicationsOf(observed []reconciliation.ObservedResource, resourceType string) []string {
+	var applications []string
+	for _, resource := range ofType(observed, resourceType) {
+		application := "none"
+		if resource.Application != nil {
+			application = strconv.Quote(*resource.Application)
+		}
+		applications = append(applications, resource.ResourceID+" "+application)
+	}
+	return applications
+}
+
+// TestOpenStackObservesTheApplication covers the value read from the metadata of
+// servers and volumes. Of the four recorded ones of each type, the first carries
+// the key, the second has empty metadata, the third spells the key in another
+// case, and the fourth is listed without the metadata member. The fourth is nil:
+// an answer that says nothing about metadata must not clear what the projection
+// holds. No other type is observed with an application, whatever the cloud is
+// configured with.
+func TestOpenStackObservesTheApplication(t *testing.T) {
+	taggedServers := []string{
+		`1b7e4c02-5d3a-4f86-9a1c-e08d2b6f7c31 "web"`,
+		`6f2a9d85-c417-4b0e-8e53-7a1d4c9b2e60 ""`,
+		`a83c5e17-2b96-4d7f-b04a-5c8e1f3d6a92 ""`,
+		`d40f7b6a-91e8-4c25-a6d7-3b2c0e5f8a14 none`,
+		// Its value holds two NULs, which the collector removes as well. One left
+		// in would get every event of the server refused at ingest.
+		`e92d4a07-63cb-4f18-95ae-1c7f0b8d2e53 "web"`,
+	}
+	taggedVolumes := []string{
+		`27c8e1f4-0a5b-4396-8d2e-b16f9c4a7d53 "database"`,
+		`58d16a3f-e74c-4b81-9c60-2f5a8e0b3d97 ""`,
+		`93fa0b2d-6c15-4e78-a5b9-8d7e4c1f6023 ""`,
+		`ce5b7940-18ad-4f32-b7e6-a94c3d0f5b68 none`,
+		`0d4e7a96-b28f-4c53-8e1b-f5a3c9d60721 "web"`,
+	}
+
+	tests := []struct {
+		name        string
+		cfg         map[string]any
+		wantServers []string
+		wantVolumes []string
+	}{
+		{
+			name:        "the key is configured",
+			cfg:         map[string]any{"application_key": "application"},
+			wantServers: taggedServers,
+			wantVolumes: taggedVolumes,
+		},
+		{
+			// The collector trims TALLY_OSC_APPLICATION_KEY, so the same text in
+			// both places has to name the same key here.
+			name:        "the configured key is padded",
+			cfg:         map[string]any{"application_key": " application\t"},
+			wantServers: taggedServers,
+			wantVolumes: taggedVolumes,
+		},
+		{
+			name: "no key is configured",
+			cfg:  map[string]any{},
+			wantServers: []string{
+				`1b7e4c02-5d3a-4f86-9a1c-e08d2b6f7c31 none`,
+				`6f2a9d85-c417-4b0e-8e53-7a1d4c9b2e60 none`,
+				`a83c5e17-2b96-4d7f-b04a-5c8e1f3d6a92 none`,
+				`d40f7b6a-91e8-4c25-a6d7-3b2c0e5f8a14 none`,
+				`e92d4a07-63cb-4f18-95ae-1c7f0b8d2e53 none`,
+			},
+			wantVolumes: []string{
+				`27c8e1f4-0a5b-4396-8d2e-b16f9c4a7d53 none`,
+				`58d16a3f-e74c-4b81-9c60-2f5a8e0b3d97 none`,
+				`93fa0b2d-6c15-4e78-a5b9-8d7e4c1f6023 none`,
+				`ce5b7940-18ad-4f32-b7e6-a94c3d0f5b68 none`,
+				`0d4e7a96-b28f-4c53-8e1b-f5a3c9d60721 none`,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serve(t, serversPath, "servers_application.json")
+			cloud.serve(t, volumesPath, "volumes_application.json")
+			cloud.serve(t, floatingIPsPath, "floatingips.json")
+			cloud.serve(t, imagesPath, "images.json")
+			cloud.serve(t, snapshotsPath, "snapshots.json")
+			cloud.serve(t, backupsPath, "backups.json")
+			cloud.serve(t, loadBalancersPath, "loadbalancers.json")
+			writeCloudsYAML(t, cloud.URL)
+
+			cfg := map[string]any{"os_cloud": testCloud, "include_octavia": true}
+			maps.Copy(cfg, tt.cfg)
+			observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+				cfg, nil, time.Now().UTC()))
+			if len(errs) != 0 {
+				t.Fatalf("ListResources() errors = %v, want none", errs)
+			}
+
+			for resourceType, want := range map[string][]string{
+				"instance": tt.wantServers, "volume": tt.wantVolumes,
+			} {
+				if got := applicationsOf(observed, resourceType); !slices.Equal(got, want) {
+					t.Errorf("ListResources() observed the %s applications\n\t%s\nwant\n\t%s", resourceType,
+						strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+				}
+			}
+			for _, resourceType := range []string{
+				"floating_ip", "image", "volume_snapshot", "volume_backup", "loadbalancer",
+			} {
+				applications := applicationsOf(observed, resourceType)
+				if len(applications) == 0 {
+					t.Errorf("ListResources() observed no %s, want the recorded ones", resourceType)
+				}
+				for _, application := range applications {
+					if !strings.HasSuffix(application, " none") {
+						t.Errorf("%s %s is observed with an application, want none", resourceType, application)
+					}
+				}
+			}
+		})
 	}
 }
 

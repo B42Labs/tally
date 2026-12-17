@@ -223,7 +223,7 @@
           "showLineNumbers": false,
           "showMiniMap": false
         },
-        "content": "Non-zero `created`/`deleted` here = collectors missed events → investigate before period finalization\n\nA `refreshed` count is the listener and pool counts of load balancers, which only a sync delivers; it is no missed event, and `TallyReconciliationDriftHigh` leaves it out.\n"
+        "content": "Non-zero `created`/`deleted` here = collectors missed events → investigate before period finalization\n\nA `refreshed` count is a change no notification announces, such as the listener and pool counts of load balancers or a changed application tag; it is no missed event, and `TallyReconciliationDriftHigh` leaves it out. A count that stays steady can mean that the collector and the clouds file name two different application keys.\n"
       }
     }
   ]

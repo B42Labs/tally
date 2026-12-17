@@ -79,6 +79,11 @@ type ObservedResource struct {
 	Size         map[string]any
 	CreatedAt    *time.Time // real creation time if the API exposes it
 	DeletedAt    *time.Time // set only for resources reported as deleted
+	// Application is the value the resource carries under the metadata key
+	// configured for its cloud. Nil means the adapter did not observe it, which
+	// never corrects a row, and the empty string means the resource carries no
+	// such tag.
+	Application *string
 	// Transitional reports that the platform is in the middle of changing the
 	// resource. The framework books no correction for it in this run.
 	Transitional bool

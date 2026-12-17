@@ -7,8 +7,11 @@
 # cloud from there. os_cloud is the entry name in secrets/clouds.yaml the
 # adapter authenticates with. include_octavia: true belongs to a cloud whose
 # TALLY_OSC_EXCHANGES lists octavia, so the load balancers the events book are
-# the ones the sync lists. docs/reference/configuration/clouds-file.md lists
-# every key.
+# the ones the sync lists. application_key, a third setting of adapter_config,
+# belongs to a cloud that sets TALLY_OSC_APPLICATION_KEY, and has to name the
+# same metadata key. Leave the line out rather than empty: an empty key is
+# refused and fails every sync. docs/reference/configuration/clouds-file.md
+# lists every key.
 #
 # The Makefile reads the cloud and os_cloud lines as text: keep each at its
 # indentation, unquoted, with no comment after the value.

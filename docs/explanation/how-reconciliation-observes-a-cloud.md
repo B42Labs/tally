@@ -42,6 +42,13 @@ image is observed with its `name` and the glance properties `os_distro` and
 `os_version`. Each of these members is observed only when it is a non-empty
 string, which is the rule the collector follows when it books them.
 
+Where the cloud's entry names an `application_key`, an instance and a volume are
+observed with the value their metadata holds under that key as well, the
+`application` they are billed under. One whose metadata lacks the key is observed
+as a resource without a tag. Without a configured key, and where the platform's
+answer carries no metadata, the application is not observed at all, and a run
+never corrects what it did not observe.
+
 A volume snapshot is observed with the `size` cinder lists for it, as `size_gb`,
 and a volume backup with its `size` and with `type`: `incremental` where cinder
 lists the backup as `is_incremental`, and `full` otherwise. Cinder names a
@@ -319,7 +326,9 @@ rides along unless it is removed.
 
 Parsing is strict. A setting the adapter does not know is refused with the key
 named rather than ignored, so an operator who misspells `include_octavia` learns
-that instead of getting exactly the sync they did not ask for. The keys
+that instead of getting exactly the sync they did not ask for. A blank
+`application_key` is refused for the same reason: no resource carries a tag under
+it, so a sync that accepted it would book every resource as untagged. The keys
 themselves are on
 [the clouds file page](/reference/configuration/clouds-file).
 
@@ -541,7 +550,7 @@ The framework decides per correction, once it found the difference:
 | Correction | Deferred as `transitional` | Deferred as `recent` |
 | --- | --- | --- |
 | Create: a live resource the projection holds no live row for | the resource is in transition | the platform changed it inside the window, or the row exists and its newest event is inside it |
-| Update: the state, size or project differs | the resource is in transition | the platform changed it inside the window, or the row's newest event is inside it |
+| Update: the state, size, project or application differs | the resource is in transition | the platform changed it inside the window, or the row's newest event is inside it |
 | Delete the platform reported, from nova's deleted listing | never | the deletion, or the row's newest event, is inside the window |
 | Delete by absence: a live row of an enumerated type the listing did not name | never | the row's newest event is inside the window |
 
@@ -593,21 +602,45 @@ events of an older collector. A collector up to v0.9.0 did not book `image_id`
 on an instance, so the adapter reports `image_id` of every instance as a member
 an older collector did not book.
 
+The application is the third case. The events of an instance or a volume do carry
+it, but neither nova nor cinder sends a notification the collector books when a
+user changes a tag. Nova's `compute.instance.update` is not mapped: nova sends it
+on every state change of a cloud that sets `notify_on_state_change` and not at
+all on any other, and most of those events would say nothing new. A changed tag
+therefore reaches Tally with the next event of the resource or with the next
+sync, and for a resource nobody touches that is the sync.
+
 An update is counted as `refreshed` rather than `updated` when the observed
-state and project match the row, and every size member that differs is one no
-event carries, or one an older collector did not book that the observation
-holds and the stored size lacks. Any other member that only one side holds
-differs, and so does a member an older collector did not book that the stored
-size holds with another value. A state, an owner, or any other member that
-differs is something an event could have reported, so such an update stays
-`updated`, whatever else it changes. A row a lost create left without a size
-is one of those: the sync that books its whole size counts as `updated`.
+state and project match the row, and everything that differs is the application,
+a size member no event carries, or one an older collector did not book that the
+observation holds and the stored size lacks. Any other member that only one side
+holds differs, and so does a member an older collector did not book that the
+stored size holds with another value. A state, an owner, or any other member
+that differs is something an event could have reported, so such an update stays
+`updated`, whatever else it changes, the application included. A row a lost
+create left without a size is one of those: the sync that books its whole size
+counts as `updated`.
 
 The member an older collector did not book is what an upgrade relies on. The
 events it booked carry none of that member, and no stored event is rewritten,
 so the first sync after the upgrade books the member on every resource that has
 it. Counted as `updated`, those corrections would fire
 `TallyReconciliationDriftHigh` on every cloud with more than 50 instances.
+
+Setting the `application_key` of a running cloud does the same. The first sync
+after it books the application of every tagged resource no event has named yet
+and dates it at its own instant, so the usage of each of them splits there once.
+Everything before that instant stays under `untagged`. A tag changed later is
+dated the same way, and the time between the change and the sync is billed under
+the earlier application. A create is dated at the platform's creation instant, so
+a resource no event ever announced is billed under the tag the sync found for the
+whole of its life so far.
+
+A `refreshed` count that stays steady, sync after sync, is the sign of two
+different keys. The collector reads its key from `TALLY_OSC_APPLICATION_KEY` and
+the sync reads its own from the clouds file. Where the two differ, every event
+books the value under the one and the next sync puts back the value under the
+other, and the usage splits each time.
 
 The correction itself is the same `sync.update` either way, with the same id
 and the same payload. The difference lives in the run's tally alone: `refreshed`
@@ -618,9 +651,9 @@ balancer is in `pending_*` and as `recent` inside the settle window, and a
 deferred one is not counted as refreshed.
 
 `TallyReconciliationDriftHigh` sums every action but `refreshed`. A cloud whose
-load balancers gain and lose listeners, or whose images are renamed, would
-otherwise fire it on routine work, and an alert that fires on routine work hides
-the drift it is there for.
+load balancers gain and lose listeners, whose images are renamed, or whose users
+change the tags of their instances would otherwise fire it on routine work, and
+an alert that fires on routine work hides the drift it is there for.
 The Reconciliation Drift dashboard still draws `refreshed` as a series of its
 own.
 

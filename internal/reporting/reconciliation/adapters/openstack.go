@@ -47,6 +47,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/pagination"
 	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/money"
 	"github.com/b42labs/tally/internal/providers/openstack/osmap"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
@@ -94,6 +95,9 @@ type openStackConfig struct {
 	// is off by default: a deployment that runs no octavia would otherwise fail
 	// to enumerate a type it does not have, on every sync, forever.
 	includeOctavia bool
+	// applicationKey is the metadata key whose value an instance or a volume is
+	// observed under as its application. Empty observes none.
+	applicationKey string
 }
 
 // parseConfig reads one cloud's adapter_config. It refuses a setting it does
@@ -105,7 +109,7 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 	// every run rather than whichever the map iteration reached first.
 	for _, key := range slices.Sorted(maps.Keys(cfg)) {
 		switch key {
-		case "os_cloud", "include_octavia":
+		case "os_cloud", "include_octavia", "application_key":
 		default:
 			return openStackConfig{}, fmt.Errorf("unknown setting %q", key)
 		}
@@ -130,6 +134,18 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 			return openStackConfig{}, fmt.Errorf("include_octavia must be a boolean, got %T", raw)
 		}
 		parsed.includeOctavia = includeOctavia
+	}
+	if raw, ok := cfg["application_key"]; ok {
+		applicationKey, ok := raw.(string)
+		if !ok {
+			return openStackConfig{}, fmt.Errorf("application_key must be a string, got %T", raw)
+		}
+		// Trimmed the way the collector trims TALLY_OSC_APPLICATION_KEY, so that
+		// one key written in both places stays one key.
+		parsed.applicationKey = strings.TrimSpace(applicationKey)
+		if parsed.applicationKey == "" {
+			return openStackConfig{}, fmt.Errorf("application_key must not be empty")
+		}
 	}
 	return parsed, nil
 }
@@ -251,7 +267,11 @@ func (a *openStack) ListResources(ctx context.Context, cfg map[string]any, since
 			return openstack.NewBlockStorageV3(provider, endpointOptions)
 		}
 		for _, svc := range a.services(parsed, since, at, volumeClient) {
-			out := observer{resourceType: svc.resourceType, yield: yield}
+			out := observer{
+				resourceType:   svc.resourceType,
+				applicationKey: parsed.applicationKey,
+				yield:          yield,
+			}
 
 			// Building the client is what looks the service up in the catalog, so
 			// a cloud that publishes no endpoint for it fails here, and fails for
@@ -511,8 +531,23 @@ func probeAdminScope(ctx context.Context, provider *gophercloud.ProviderClient,
 // after every observation it builds from it.
 type observer struct {
 	resourceType string
-	yield        func(reconciliation.ObservedResource, error) bool
-	stopped      bool
+	// applicationKey is the configured metadata key, empty for a cloud that
+	// names none.
+	applicationKey string
+	yield          func(reconciliation.ObservedResource, error) bool
+	stopped        bool
+}
+
+// application reads the configured key out of a resource's metadata. It is nil,
+// which the framework reads as not observed, where no key is configured or the
+// platform's answer carried no metadata. A resource whose metadata lacks the key
+// is observed with the empty string.
+func (o *observer) application(metadata map[string]string) *string {
+	if o.applicationKey == "" || metadata == nil {
+		return nil
+	}
+	value := application.Clean(metadata[o.applicationKey])
+	return &value
 }
 
 // observe hands one resource to the stream and reports whether the consumer is
@@ -638,11 +673,12 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 				}
 			}
 			return out.observe(reconciliation.ObservedResource{
-				ResourceID: server.ID,
-				ProjectID:  server.TenantID,
-				State:      osmap.VMState(server.VmState),
-				Size:       size,
-				CreatedAt:  timestamp(server.Created),
+				ResourceID:  server.ID,
+				ProjectID:   server.TenantID,
+				State:       osmap.VMState(server.VmState),
+				Size:        size,
+				CreatedAt:   timestamp(server.Created),
+				Application: out.application(server.Metadata),
 				// Nova sets a task state for every operation in flight and clears it
 				// when the operation ends, and building is the vm_state of an
 				// instance that was never active.
@@ -853,6 +889,7 @@ func listVolumes(ctx context.Context, client *gophercloud.ServiceClient, out *ob
 					"type":    volume.VolumeType,
 				},
 				CreatedAt:    timestamp(volume.CreatedAt),
+				Application:  out.application(volume.Metadata),
 				Transitional: transitionalVolumeStatuses[volume.Status],
 				ChangedAt:    changedAt(volume.UpdatedAt, volume.CreatedAt),
 			})
