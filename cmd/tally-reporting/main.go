@@ -14,9 +14,10 @@
 // instance used on the finished days, on the same schedule and under the same
 // rule. With metrics enabled, a third one sums the OpenStack volumes that stay
 // unattached into their gauges every TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S
-// seconds, and, with TALLY_REPORTING_VM_URL set, a fourth one the instances
-// that reserve more than they use every
-// TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S seconds.
+// seconds, with TALLY_REPORTING_VM_URL set a fourth one the instances that
+// reserve more than they use every TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S
+// seconds, and a fifth one the floating IPs and routers of the clouds that
+// observe their network every TALLY_REPORTING_NETWORK_REFRESH_S seconds.
 //
 // SIGINT and SIGTERM begin a graceful shutdown: the server stops accepting
 // connections, in-flight requests get a bounded budget to finish, and the
@@ -267,7 +268,7 @@ func run(ctx context.Context) error {
 	// it: a day is written once, whichever of them gets to it first.
 	if measurer != nil {
 		go func() {
-			if awaitSchema(ctx, db, logger, schemaPollInterval) {
+			if awaitSchema(ctx, db, logger, "instance usage", schemaPollInterval) {
 				measureInstanceUsage(ctx, measurer, cfg.InstanceUsageDays, cfg.InstanceUsageRetentionDays, logger,
 					instanceUsageInterval)
 			}
@@ -311,8 +312,22 @@ func run(ctx context.Context) error {
 			Thresholds: usageThresholds,
 		})
 		go func() {
-			if awaitSchema(ctx, db, logger, schemaPollInterval) {
+			if awaitSchema(ctx, db, logger, "instance usage", schemaPollInterval) {
 				refresher.Run(ctx, time.Duration(cfg.InstanceUsageRefreshSeconds)*time.Second)
+			}
+		}()
+	}
+	// The network usage gauges run with or without a metrics store: without
+	// one they count the unbound resources and call every bound one
+	// unmeasured. They read the tables of migration 0017, so they wait for the
+	// schema the way the instance usage pass does.
+	if cfg.MetricsEnabled {
+		refresher := metrics.NewNetworkRefresher(networkReport, m, logger, metrics.NetworkOptions{
+			MinDays: cfg.NetworkIdleDays,
+		})
+		go func() {
+			if awaitSchema(ctx, db, logger, "network usage", schemaPollInterval) {
+				refresher.Run(ctx, time.Duration(cfg.NetworkRefreshSeconds)*time.Second)
 			}
 		}()
 	}
@@ -379,14 +394,16 @@ func fillStateSince(ctx context.Context, db *store.Store, m *metrics.Metrics, lo
 }
 
 // awaitSchema blocks until the reporting database carries the schema this build
-// needs, and asks again on every tick of interval. It logs that it waits, once,
-// and reports false when ctx ends first.
-func awaitSchema(ctx context.Context, db *store.Store, logger *slog.Logger, interval time.Duration) bool {
+// needs, and asks again on every tick of interval. It logs once that subject
+// waits, and reports false when ctx ends first.
+func awaitSchema(ctx context.Context, db *store.Store, logger *slog.Logger, subject string,
+	interval time.Duration,
+) bool {
 	err := db.Ready(ctx)
 	if err == nil {
 		return true
 	}
-	logger.Info("instance usage waits for the reporting schema", "error", err)
+	logger.Info(subject+" waits for the reporting schema", "error", err)
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

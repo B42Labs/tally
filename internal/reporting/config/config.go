@@ -61,6 +61,7 @@ const (
 	envOversizedCPU       = "TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT"
 	envOversizedMemory    = "TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT"
 	envNetworkIdleDays    = "TALLY_REPORTING_NETWORK_IDLE_DAYS"
+	envNetworkRefresh     = "TALLY_REPORTING_NETWORK_REFRESH_S"
 )
 
 // EnvNames is every variable this package reads, including the *_FILE
@@ -104,6 +105,7 @@ var EnvNames = []string{
 	envOversizedCPU,
 	envOversizedMemory,
 	envNetworkIdleDays,
+	envNetworkRefresh,
 }
 
 // The accepted values of TALLY_REPORTING_AUTH_MODE.
@@ -328,8 +330,13 @@ type Config struct {
 	// NetworkIdleDays is how many days a floating IP or router has to be
 	// unbound, or bound without traffic, before the network usage report
 	// calls it idle. The three report operations apply it to a request that
-	// names no min_days. It must be between 1 and 3650.
+	// names no min_days, and the network usage gauges count under it. It must
+	// be between 1 and 3650.
 	NetworkIdleDays int `env:"TALLY_REPORTING_NETWORK_IDLE_DAYS" envDefault:"30"`
+	// NetworkRefreshSeconds is the interval on which the network usage gauges
+	// are summed again. The rows behind them change with each sync and each
+	// measured day. It must be positive.
+	NetworkRefreshSeconds int `env:"TALLY_REPORTING_NETWORK_REFRESH_S" envDefault:"900"`
 }
 
 // Load reads the environment, resolves the file-backed secrets, and checks the
@@ -404,6 +411,9 @@ func Load() (Config, error) {
 	if cfg.NetworkIdleDays > maxNetworkIdleDays {
 		return Config{}, fmt.Errorf("%s: %d must be at most %d", envNetworkIdleDays, cfg.NetworkIdleDays,
 			maxNetworkIdleDays)
+	}
+	if cfg.NetworkRefreshSeconds <= 0 {
+		return Config{}, fmt.Errorf("%s: %d must be positive", envNetworkRefresh, cfg.NetworkRefreshSeconds)
 	}
 	if err := cfg.checkInstanceUsage(); err != nil {
 		return Config{}, err

@@ -616,6 +616,78 @@ func TestRunExportsTheUnattachedGauges(t *testing.T) {
 	}
 }
 
+// TestRunExportsTheNetworkGauges holds a deployment without a metrics store to
+// exporting the network usage gauges and answering the list: an unbound
+// floating IP counts as unbound, and a bound router as unmeasured.
+func TestRunExportsTheNetworkGauges(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	old := time.Now().AddDate(0, 0, -10)
+	for _, statement := range []string{
+		`INSERT INTO network_observed_clouds (cloud, observed_at) VALUES ('os-a', $1)`,
+		`INSERT INTO network_resources (cloud, kind, resource_id, project_id, name, bound, binding_since,
+		                                instance_ids, unmeasured_ports)
+		 VALUES ('os-a', 'floating_ip', 'fip-idle', 'p-1', '203.0.113.9', false, $1, '{}', 0),
+		        ('os-a', 'router', 'r-1', 'p-1', 'edge', true, $1, '{vm-1}', 0)`,
+	} {
+		if _, err := reporting.Store.Pool().Exec(t.Context(), statement, old); err != nil {
+			t.Fatalf("seeding the network: %v", err)
+		}
+	}
+
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_REPORTING_AUTH_MODE"] = "disabled"
+	env["TALLY_METRICS_ENABLED"] = "true"
+	env["TALLY_REPORTING_NETWORK_IDLE_DAYS"] = "7"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	const (
+		unbound    = `tally_network_resources{cloud="os-a",finding="unbound",kind="floating_ip",platform="openstack",project_id="p-1"} 1`
+		unmeasured = `tally_network_resources{cloud="os-a",finding="unmeasured",kind="router",platform="openstack",project_id="p-1"} 1`
+	)
+	url := fmt.Sprintf("http://127.0.0.1:%d/metrics", port)
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		body, status := get(t, url)
+		if status == http.StatusOK && sampleOf(body, "tally_network_idle_min_days") == 7 &&
+			strings.Contains(body, unbound) && strings.Contains(body, unmeasured) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /metrics = %d without the threshold 7, %s and %s 15s after the start:\n%s",
+				status, unbound, unmeasured, body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	body, status := get(t, fmt.Sprintf("http://127.0.0.1:%d/api/v1/reports/network-usage", port))
+	if status != http.StatusOK || !strings.Contains(body, `"resource_id":"fip-idle"`) ||
+		!strings.Contains(body, `"min_days":7`) {
+		t.Errorf("GET /api/v1/reports/network-usage = %d %s, want fip-idle at min_days 7", status, body)
+	}
+	body, status = get(t, fmt.Sprintf("http://127.0.0.1:%d/api/v1/reports/network-usage/traffic?cloud=os-a", port))
+	if status != http.StatusOK || strings.TrimSpace(body) != `{"billed_months":[],"days":[]}` {
+		t.Errorf("GET /api/v1/reports/network-usage/traffic = %d %s, want no days and no billed months",
+			status, body)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+		}
+	case <-time.After(shutdownTimeout / 2):
+		t.Fatalf("run() did not return within %v of the cancellation", shutdownTimeout/2)
+	}
+}
+
 // loggedPass reports whether the log carries the line of a state_since pass
 // that replayed the one row and left none.
 func loggedPass(log string) bool {
@@ -865,13 +937,18 @@ func TestRunMeasuresOnceTheSchemaIsMigrated(t *testing.T) {
 			}
 		}
 	}
-	// The pass waits, and the gauges that sum its rows do.
+	// The pass waits, the gauges that sum its rows do, and so do the network
+	// usage gauges.
 	waitForLog(`"msg":"instance usage waits for the reporting schema"`, 2)
+	waitForLog(`"msg":"network usage waits for the reporting schema"`, 1)
 	if _, err := store.Migrate(t.Context(), reporting.URL); err != nil {
 		t.Fatalf("Migrate() error = %v, want nil", err)
 	}
 	logged := waitForLog(`"msg":"measured instance usage"`, 1)
-	for _, failure := range []string{"could not measure instance usage", "could not refresh the instance usage gauges"} {
+	for _, failure := range []string{
+		"could not measure instance usage", "could not refresh the instance usage gauges",
+		"could not refresh the network usage gauges",
+	} {
 		if strings.Contains(logged, failure) {
 			t.Errorf("the log says %q, want both to wait for the schema:\n%s", failure, logged)
 		}

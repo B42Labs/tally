@@ -129,6 +129,9 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if cfg.NetworkIdleDays != 30 {
 		t.Errorf("NetworkIdleDays = %d, want 30", cfg.NetworkIdleDays)
 	}
+	if cfg.NetworkRefreshSeconds != 900 {
+		t.Errorf("NetworkRefreshSeconds = %d, want 900", cfg.NetworkRefreshSeconds)
+	}
 	// Nothing is measured unless a deployment names the metrics store.
 	if cfg.VMURL != "" || cfg.UsageQueriesPath != "" {
 		t.Errorf("VMURL = %q, UsageQueriesPath = %q, want both empty", cfg.VMURL, cfg.UsageQueriesPath)
@@ -381,6 +384,10 @@ func TestLoadBoundsTheNetworkSettings(t *testing.T) {
 			name: "a threshold of 3650 loads", variable: "TALLY_REPORTING_NETWORK_IDLE_DAYS", value: "3650",
 			check: func(c config.Config) bool { return c.NetworkIdleDays == 3650 },
 		},
+		{
+			name: "an interval of 1 loads", variable: "TALLY_REPORTING_NETWORK_REFRESH_S", value: "1",
+			check: func(c config.Config) bool { return c.NetworkRefreshSeconds == 1 },
+		},
 	}
 	for _, tc := range loads {
 		t.Run(tc.name, func(t *testing.T) {
@@ -405,6 +412,8 @@ func TestLoadBoundsTheNetworkSettings(t *testing.T) {
 		{"TALLY_REPORTING_NETWORK_IDLE_DAYS", "0", "TALLY_REPORTING_NETWORK_IDLE_DAYS: 0 must be positive"},
 		{"TALLY_REPORTING_NETWORK_IDLE_DAYS", "3651", "TALLY_REPORTING_NETWORK_IDLE_DAYS: 3651 must be at most 3650"},
 		{"TALLY_REPORTING_NETWORK_IDLE_DAYS", "thirty", "parsing the environment:"},
+		{"TALLY_REPORTING_NETWORK_REFRESH_S", "0", "TALLY_REPORTING_NETWORK_REFRESH_S: 0 must be positive"},
+		{"TALLY_REPORTING_NETWORK_REFRESH_S", "-1", "TALLY_REPORTING_NETWORK_REFRESH_S: -1 must be positive"},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.variable+"="+tc.value, func(t *testing.T) {
