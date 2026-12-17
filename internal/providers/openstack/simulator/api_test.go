@@ -53,7 +53,7 @@ func cloudServer(t *testing.T, at time.Time, resources ...OracleResource) (*http
 
 	handler, err := NewCloudAPI(NewClock(at, 0, time.Now), Oracle{
 		Cloud: "os-sim", PeriodFrom: cloudFrom, PeriodTo: cloudTo, Resources: resources,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewCloudAPI() error = %v, want nil", err)
 	}
@@ -75,7 +75,7 @@ func runServer(t *testing.T, at time.Time, resources ...OracleResource) *httptes
 	clock := NewClock(at, 744, func() time.Time { return wall })
 	api, err := NewCloudAPI(clock, Oracle{
 		Cloud: "os-sim", PeriodFrom: cloudFrom, PeriodTo: cloudTo, Resources: resources,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewCloudAPI() error = %v, want nil", err)
 	}
@@ -1003,7 +1003,7 @@ func TestNewCloudAPIRefusesAFlavorTheWorldDoesNotHold(t *testing.T) {
 		Resources: []OracleResource{
 			oneResource(typeInstance, "web-01", cloudDay(1), cloudTo, stateActive, size),
 		},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("NewCloudAPI() error = nil, want the flavor refused: a server served without " +
 			"its dimensions is observed sizeless")

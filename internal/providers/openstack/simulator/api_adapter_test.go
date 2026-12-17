@@ -95,7 +95,7 @@ func syncMonth(t *testing.T) Month {
 func observeMonth(t *testing.T, oracle Oracle, at, since time.Time) enumeration {
 	t.Helper()
 
-	api, err := NewCloudAPI(NewClock(at, 0, time.Now), oracle)
+	api, err := NewCloudAPI(NewClock(at, 0, time.Now), oracle, nil)
 	if err != nil {
 		t.Fatalf("NewCloudAPI() error = %v, want nil", err)
 	}
@@ -524,7 +524,7 @@ func TestFakeAPIReportsTheCountsNoNotificationCarried(t *testing.T) {
 }
 
 func TestFakeAPINamesTheVolumeTypesThroughTheRealAdapter(t *testing.T) {
-	api, err := NewCloudAPI(NewClock(cloudDay(1), 0, time.Now), syncMonth(t).Oracle)
+	api, err := NewCloudAPI(NewClock(cloudDay(1), 0, time.Now), syncMonth(t).Oracle, nil)
 	if err != nil {
 		t.Fatalf("NewCloudAPI() error = %v, want nil", err)
 	}

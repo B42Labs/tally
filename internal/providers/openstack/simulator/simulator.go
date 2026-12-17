@@ -382,7 +382,7 @@ func Run(ctx context.Context, cfg Config, opts RunOptions, publisher *Publisher,
 		return err
 	}
 	clock := NewClock(from, opts.Factor, time.Now)
-	api, err := NewCloudAPI(clock, month.Oracle)
+	api, err := NewCloudAPI(clock, month.Oracle, month.Schedule)
 	if err != nil {
 		return fmt.Errorf("building the fake OpenStack API: %w", err)
 	}
