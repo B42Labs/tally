@@ -71,11 +71,12 @@
 <td>{{.ResourceType}}</td>
 <td>{{.ResourceID}}</td>
 <td>{{.Dimension}}</td>
+<td>{{.Application}}</td>
 <td class="number">{{amount .OldAmount}}</td>
 <td class="number">{{amount .NewAmount}}</td>
 <td class="number">{{amount .Delta}} {{.Currency}}</td>
 </tr>
-{{else}}<tr><td colspan="8">{{emptyText .Deltas.Table "this run moved nothing"}}</td></tr>
+{{else}}<tr><td colspan="9">{{emptyText .Deltas.Table "this run moved nothing"}}</td></tr>
 {{end}}</tbody>
 </table>
 {{end}}

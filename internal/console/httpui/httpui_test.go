@@ -1068,18 +1068,18 @@ func fullStore(t *testing.T) *fakeStore {
 		segments: []store.Segment{
 			{
 				State: "active", From: testPeriod, To: testPeriod.Add(24 * time.Hour), Seconds: 86400,
-				Dimension: "vcpus", Amount: mustDecimal(t, "1.92"), Currency: "EUR",
+				Dimension: "vcpus", Amount: mustDecimal(t, "1.92"), Currency: "EUR", Application: "shop",
 			},
 			{
 				State: "active", From: testPeriod, To: testPeriod.Add(24 * time.Hour), Seconds: 86400,
-				Dimension: "ram_gb", Amount: mustDecimal(t, "0.96"), Currency: "EUR",
+				Dimension: "ram_gb", Amount: mustDecimal(t, "0.96"), Currency: "EUR", Application: "shop",
 			},
 		},
 		deltas: []store.Delta{{
 			Cloud: "os-sim", Platform: "openstack", ResourceType: "instance", ResourceID: "vm-1",
 			ProjectID: "p-1", Dimension: "vcpus",
 			OldAmount: mustDecimal(t, "1.92"), NewAmount: mustDecimal(t, "2.88"),
-			Delta: mustDecimal(t, "0.96"), Currency: "EUR",
+			Delta: mustDecimal(t, "0.96"), Currency: "EUR", Application: "shop",
 		}},
 	}
 }
@@ -1813,6 +1813,101 @@ func section(t *testing.T, body, from, to string) string {
 	return before
 }
 
+// The markup of a table as every page draws it. Neither a heading nor a cell of
+// the tables read with these holds a table of its own, so the first closing tag
+// is the one that ends it.
+var (
+	headingPattern = regexp.MustCompile(`(?s)<th(?: [^>]*)?>(?:<a [^>]*>)?(.*?)(?:</a>)?</th>`)
+	rowPattern     = regexp.MustCompile(`(?s)<tr(?: [^>]*)?>(.*?)</tr>`)
+	cellPattern    = regexp.MustCompile(`(?s)<td(?: [^>]*)?>(.*?)</td>`)
+	spanPattern    = regexp.MustCompile(`<td colspan="(\d+)">`)
+)
+
+// firstTable is the first table the page draws under one of its headings: the
+// words of its column headings, and the markup of its body.
+func firstTable(t *testing.T, body, under string) (headings []string, rows string) {
+	t.Helper()
+
+	_, table, found := strings.Cut(section(t, body, under, ""), "<table>")
+	if !found {
+		t.Fatalf("the page draws no table under %q:\n%s", under, body)
+	}
+	table, _, _ = strings.Cut(table, "</table>")
+	head, rows, found := strings.Cut(table, "</thead>")
+	if !found {
+		t.Fatalf("the table under %q has no head:\n%s", under, table)
+	}
+	for _, match := range headingPattern.FindAllStringSubmatch(head, -1) {
+		headings = append(headings, match[1])
+	}
+	return headings, rows
+}
+
+// cellsUnder is what the first table under one heading of the page prints in
+// one column: a cell per row, in the order of the rows and as the page spells
+// it, markup included. A row with more or fewer cells than the table has
+// columns fails the test, because its values stand under the wrong names.
+func cellsUnder(t *testing.T, body, under, columnHeading string) []string {
+	t.Helper()
+
+	headings, rows := firstTable(t, body, under)
+	index := slices.Index(headings, columnHeading)
+	if index < 0 {
+		t.Fatalf("the table under %q has the columns %q, want one named %q", under, headings, columnHeading)
+	}
+	var cells []string
+	for _, row := range rowPattern.FindAllStringSubmatch(rows, -1) {
+		drawn := cellPattern.FindAllStringSubmatch(row[1], -1)
+		if len(drawn) != len(headings) {
+			t.Fatalf("a row under %q has %d cells, want one for each of %q:\n%s", under, len(drawn), headings, row[1])
+		}
+		cells = append(cells, drawn[index][1])
+	}
+	return cells
+}
+
+// assertApplications asks for a page and checks which applications the first
+// table under one of its headings prints, row by row.
+func assertApplications(t *testing.T, handler http.Handler, path, under string, want ...string) {
+	t.Helper()
+
+	status, body, _ := get(t, handler, path)
+	if status != http.StatusOK {
+		t.Fatalf("status of %s = %d, want %d:\n%s", path, status, http.StatusOK, body)
+	}
+	if got := cellsUnder(t, body, under, "application"); !slices.Equal(got, want) {
+		t.Errorf("%s prints the applications %q, want %q", path, got, want)
+	}
+}
+
+// assertEmptiedRow asks for a page whose filter leaves the first table under
+// one of its headings without a row, and checks that the row which says so
+// spans every column the table has.
+func assertEmptiedRow(t *testing.T, handler http.Handler, path, under string) {
+	t.Helper()
+
+	_, body, _ := get(t, handler, path)
+	headings, rows := firstTable(t, body, under)
+	if !strings.Contains(rows, "no row matches the filter") {
+		t.Fatalf("the filter of %s left rows behind:\n%s", path, rows)
+	}
+	span := spanPattern.FindStringSubmatch(rows)
+	if span == nil {
+		t.Fatalf("the emptied row of %s spans no columns:\n%s", path, rows)
+	}
+	if want := strconv.Itoa(len(headings)); span[1] != want {
+		t.Errorf("the emptied row of %s spans %s columns, want the table's %s", path, span[1], want)
+	}
+}
+
+// An application is the value of a tag a tenant writes, so it can hold markup.
+// markedApplication is such a value, and escapedApplication is the text a page
+// has to print for it.
+const (
+	markedApplication  = "<script>alert(1)</script>"
+	escapedApplication = "&lt;script&gt;alert(1)&lt;/script&gt;"
+)
+
 // The two member_of relations of the meta-project world: one valid all of
 // March, and one opened in the middle of it, which only the read at the end of
 // the month finds.
@@ -2361,6 +2456,30 @@ func TestPricingPage(t *testing.T) {
 	}
 }
 
+// movedUsageStore is the engine of a correction that moved 0.72 of the vcpus of
+// vm-1 from the application shop to another one, and 0.04 of the ram of the
+// same instance under no application. The rows come in the order the store reads
+// them in, by dimension and then by application.
+func movedUsageStore(t *testing.T, to string) *fakeStore {
+	t.Helper()
+
+	delta := func(dimension, application, old, current, difference string) store.Delta {
+		return store.Delta{
+			Cloud: "os-sim", Platform: "openstack", ResourceType: "instance", ResourceID: "vm-1",
+			ProjectID: "p-1", Dimension: dimension, Application: application,
+			OldAmount: mustDecimal(t, old), NewAmount: mustDecimal(t, current),
+			Delta: mustDecimal(t, difference), Currency: "EUR",
+		}
+	}
+	engine := fullStore(t)
+	engine.deltas = []store.Delta{
+		delta("ram_gb", "untagged", "0.96", "1.00", "0.04"),
+		delta("vcpus", to, "0.00", "0.72", "0.72"),
+		delta("vcpus", "shop", "1.92", "1.20", "-0.72"),
+	}
+	return engine
+}
+
 func TestRunPage(t *testing.T) {
 	t.Parallel()
 
@@ -2420,6 +2539,57 @@ func TestRunPage(t *testing.T) {
 				t.Errorf("the corrections table does not carry %q", want)
 			}
 		}
+		if got := cellsUnder(t, body, "What this run moved", "application"); !slices.Equal(got, []string{"shop"}) {
+			t.Errorf("the corrections table prints the applications %q, want shop", got)
+		}
+	})
+
+	t.Run("a correction that moved usage between two applications", func(t *testing.T) {
+		t.Parallel()
+
+		runPath := "/run?id=" + testRunID.String()
+		handler, _ := serve(t, fullAPI(t), movedUsageStore(t, "billing"), testNow)
+
+		_, body, _ := get(t, handler, runPath)
+		// The two vcpus rows agree in every column but the application and the
+		// amounts, so the application is what says which of them is the credit.
+		for heading, want := range map[string][]string{
+			"dimension":   {"ram_gb", "vcpus", "vcpus"},
+			"resource":    {"vm-1", "vm-1", "vm-1"},
+			"application": {"untagged", "billing", "shop"},
+			"old":         {"0.96", "0.00", "1.92"},
+			"new":         {"1.00", "0.72", "1.20"},
+			"delta":       {"0.04 EUR", "0.72 EUR", "-0.72 EUR"},
+		} {
+			if got := cellsUnder(t, body, "What this run moved", heading); !slices.Equal(got, want) {
+				t.Errorf("the column %s prints %q, want %q", heading, got, want)
+			}
+		}
+		want := `<th><a href="/run?deltas.sort=application&amp;id=` + testRunID.String() + `">application</a></th>`
+		if !strings.Contains(body, want) {
+			t.Errorf("the table cannot be sorted by the application, want %q:\n%s", want, body)
+		}
+
+		assertApplications(t, handler, runPath+"&deltas.sort=application", "What this run moved",
+			"billing", "shop", "untagged")
+		assertApplications(t, handler, runPath+"&deltas.sort=-application", "What this run moved",
+			"untagged", "shop", "billing")
+		assertApplications(t, handler, runPath+"&deltas.q=billing", "What this run moved", "billing")
+		assertApplications(t, handler, runPath+"&deltas.q=untagged", "What this run moved", "untagged")
+		assertEmptiedRow(t, handler, runPath+"&deltas.q=nomatch", "What this run moved")
+	})
+
+	t.Run("an application with markup in it", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), movedUsageStore(t, markedApplication), testNow)
+
+		runPath := "/run?id=" + testRunID.String()
+		_, body, _ := get(t, handler, runPath)
+		if strings.Contains(body, "<script") {
+			t.Errorf("the page carries the application as markup:\n%s", body)
+		}
+		assertApplications(t, handler, runPath, "What this run moved", "untagged", escapedApplication, "shop")
 	})
 
 	t.Run("the statements cannot be read", func(t *testing.T) {
@@ -2867,6 +3037,28 @@ const creditNoteDocument = `{
   "currency": "EUR"
 }`
 
+// noteLine is one line item of a credit note over the vcpus of one resource. An
+// empty application leaves the member out, which is how a note written before
+// its lines named one is stored.
+func noteLine(id, application, old, current, delta string) string {
+	member := ""
+	if application != "" {
+		member = fmt.Sprintf(`"application": %q,`, application)
+	}
+	return fmt.Sprintf(`{"resource_type": "instance", "resource_id": %q, "platform": "openstack", %s
+		"dimensions": {"vcpus": {"old": %s, "new": %s, "delta": %s}}, "total": %s}`,
+		id, member, old, current, delta, delta)
+}
+
+// noteOf is a credit note over the given line items.
+func noteOf(total string, lines ...string) string {
+	return fmt.Sprintf(`{"billing_period": {"from": "2026-03-01T00:00:00Z", "to": "2026-04-01T00:00:00Z"},
+		"project_id": "p-1", "platform": "openstack",
+		"corrects_run_id": "22222222-2222-4222-8222-222222222222",
+		"line_items": [%s], "related_costs": [], "total": %s, "currency": "EUR"}`,
+		strings.Join(lines, ","), total)
+}
+
 // TestCreditNote reads a statement of a correction run, which is a credit note.
 // The export block of the page prints the same numbers as JSON, so every value
 // is looked for as the bill's own markup or inside the bill's sections, which
@@ -3004,6 +3196,96 @@ func TestCreditNote(t *testing.T) {
 		}
 		if !strings.Contains(items, `aria-sort="descending"`) {
 			t.Error("the sorted heading does not say so")
+		}
+	})
+
+	t.Run("a note written before its lines named an application", func(t *testing.T) {
+		t.Parallel()
+
+		if strings.Contains(creditNoteDocument, "application") {
+			t.Fatal("the note names an application, so it is not one written before the member existed")
+		}
+		handler, _ := serve(t, fullAPI(t), noteStore(t, creditNoteDocument), testNow)
+
+		assertApplications(t, handler, notePath, "Line items", "untagged", "untagged")
+		assertApplications(t, handler, notePath, "Related cost of <code>p-2</code>", "untagged")
+		// The filter reads what the table prints and not what the note stores,
+		// which is nothing.
+		assertApplications(t, handler, notePath+"&items.q=untagged", "Line items", "untagged", "untagged")
+		assertApplications(t, handler, notePath+"&rc-0.q=untagged", "Related cost of <code>p-2</code>", "untagged")
+
+		_, body, _ := get(t, handler, notePath)
+		want := `<summary><span>instance <code>vm-5</code></span> <span class="muted">untagged</span>` +
+			`<span class="total">-1.72 EUR</span></summary>`
+		if !strings.Contains(body, want) {
+			t.Errorf("the block does not name the application, want %q:\n%s", want, body)
+		}
+	})
+
+	t.Run("usage moved between two applications of one resource", func(t *testing.T) {
+		t.Parallel()
+
+		// The debit and the credit cancel out, 1.72 - 1.72 = 0.00, so the two
+		// lines are all the note has to say what it is for.
+		handler, _ := serve(t, fullAPI(t), noteStore(t, noteOf("0.00",
+			noteLine("vm-5", "billing", "0.00", "1.72", "1.72"),
+			noteLine("vm-5", "shop", "1.72", "0.00", "-1.72"))), testNow)
+
+		assertApplications(t, handler, notePath, "Line items", "billing", "shop")
+		_, body, _ := get(t, handler, notePath)
+		for _, want := range []string{
+			"<dt>total</dt><dd>0.00 EUR</dd>",
+			`<details class="item" id="li-0">` + "\n" +
+				`<summary><span>instance <code>vm-5</code></span> <span class="muted">billing</span>` +
+				`<span class="total">1.72 EUR</span></summary>`,
+			`<details class="item" id="li-1">` + "\n" +
+				`<summary><span>instance <code>vm-5</code></span> <span class="muted">shop</span>` +
+				`<span class="total">-1.72 EUR</span></summary>`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the note lacks %q:\n%s", want, body)
+			}
+		}
+	})
+
+	t.Run("the application column sorts and filters", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), noteStore(t, noteOf("0.50",
+			noteLine("vm-5", "billing", "0.00", "1.72", "1.72"),
+			noteLine("vm-5", "shop", "1.72", "0.00", "-1.72"),
+			noteLine("vm-4", "", "1.00", "1.50", "0.50"))), testNow)
+
+		_, body, _ := get(t, handler, notePath)
+		want := `<th><a href="/statement?items.sort=application&amp;key=os-sim%2Fp-1&amp;run=` +
+			testCorrectionRunID.String() + `">application</a></th>`
+		if !strings.Contains(body, want) {
+			t.Errorf("the summary cannot be sorted by the application, want %q:\n%s", want, body)
+		}
+		assertApplications(t, handler, notePath+"&items.sort=application", "Line items",
+			"billing", "shop", "untagged")
+		assertApplications(t, handler, notePath+"&items.sort=-application", "Line items",
+			"untagged", "shop", "billing")
+		assertApplications(t, handler, notePath+"&items.q=shop", "Line items", "shop")
+		assertApplications(t, handler, notePath+"&items.q=untagged", "Line items", "untagged")
+		assertEmptiedRow(t, handler, notePath+"&items.q=nomatch", "Line items")
+	})
+
+	t.Run("an application with markup in it", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), noteStore(t, noteOf("0.50",
+			noteLine("vm-5", markedApplication, "1.00", "1.50", "0.50"))), testNow)
+
+		_, body, _ := get(t, handler, notePath)
+		if strings.Contains(body, "<script") {
+			t.Errorf("the page carries the application as markup:\n%s", body)
+		}
+		assertApplications(t, handler, notePath, "Line items", escapedApplication)
+		want := `<summary><span>instance <code>vm-5</code></span> <span class="muted">` + escapedApplication +
+			`</span><span class="total">0.50 EUR</span></summary>`
+		if !strings.Contains(body, want) {
+			t.Errorf("the block's heading does not print the application as text, want %q:\n%s", want, body)
 		}
 	})
 
@@ -4143,6 +4425,25 @@ func TestRequiredParameters(t *testing.T) {
 	}
 }
 
+// retaggedStore is the engine of an instance that ran one day unchanged but for
+// its application: untagged for eight hours, shop for the next eight, and the
+// given one for the last. Its 1.92 for the vcpus of the day is 0.64 for each.
+func retaggedStore(t *testing.T, last string) *fakeStore {
+	t.Helper()
+
+	const part = 8 * time.Hour
+	engine := fullStore(t)
+	engine.segments = nil
+	for index, application := range []string{"untagged", "shop", last} {
+		from := testPeriod.Add(time.Duration(index) * part)
+		engine.segments = append(engine.segments, store.Segment{
+			State: "active", From: from, To: from.Add(part), Seconds: int64(part / time.Second),
+			Dimension: "vcpus", Amount: mustDecimal(t, "0.64"), Currency: "EUR", Application: application,
+		})
+	}
+	return engine
+}
+
 func TestResourcePage(t *testing.T) {
 	t.Parallel()
 
@@ -4195,6 +4496,52 @@ func TestResourcePage(t *testing.T) {
 		if !strings.Contains(body, ">2.88<") {
 			t.Errorf("the metered lane is not labelled with the sum of its dimensions:\n%s", body)
 		}
+	})
+
+	t.Run("a resource whose application changed", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), retaggedStore(t, "billing"), testNow)
+
+		_, body, _ := get(t, handler, resourcePath)
+		// The three segments agree in the state, the dimension and the length,
+		// so the application is what says why the interval was split.
+		for heading, want := range map[string][]string{
+			"state":       {"active", "active", "active"},
+			"application": {"untagged", "shop", "billing"},
+			"from":        {"2026-03-01T00:00:00Z", "2026-03-01T08:00:00Z", "2026-03-01T16:00:00Z"},
+			"seconds":     {"28800", "28800", "28800"},
+			"amount":      {"0.64", "0.64", "0.64"},
+		} {
+			if got := cellsUnder(t, body, "Timeline", heading); !slices.Equal(got, want) {
+				t.Errorf("the column %s prints %q, want %q", heading, got, want)
+			}
+		}
+		want := `<th><a href="/resource?cloud=os-sim&amp;id=vm-1&amp;segments.sort=application&amp;type=instance">` +
+			`application</a></th>`
+		if !strings.Contains(body, want) {
+			t.Errorf("the segments cannot be sorted by the application, want %q:\n%s", want, body)
+		}
+
+		assertApplications(t, handler, resourcePath+"&segments.sort=application", "Timeline",
+			"billing", "shop", "untagged")
+		assertApplications(t, handler, resourcePath+"&segments.sort=-application", "Timeline",
+			"untagged", "shop", "billing")
+		assertApplications(t, handler, resourcePath+"&segments.q=shop", "Timeline", "shop")
+		assertApplications(t, handler, resourcePath+"&segments.q=untagged", "Timeline", "untagged")
+		assertEmptiedRow(t, handler, resourcePath+"&segments.q=nomatch", "Timeline")
+	})
+
+	t.Run("an application with markup in it", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), retaggedStore(t, markedApplication), testNow)
+
+		_, body, _ := get(t, handler, resourcePath)
+		if strings.Contains(body, "<script") {
+			t.Errorf("the page carries the application as markup:\n%s", body)
+		}
+		assertApplications(t, handler, resourcePath, "Timeline", "untagged", "shop", escapedApplication)
 	})
 
 	t.Run("a run the viewer named", func(t *testing.T) {
@@ -5458,6 +5805,49 @@ func billDocument(t *testing.T) []byte {
 	return raw
 }
 
+// billedAs is one line item of a statement: the vcpus of one instance for a day
+// under one application. An empty application leaves the member out of the
+// document, which is how a line written before lines named one is stored.
+func billedAs(t *testing.T, id, application, total string) statements.LineItem {
+	t.Helper()
+
+	return statements.LineItem{
+		ResourceType: "instance", ResourceID: id, Platform: "openstack", Application: application,
+		Description: "m1.small instance",
+		Periods: []statements.Period{{
+			State:         "active",
+			Hours:         money.NewAmount(mustDecimal(t, "24")),
+			Usage:         map[string]money.Quantity{"vcpus": money.NewQuantity(mustDecimal(t, "2"))},
+			Cost:          map[string]money.Amount{"vcpus": money.NewAmount(mustDecimal(t, total))},
+			StateModifier: money.NewQuantity(mustDecimal(t, "1")),
+		}},
+		Total: money.NewAmount(mustDecimal(t, total)),
+	}
+}
+
+// billOf is a statement over the given line items, stored the way a run leaves
+// it.
+func billOf(t *testing.T, items ...statements.LineItem) store.Statement {
+	t.Helper()
+
+	total := decimal.Zero
+	for _, item := range items {
+		total = total.Add(item.Total.Decimal)
+	}
+	document, err := json.Marshal(statements.Document{
+		BillingPeriod: statements.BillingPeriod{From: "2026-03-01T00:00:00Z", To: "2026-04-01T00:00:00Z"},
+		ProjectID:     "p-1",
+		Platform:      "openstack",
+		LineItems:     items,
+		Total:         money.NewAmount(total),
+		Currency:      "EUR",
+	})
+	if err != nil {
+		t.Fatalf("building the statement document: %v", err)
+	}
+	return store.Statement{Document: document, Total: total, Currency: "EUR"}
+}
+
 func TestBill(t *testing.T) {
 	t.Parallel()
 
@@ -5511,8 +5901,8 @@ func TestBill(t *testing.T) {
 			`<details class="item" id="li-1" open>`,
 			`<details class="item" id="li-0">`,
 			`<input type="hidden" name="open" value="li-1">`,
-			`<summary><span>instance <code>vm-4</code></span> <span class="muted">m1.small instance</span><span class="total">13.50 EUR</span></summary>`,
-			`<summary><span>instance <code>vm-3</code></span><span class="total zero">0.00 EUR</span></summary>`,
+			`<summary><span>instance <code>vm-4</code></span> <span class="muted">untagged</span> <span class="muted">m1.small instance</span><span class="total">13.50 EUR</span></summary>`,
+			`<summary><span>instance <code>vm-3</code></span> <span class="muted">untagged</span><span class="total zero">0.00 EUR</span></summary>`,
 			`<a href="/resource?cloud=os-sim&amp;id=vm-4&amp;type=instance">the resource's page</a>`,
 		} {
 			if !strings.Contains(body, want) {
@@ -5568,6 +5958,101 @@ func TestBill(t *testing.T) {
 		}
 		if !strings.Contains(body, "1 of 2 rows match") {
 			t.Error("the summary does not count the filter")
+		}
+	})
+
+	t.Run("a statement written before its lines named an application", func(t *testing.T) {
+		t.Parallel()
+
+		for _, c := range []struct {
+			document []byte
+			under    string
+			filter   string
+			want     []string
+		}{
+			{billDocument(t), "Line items", "&items.q=untagged", []string{"untagged", "untagged"}},
+			{relatedCostDocument(t), "Related cost of <code>p-2</code>", "&rc-0.q=untagged", []string{"untagged"}},
+		} {
+			if bytes.Contains(c.document, []byte("application")) {
+				t.Fatalf("the statement names an application, so it is not one written before the member existed:\n%s",
+					c.document)
+			}
+			engine := fullStore(t)
+			engine.statement = store.Statement{Document: c.document, Currency: "EUR"}
+			handler, _ := serve(t, fullAPI(t), engine, testNow)
+
+			assertApplications(t, handler, statementPath, c.under, c.want...)
+			// The filter reads what the table prints and not what the document
+			// stores, which is nothing.
+			assertApplications(t, handler, statementPath+c.filter, c.under, c.want...)
+		}
+	})
+
+	t.Run("one resource billed under two applications", func(t *testing.T) {
+		t.Parallel()
+
+		engine := fullStore(t)
+		engine.statement = billOf(t, billedAs(t, "vm-4", "billing", "1.5"), billedAs(t, "vm-4", "shop", "12"))
+		handler, _ := serve(t, fullAPI(t), engine, testNow)
+
+		// The summary opens sorted by total, so the line that cost more is first.
+		assertApplications(t, handler, statementPath, "Line items", "shop", "billing")
+		_, body, _ := get(t, handler, statementPath)
+		for _, want := range []string{
+			`open=li-0&amp;run=` + testRunID.String() + `#li-0"><code>vm-4</code></a></td>` + "\n<td>billing</td>",
+			`open=li-1&amp;run=` + testRunID.String() + `#li-1"><code>vm-4</code></a></td>` + "\n<td>shop</td>",
+			`<details class="item" id="li-0">` + "\n" +
+				`<summary><span>instance <code>vm-4</code></span> <span class="muted">billing</span> ` +
+				`<span class="muted">m1.small instance</span><span class="total">1.50 EUR</span></summary>`,
+			`<details class="item" id="li-1">` + "\n" +
+				`<summary><span>instance <code>vm-4</code></span> <span class="muted">shop</span> ` +
+				`<span class="muted">m1.small instance</span><span class="total">12.00 EUR</span></summary>`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the bill lacks %q:\n%s", want, body)
+			}
+		}
+	})
+
+	t.Run("the application column sorts and filters", func(t *testing.T) {
+		t.Parallel()
+
+		engine := fullStore(t)
+		engine.statement = billOf(t,
+			billedAs(t, "vm-3", "", "3"), billedAs(t, "vm-4", "billing", "1.5"), billedAs(t, "vm-4", "shop", "12"))
+		handler, _ := serve(t, fullAPI(t), engine, testNow)
+
+		_, body, _ := get(t, handler, statementPath)
+		want := `<th><a href="/statement?items.sort=application&amp;key=os-sim%2Fp-1&amp;run=` +
+			testRunID.String() + `">application</a></th>`
+		if !strings.Contains(body, want) {
+			t.Errorf("the summary cannot be sorted by the application, want %q:\n%s", want, body)
+		}
+		assertApplications(t, handler, statementPath+"&items.sort=application", "Line items",
+			"billing", "shop", "untagged")
+		assertApplications(t, handler, statementPath+"&items.sort=-application", "Line items",
+			"untagged", "shop", "billing")
+		assertApplications(t, handler, statementPath+"&items.q=billing", "Line items", "billing")
+		assertApplications(t, handler, statementPath+"&items.q=untagged", "Line items", "untagged")
+		assertEmptiedRow(t, handler, statementPath+"&items.q=nomatch", "Line items")
+	})
+
+	t.Run("an application with markup in it", func(t *testing.T) {
+		t.Parallel()
+
+		engine := fullStore(t)
+		engine.statement = billOf(t, billedAs(t, "vm-4", markedApplication, "12"))
+		handler, _ := serve(t, fullAPI(t), engine, testNow)
+
+		_, body, _ := get(t, handler, statementPath)
+		if strings.Contains(body, "<script") {
+			t.Errorf("the page carries the application as markup:\n%s", body)
+		}
+		assertApplications(t, handler, statementPath, "Line items", escapedApplication)
+		want := `<summary><span>instance <code>vm-4</code></span> <span class="muted">` + escapedApplication +
+			`</span> <span class="muted">m1.small instance</span><span class="total">12.00 EUR</span></summary>`
+		if !strings.Contains(body, want) {
+			t.Errorf("the block's heading does not print the application as text, want %q:\n%s", want, body)
 		}
 	})
 

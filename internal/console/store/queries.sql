@@ -96,7 +96,7 @@ LIMIT 1;
 -- amounts it was rated at.
 -- name: ListResourceSegments :many
 SELECT u.state, u.from_ts, u.to_ts, u.seconds, u.usage,
-       r.dimension, r.amount, r.currency
+       r.dimension, r.amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = $1 AND u.cloud = $2 AND u.resource_type = $3 AND u.resource_id = $4
@@ -105,10 +105,10 @@ ORDER BY u.from_ts, r.dimension;
 -- The delta table of a correction run page: what the correction moved, per key.
 -- name: ListCorrectionDeltas :many
 SELECT cloud, platform, resource_type, resource_id, project_id, dimension,
-       old_amount, new_amount, delta, currency
+       old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = $1
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension;
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application;
 
 -- The runs a partner's settlement is read from: every run that stands of every
 -- period that ever settled a kickback for the partner. A period is read whole,

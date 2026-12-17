@@ -140,10 +140,10 @@ func (q *Queries) LatestRunWithResource(ctx context.Context, arg LatestRunWithRe
 
 const listCorrectionDeltas = `-- name: ListCorrectionDeltas :many
 SELECT cloud, platform, resource_type, resource_id, project_id, dimension,
-       old_amount, new_amount, delta, currency
+       old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = $1
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application
 `
 
 type ListCorrectionDeltasRow struct {
@@ -157,6 +157,7 @@ type ListCorrectionDeltasRow struct {
 	NewAmount    pgtype.Numeric
 	Delta        pgtype.Numeric
 	Currency     string
+	Application  string
 }
 
 // The delta table of a correction run page: what the correction moved, per key.
@@ -180,6 +181,7 @@ func (q *Queries) ListCorrectionDeltas(ctx context.Context, runID pgtype.UUID) (
 			&i.NewAmount,
 			&i.Delta,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}
@@ -266,7 +268,7 @@ func (q *Queries) ListPricingModels(ctx context.Context) ([]ListPricingModelsRow
 
 const listResourceSegments = `-- name: ListResourceSegments :many
 SELECT u.state, u.from_ts, u.to_ts, u.seconds, u.usage,
-       r.dimension, r.amount, r.currency
+       r.dimension, r.amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = $1 AND u.cloud = $2 AND u.resource_type = $3 AND u.resource_id = $4
@@ -281,14 +283,15 @@ type ListResourceSegmentsParams struct {
 }
 
 type ListResourceSegmentsRow struct {
-	State     string
-	FromTs    pgtype.Timestamptz
-	ToTs      pgtype.Timestamptz
-	Seconds   int64
-	Usage     []byte
-	Dimension string
-	Amount    pgtype.Numeric
-	Currency  string
+	State       string
+	FromTs      pgtype.Timestamptz
+	ToTs        pgtype.Timestamptz
+	Seconds     int64
+	Usage       []byte
+	Dimension   string
+	Amount      pgtype.Numeric
+	Currency    string
+	Application string
 }
 
 // The timeline of a resource page: every metered segment of one run with the
@@ -316,6 +319,7 @@ func (q *Queries) ListResourceSegments(ctx context.Context, arg ListResourceSegm
 			&i.Dimension,
 			&i.Amount,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}

@@ -148,11 +148,13 @@ func newFixture(t *testing.T) fixture {
 
 	segmentA := seedUsage(t, db, f.regular, usageSeed{
 		state: "active", from: segmentAFrom, to: segmentATo,
-		usage: `{"vcpus": 4, "ram_gb": 8}`,
+		usage: `{"vcpus": 4, "ram_gb": 8}`, application: "shop",
 	})
 	seedRated(t, db, f.regular, segmentA, "ram_gb", "12.00")
 	seedRated(t, db, f.regular, segmentA, "vcpus", "48.00")
 
+	// This one names no application, which is a record written before the column
+	// existed.
 	segmentB := seedUsage(t, db, f.regular, usageSeed{
 		state: "stopped", from: segmentBFrom, to: segmentBTo,
 		usage: `{"vcpus": 4, "ram_gb": 8}`,
@@ -181,8 +183,20 @@ func newFixture(t *testing.T) fixture {
 	seedDelta(t, db, f.correction, f.regular, deltaSeed{
 		dimension: "ram_gb", old: "12.00", current: "12.00", difference: "0.00",
 	})
+	// The vcpus moved from one application to another, and the two rows differ in
+	// nothing else a listing can order them by. They are written in the reverse
+	// of the order they are read in, so a listing that stopped at the dimension
+	// would hand them back the way they were written.
 	seedDelta(t, db, f.correction, f.regular, deltaSeed{
-		dimension: "vcpus", old: "48.00", current: "50.00", difference: "2.00",
+		dimension: "vcpus", old: "48.00", current: "30.00", difference: "-18.00", application: "shop",
+	})
+	seedDelta(t, db, f.correction, f.regular, deltaSeed{
+		dimension: "vcpus", old: "0.00", current: "20.00", difference: "20.00", application: "billing",
+	})
+	// A third row under the same key, with an amount a page can show nothing
+	// for. Only the application says which of the three was left out.
+	seedDelta(t, db, f.correction, f.regular, deltaSeed{
+		dimension: "vcpus", old: "0.00", current: "NaN", difference: "NaN", application: "archive",
 	})
 
 	seedPricing(t, db)
@@ -572,16 +586,18 @@ func TestStore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("listing the segments: %v", err)
 		}
+		// The second interval was written without an application and reads as
+		// the name the column defaults to.
 		want := []string{
-			"active " + stamp(segmentAFrom) + " ram_gb 12.00",
-			"active " + stamp(segmentAFrom) + " vcpus 48.00",
-			"stopped " + stamp(segmentBFrom) + " ram_gb 2.40",
-			"stopped " + stamp(segmentBFrom) + " vcpus 9.60",
+			"active " + stamp(segmentAFrom) + " ram_gb 12.00 shop",
+			"active " + stamp(segmentAFrom) + " vcpus 48.00 shop",
+			"stopped " + stamp(segmentBFrom) + " ram_gb 2.40 untagged",
+			"stopped " + stamp(segmentBFrom) + " vcpus 9.60 untagged",
 		}
 		got := make([]string, 0, len(segments))
 		for _, segment := range segments {
 			got = append(got, segment.State+" "+stamp(segment.From)+" "+
-				segment.Dimension+" "+segment.Amount.StringFixed(2))
+				segment.Dimension+" "+segment.Amount.StringFixed(2)+" "+segment.Application)
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("got the segments %v, want %v", got, want)
@@ -600,14 +616,21 @@ func TestStore(t *testing.T) {
 	})
 
 	t.Run("ListCorrectionDeltas returns what the correction moved", func(t *testing.T) {
+		f.logs.Reset()
 		deltas, err := f.store.ListCorrectionDeltas(ctx, f.correction)
 		if err != nil {
 			t.Fatalf("listing the deltas: %v", err)
 		}
-		want := []string{"ram_gb 12.00 12.00 0.00", "vcpus 48.00 50.00 2.00"}
+		// The ram was written without an application. The two rows of the vcpus
+		// come by application, whichever of them was written first.
+		want := []string{
+			"ram_gb untagged 12.00 12.00 0.00",
+			"vcpus billing 0.00 20.00 20.00",
+			"vcpus shop 48.00 30.00 -18.00",
+		}
 		got := make([]string, 0, len(deltas))
 		for _, delta := range deltas {
-			got = append(got, delta.Dimension+" "+delta.OldAmount.StringFixed(2)+" "+
+			got = append(got, delta.Dimension+" "+delta.Application+" "+delta.OldAmount.StringFixed(2)+" "+
 				delta.NewAmount.StringFixed(2)+" "+delta.Delta.StringFixed(2))
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -619,6 +642,7 @@ func TestStore(t *testing.T) {
 				deltas[0].Cloud, deltas[0].Platform, deltas[0].ResourceType, deltas[0].ResourceID,
 				cloud, platform, resourceType, resourceID)
 		}
+		assertSkipped(t, f.logs, "ListCorrectionDeltas", "application=archive")
 	})
 
 	t.Run("ListCorrectionDeltas returns none for a regular run", func(t *testing.T) {
@@ -750,28 +774,41 @@ func finalizeRun(t *testing.T, db storetest.DB, runID uuid.UUID) {
 	}
 }
 
-// usageSeed is one metered interval of the fixture's instance.
+// usageSeed is one metered interval of the fixture's instance. An empty
+// application is an interval written without the column.
 type usageSeed struct {
-	state string
-	from  time.Time
-	to    time.Time
-	usage string
+	state       string
+	from        time.Time
+	to          time.Time
+	usage       string
+	application string
 }
 
 // seedUsage writes that interval and returns its id, which a rated record is
-// written against.
+// written against. The statement names the application column only for a seed
+// that carries one, so what the other rows read is the column's default.
 func seedUsage(t *testing.T, db storetest.DB, runID uuid.UUID, seed usageSeed) uuid.UUID {
 	t.Helper()
 
-	var id uuid.UUID
-	if err := db.Store.Pool().QueryRow(t.Context(),
-		`INSERT INTO usage_records (run_id, cloud, platform, resource_type, resource_id, project_id,
+	statement := `INSERT INTO usage_records (run_id, cloud, platform, resource_type, resource_id, project_id,
 		                            state, from_ts, to_ts, seconds, usage)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
-		 RETURNING id`,
+		 RETURNING id`
+	values := []any{
 		runID, cloud, platform, resourceType, resourceID, projectKey,
-		seed.state, seed.from, seed.to, int64(seed.to.Sub(seed.from)/time.Second),
-		seed.usage).Scan(&id); err != nil {
+		seed.state, seed.from, seed.to, int64(seed.to.Sub(seed.from) / time.Second),
+		seed.usage,
+	}
+	if seed.application != "" {
+		statement = `INSERT INTO usage_records (run_id, cloud, platform, resource_type, resource_id, project_id,
+		                            state, from_ts, to_ts, seconds, usage, application)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)
+		 RETURNING id`
+		values = append(values, seed.application)
+	}
+
+	var id uuid.UUID
+	if err := db.Store.Pool().QueryRow(t.Context(), statement, values...).Scan(&id); err != nil {
 		t.Fatalf("seeding the %s usage record of %s: %v", seed.state, resourceID, err)
 	}
 	return id
@@ -802,27 +839,39 @@ func seedStatement(t *testing.T, db storetest.DB, runID uuid.UUID, key string, d
 	}
 }
 
-// deltaSeed is one row a correction moved: the dimension it belongs to and the
-// two amounts it moved between.
+// deltaSeed is one row a correction moved: the dimension it belongs to, the two
+// amounts it moved between, and the application it is billed under. An empty
+// application is a row written without the column.
 type deltaSeed struct {
-	dimension  string
-	old        string
-	current    string
-	difference string
+	dimension   string
+	old         string
+	current     string
+	difference  string
+	application string
 }
 
-// seedDelta writes that row under the correction run.
+// seedDelta writes that row under the correction run. Like seedUsage, it names
+// the application column only for a seed that carries one.
 func seedDelta(t *testing.T, db storetest.DB, runID, correctsRunID uuid.UUID, seed deltaSeed) {
 	t.Helper()
 
-	if _, err := db.Store.Pool().Exec(t.Context(),
-		`INSERT INTO correction_deltas (run_id, corrects_run_id, cloud, platform, resource_type,
+	statement := `INSERT INTO correction_deltas (run_id, corrects_run_id, cloud, platform, resource_type,
 		                                resource_id, project_id, dimension,
 		                                old_amount, new_amount, delta, currency)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`
+	values := []any{
 		runID, correctsRunID, cloud, platform, resourceType, resourceID, projectKey, seed.dimension,
-		numeric(t, seed.old), numeric(t, seed.current), numeric(t, seed.difference),
-		currency); err != nil {
+		numeric(t, seed.old), numeric(t, seed.current), numeric(t, seed.difference), currency,
+	}
+	if seed.application != "" {
+		statement = `INSERT INTO correction_deltas (run_id, corrects_run_id, cloud, platform, resource_type,
+		                                resource_id, project_id, dimension,
+		                                old_amount, new_amount, delta, currency, application)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
+		values = append(values, seed.application)
+	}
+
+	if _, err := db.Store.Pool().Exec(t.Context(), statement, values...); err != nil {
 		t.Fatalf("seeding the %s delta of %s: %v", seed.dimension, resourceID, err)
 	}
 }

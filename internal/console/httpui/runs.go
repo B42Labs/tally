@@ -44,6 +44,7 @@ var (
 		textCol("resource type", func(r store.Delta) string { return r.ResourceType }),
 		textCol("resource", func(r store.Delta) string { return r.ResourceID }),
 		textCol("dimension", func(r store.Delta) string { return r.Dimension }),
+		textCol("application", func(r store.Delta) string { return r.Application }),
 		numberCol("old", func(r store.Delta) decimal.Decimal { return r.OldAmount }),
 		numberCol("new", func(r store.Delta) decimal.Decimal { return r.NewAmount }),
 		numberCol("delta", func(r store.Delta) decimal.Decimal { return r.Delta }),
