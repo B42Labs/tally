@@ -43,6 +43,8 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
 	"github.com/gophercloud/gophercloud/v2/openstack/loadbalancer/v2/loadbalancers"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/floatingips"
+	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/routers"
+	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/ports"
 	"github.com/gophercloud/gophercloud/v2/openstack/utils"
 	"github.com/gophercloud/gophercloud/v2/pagination"
 	"github.com/shopspring/decimal"
@@ -50,6 +52,7 @@ import (
 	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/money"
 	"github.com/b42labs/tally/internal/providers/openstack/osmap"
+	"github.com/b42labs/tally/internal/reporting/network"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 )
 
@@ -79,6 +82,9 @@ var _ reconciliation.SizeNamer = (*openStack)(nil)
 
 // The adapter reads the cloud's projects from keystone.
 var _ reconciliation.ProjectLister = (*openStack)(nil)
+
+// The adapter lists the cloud's floating IPs and routers from neutron.
+var _ reconciliation.NetworkLister = (*openStack)(nil)
 
 // Platform is the platform this adapter observes. It is the same string the
 // collector writes into every event, which is what lets LoadConfig catch a
@@ -335,6 +341,167 @@ func (a *openStack) SizeNames(ctx context.Context, cfg map[string]any,
 		return nil, fmt.Errorf("listing the volume types: %w", err)
 	}
 	return names, nil
+}
+
+// ListNetwork lists the floating IPs and the routers of one OpenStack cloud,
+// each with the instances behind it, from three unfiltered neutron listings:
+// the floating IPs, the routers and the ports. Neutron answers an admin with
+// the resources of every project. No scope probe is sent: the framework calls
+// this once ListResources of the same run proved the scope.
+func (a *openStack) ListNetwork(ctx context.Context, cfg map[string]any) ([]network.Resource, error) {
+	parsed, err := parseConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	provider, endpointOptions, err := authenticate(ctx, parsed)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := openstack.NewNetworkV2(provider, endpointOptions)
+	if err != nil {
+		return nil, fmt.Errorf("building the network client: %w", err)
+	}
+
+	addresses, err := allPages(ctx, floatingips.List(client, nil), floatingips.ExtractFloatingIPs)
+	if err != nil {
+		return nil, fmt.Errorf("listing the floating IPs: %w", err)
+	}
+	listedRouters, err := allPages(ctx, routers.List(client, routers.ListOpts{}), routers.ExtractRouters)
+	if err != nil {
+		return nil, fmt.Errorf("listing the routers: %w", err)
+	}
+	listedPorts, err := allPages(ctx, ports.List(client, ports.ListOpts{}), ports.ExtractPorts)
+	if err != nil {
+		return nil, fmt.Errorf("listing the ports: %w", err)
+	}
+	return networkOf(addresses, listedRouters, listedPorts), nil
+}
+
+// allPages reads every page of a listing.
+func allPages[T any](ctx context.Context, pager pagination.Pager, extract func(pagination.Page) ([]T, error),
+) ([]T, error) {
+	var all []T
+	err := pager.EachPage(ctx, func(_ context.Context, page pagination.Page) (bool, error) {
+		found, err := extract(page)
+		if err != nil {
+			return false, err
+		}
+		all = append(all, found...)
+		return true, nil
+	})
+	return all, err
+}
+
+// routerInterfaceOwners are the device owners of the ports that connect the
+// router in their device_id to their network: a plain interface, the interface
+// of a distributed router, and that of a router that runs on several hosts.
+var routerInterfaceOwners = map[string]bool{
+	"network:router_interface":               true,
+	"network:router_interface_distributed":   true,
+	"network:ha_router_replicated_interface": true,
+}
+
+// behind is what one port or one network holds of what a resource is judged
+// by: the instances, and the ports that belong to none.
+type behind struct {
+	instances  map[string]bool
+	unmeasured map[string]bool
+}
+
+// add puts the port into b by its device owner. A port neutron owns itself,
+// such as the one of its DHCP agent, holds no traffic of a project's own and
+// counts nowhere.
+func (b behind) add(port ports.Port) {
+	switch {
+	case strings.HasPrefix(port.DeviceOwner, "compute:") && port.DeviceID != "":
+		b.instances[port.DeviceID] = true
+	case strings.HasPrefix(port.DeviceOwner, "network:"):
+	default:
+		// A load balancer's virtual address, a trunk's subport, a port without an
+		// owner that holds a virtual address, and an instance's port that names no
+		// instance. Nothing measures their traffic.
+		b.unmeasured[port.ID] = true
+	}
+}
+
+func newBehind() behind {
+	return behind{instances: map[string]bool{}, unmeasured: map[string]bool{}}
+}
+
+// networkOf joins the three listings. The instances behind a floating IP are
+// the one on its port, and those behind a router are every one with a port on a
+// network the router has an interface on. A floating IP whose port the listing
+// lacks, created between the two requests, is bound with one unmeasured port.
+func networkOf(addresses []floatingips.FloatingIP, listedRouters []routers.Router, listedPorts []ports.Port,
+) []network.Resource {
+	byID := make(map[string]ports.Port, len(listedPorts))
+	onNetwork := map[string]behind{}
+	routerNetworks := map[string]map[string]bool{}
+	for _, port := range listedPorts {
+		byID[port.ID] = port
+		if routerInterfaceOwners[port.DeviceOwner] {
+			if routerNetworks[port.DeviceID] == nil {
+				routerNetworks[port.DeviceID] = map[string]bool{}
+			}
+			routerNetworks[port.DeviceID][port.NetworkID] = true
+			continue
+		}
+		held, ok := onNetwork[port.NetworkID]
+		if !ok {
+			held = newBehind()
+			onNetwork[port.NetworkID] = held
+		}
+		held.add(port)
+	}
+
+	resources := make([]network.Resource, 0, len(addresses)+len(listedRouters))
+	for _, address := range addresses {
+		res := network.Resource{
+			Kind:       network.FloatingIP,
+			ResourceID: address.ID,
+			ProjectID:  cmp.Or(address.ProjectID, address.TenantID),
+			Name:       address.FloatingIP,
+			PortID:     address.PortID,
+			Bound:      address.PortID != "",
+		}
+		if res.Bound {
+			held := newBehind()
+			if port, ok := byID[address.PortID]; ok {
+				held.add(port)
+			} else {
+				held.unmeasured[address.PortID] = true
+			}
+			res.InstanceIDs, res.UnmeasuredPorts = sortedKeys(held.instances), len(held.unmeasured)
+		}
+		resources = append(resources, res)
+	}
+	for _, router := range listedRouters {
+		held := newBehind()
+		for networkID := range routerNetworks[router.ID] {
+			maps.Copy(held.instances, onNetwork[networkID].instances)
+			maps.Copy(held.unmeasured, onNetwork[networkID].unmeasured)
+		}
+		resources = append(resources, network.Resource{
+			Kind:            network.Router,
+			ResourceID:      router.ID,
+			ProjectID:       cmp.Or(router.ProjectID, router.TenantID),
+			Name:            router.Name,
+			Bound:           len(routerNetworks[router.ID]) > 0,
+			InstanceIDs:     sortedKeys(held.instances),
+			UnmeasuredPorts: len(held.unmeasured),
+		})
+	}
+	return resources
+}
+
+// sortedKeys is the keys of a set in order, nil for an empty one.
+func sortedKeys(set map[string]bool) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(set))
 }
 
 // errProjectListTruncated is what ListProjects returns for a listing keystone

@@ -83,6 +83,8 @@ password, called `os-prod-eu1-password` in the steps.
        {"service": "block-storage", "method": "GET", "path": "/**/snapshots/detail"},
        {"service": "block-storage", "method": "GET", "path": "/**/backups/detail"},
        {"service": "network", "method": "GET", "path": "/**/floatingips"},
+       {"service": "network", "method": "GET", "path": "/**/routers"},
+       {"service": "network", "method": "GET", "path": "/**/ports"},
        {"service": "image", "method": "GET", "path": "/**/images"},
        {"service": "load-balancer", "method": "GET", "path": "/**/lbaas/loadbalancers"},
        {"service": "identity", "method": "GET", "path": "/**/projects"},
@@ -104,7 +106,8 @@ password, called `os-prod-eu1-password` in the steps.
    octavia's notifications leave out. The two `identity` rules belong to a
    cloud whose entry sets `register_projects`, which lists the cloud's projects
    on every run and reads one when the collector asks for it; leave them out
-   otherwise. They were derived from how keystonemiddleware checks the rules of
+   otherwise. The `routers` and `ports` rules belong to a cloud whose entry sets
+   `observe_network`; leave them out otherwise. The `identity` rules were derived from how keystonemiddleware checks the rules of
    a request to Keystone's own API, not tried on a cloud. Keystone shows the
    secret once.
 
@@ -113,8 +116,10 @@ password, called `os-prod-eu1-password` in the steps.
    listing, one without the `snapshots/detail` and `backups/detail` rules ends
    every run `failed` on the snapshot and the backup listings, and one without
    the two `identity` rules ends every run of a cloud that sets
-   `register_projects` `failed` on the project listing: create a new one with
-   every rule your cloud needs, all twelve at most, and replace the entry with
+   `register_projects` `failed` on the project listing. One without the
+   `routers` and `ports` rules ends every run of a cloud that sets
+   `observe_network` `failed` on the network listing. Create a new one with
+   every rule your cloud needs, all fourteen at most, and replace the entry with
    it in step 3.
 
 3. Replace the entry the Secret carries. `clouds.yaml`:
@@ -487,6 +492,59 @@ ends `failed` with the reason in `stats.errors`, while the resource corrections
 of the same run are kept. To have the collector register a project as Keystone
 creates it, between two runs, see
 [pass Keystone's project changes on](/how-to/openstack/connect-the-collector#pass-keystone-s-project-changes-on).
+
+## Observe the cloud's network
+
+A cloud whose entry sets `observe_network` has every run list its floating IPs,
+routers and ports, and store which of them are bound and which instances are
+behind each, for the network usage report. The listing of every port costs
+neutron work on each run, which is why the switch is off unless set.
+
+1. Give the account the `routers` and `ports` rules of
+   [restrict the account to read requests](#restrict-the-account-to-read-requests).
+   An account with the `admin` role lists the network of every project under
+   neutron's default policy.
+
+2. Set the switch on the cloud's entry and restart the Reporting API as in
+   [name the cloud](#name-the-cloud):
+
+   ```yaml
+   clouds:
+     - cloud: os-prod-eu1
+       platform: openstack
+       adapter: openstack
+       adapter_config:
+         os_cloud: os-prod-eu1
+         include_octavia: true
+       observe_network: true
+   ```
+
+   An adapter that cannot list the network refuses the process at startup with
+   `cloud "os-prod-eu1": adapter "<key>" cannot list the network`.
+
+3. [Trigger a sync](#trigger-a-sync), then count what the run stored:
+
+   ```sql
+   SELECT kind, bound, count(*)
+   FROM network_resources
+   WHERE cloud = 'os-prod-eu1'
+   GROUP BY kind, bound
+   ORDER BY kind, bound;
+   ```
+
+   ```text
+       kind     | bound | count
+   -------------+-------+-------
+    floating_ip | f     |     4
+    floating_ip | t     |    37
+    router      | t     |     9
+   ```
+
+A run whose network listing fails writes nothing of the network and ends
+`failed` with the reason in `stats.errors`, prefixed
+`listing the network of os-prod-eu1:`, while the resource corrections of the
+same run are kept
+([how a run observes the network](/explanation/how-reconciliation-observes-a-cloud#how-a-run-observes-the-network)).
 
 ## Give a large cloud a longer budget
 

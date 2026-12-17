@@ -58,3 +58,46 @@ func (r iteratorForInsertInstanceUsageDays) Err() error {
 func (q *Queries) InsertInstanceUsageDays(ctx context.Context, arg []InsertInstanceUsageDaysParams) (int64, error) {
 	return q.db.CopyFrom(ctx, []string{"instance_usage_days"}, []string{"cloud", "day", "resource_id", "project_id", "active_seconds", "shutoff_seconds", "measured_seconds", "reserved_vcpus", "reserved_ram_gb", "smallest_vcpus", "smallest_ram_gb", "used_vcpus", "used_ram_gb", "peak_vcpus", "peak_ram_gb", "peak_network_bps", "peak_disk_bps", "sent_bytes"}, &iteratorForInsertInstanceUsageDays{rows: arg})
 }
+
+// iteratorForInsertNetworkResources implements pgx.CopyFromSource.
+type iteratorForInsertNetworkResources struct {
+	rows                 []InsertNetworkResourcesParams
+	skippedFirstNextCall bool
+}
+
+func (r *iteratorForInsertNetworkResources) Next() bool {
+	if len(r.rows) == 0 {
+		return false
+	}
+	if !r.skippedFirstNextCall {
+		r.skippedFirstNextCall = true
+		return true
+	}
+	r.rows = r.rows[1:]
+	return len(r.rows) > 0
+}
+
+func (r iteratorForInsertNetworkResources) Values() ([]interface{}, error) {
+	return []interface{}{
+		r.rows[0].Cloud,
+		r.rows[0].Kind,
+		r.rows[0].ResourceID,
+		r.rows[0].ProjectID,
+		r.rows[0].Name,
+		r.rows[0].PortID,
+		r.rows[0].Bound,
+		r.rows[0].BindingSince,
+		r.rows[0].InstanceIds,
+		r.rows[0].UnmeasuredPorts,
+		r.rows[0].LastActiveDay,
+	}, nil
+}
+
+func (r iteratorForInsertNetworkResources) Err() error {
+	return nil
+}
+
+// The rows of a network listing, over the COPY protocol.
+func (q *Queries) InsertNetworkResources(ctx context.Context, arg []InsertNetworkResourcesParams) (int64, error) {
+	return q.db.CopyFrom(ctx, []string{"network_resources"}, []string{"cloud", "kind", "resource_id", "project_id", "name", "port_id", "bound", "binding_since", "instance_ids", "unmeasured_ports", "last_active_day"}, &iteratorForInsertNetworkResources{rows: arg})
+}

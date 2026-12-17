@@ -231,7 +231,9 @@ nothing but `GET`. Ten paths need a rule: `servers/detail` for the probe and
 both instance listings, `flavors/detail`, nova's version document, which the
 run reads to negotiate the microversion, `volumes/detail`, `snapshots/detail`,
 `backups/detail`, `types` for cinder's volume type listing, `floatingips`,
-`images` and `lbaas/loadbalancers`. A rule matches a request's path alone,
+`images` and `lbaas/loadbalancers`. A cloud whose entry sets `observe_network`
+adds `routers` and `ports`, and the `floatingips` rule covers the second
+listing of the addresses. A rule matches a request's path alone,
 because keystonemiddleware compares `request.path`
 ([the match](https://github.com/openstack/keystonemiddleware/blob/9401c513219f86008d1df380a10d57464bb20b2d/keystonemiddleware/auth_token/__init__.py#L586)),
 so the `images` rule covers both image listings. The version documents
@@ -240,8 +242,9 @@ answered before keystonemiddleware sees the request, so they need none
 ([glance](https://github.com/openstack/glance/blob/a160d42e94dc5ea70cf3aa6d76e6bfaa39e47069/etc/glance-api-paste.ini#L42),
 [neutron](https://github.com/openstack/neutron/blob/6dc774b25b9cc9b47dee127bfb41d67975677446/etc/api-paste.ini#L1-L15),
 [octavia](https://github.com/openstack/octavia/blob/d3a882b734cdcc176301c77e20cac9f7720451b0/octavia/common/keystone.py#L25-L26)).
-The only `POST` a run sends is the token request, once for the listings and
-once for the volume types. It goes to keystone with the credential's secret,
+The only `POST` a run sends is the token request, once for the listings, once
+for the volume types, and once for the network of a cloud that observes it. It
+goes to keystone with the credential's secret,
 before a token exists that a rule could apply to.
 
 The role behind the credential is still `admin`, which is why the probe passes
@@ -694,6 +697,51 @@ to `POST /api/v1/project-refreshes`, and the Reporting API reads that one
 project from Keystone with the reconciliation account and applies the same
 rule. The collector never holds a Keystone credential, and nothing in the
 notification beyond the project's id is stored.
+
+## How a run observes the network
+
+A cloud whose entry sets `observe_network` has every run list its floating IPs,
+routers and ports from neutron as the last step, after the corrections are
+stored, and keep the result in `network_resources`. The network usage report
+reads that table to say which addresses and routers are unbound or idle. The
+listing books no event: the corrections a run stores are the same with the
+switch on and off, and so are the bills.
+
+The three listings are unfiltered, so an admin account reads the network of
+every project, and the adapter joins them by port:
+
+- A floating IP is bound while neutron names a port for it. The instance behind
+  it is the one whose port that is, a port with a `compute:` device owner.
+- A router is bound while it has an interface on at least one network, and the
+  instances behind it are every instance with a port on such a network. Neutron
+  names an interface by its device owner: `network:router_interface`, or the
+  owner of the interface of a distributed or HA router.
+- A port neutron owns itself, the DHCP agent's or the gateway of a router for
+  example, holds no traffic of a project's own and counts nowhere.
+- Any other port counts as unmeasured: the virtual address of a load balancer, a
+  port without an owner that holds an address keepalived moves between
+  instances, a trunk's subport. Nothing measures the traffic of such a port,
+  so the report cannot call a resource behind it idle.
+- A floating IP whose port the listing lacks, created between the two requests,
+  is bound with one unmeasured port.
+
+A row keeps the instant its binding began in `binding_since`. A run that finds
+the resource bound or unbound as before, on the same port, carries the stored
+instant over, and a changed binding or a resource seen for the first time is
+stamped with the run's instant. `last_active_day` is the newest day since the
+binding began on which one of the instances behind the resource had a busiest
+hour of network traffic at or above `TALLY_REPORTING_INSTANCE_IDLE_NETWORK_BPS`,
+as the instance usage measurement stored it. It never moves back while the
+binding holds, so a deleted instance leaves the day it set.
+
+Each run replaces the rows of the cloud in one transaction and records the
+instant in `network_observed_clouds`. A listing that came back empty deletes the
+rows, because neutron said the cloud holds nothing. A listing that failed
+writes nothing and fails the run with its reason in `stats.errors`, like the
+volume types do, and costs no resource type its completeness: the corrections
+of the run are kept, and the stored network stays as the last good run left it.
+The step is last so that a slow port listing on a large cloud spends the budget
+of a run after the corrections, not before them.
 
 ## The instants a missed delete is booked at
 

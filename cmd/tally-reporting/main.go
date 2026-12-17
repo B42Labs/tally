@@ -46,6 +46,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/instanceusage"
 	"github.com/b42labs/tally/internal/reporting/instanceusage/measure"
 	"github.com/b42labs/tally/internal/reporting/metrics"
+	"github.com/b42labs/tally/internal/reporting/network"
 	"github.com/b42labs/tally/internal/reporting/projection"
 	"github.com/b42labs/tally/internal/reporting/reconciliation"
 	"github.com/b42labs/tally/internal/reporting/reconciliation/adapters"
@@ -209,8 +210,12 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("loading the clouds config: %w", err)
 	}
+	// A cloud whose entry sets observe_network has its floating IPs and routers
+	// stored by every sync. An instance behind one counts as active on a day by
+	// the same threshold the instance usage report reads.
 	syncer := reconciliation.New(db, pipeline, cloudsCfg, adapterRegistry, time.Now,
-		time.Duration(cfg.SyncSettleSeconds)*time.Second, m)
+		time.Duration(cfg.SyncSettleSeconds)*time.Second, m).
+		WithNetwork(network.NewRecorder(db, cfg.InstanceIdleNetworkBPS))
 
 	// One report serves the two unattached-volume operations and the gauges.
 	// Without the engine database it prices nothing.

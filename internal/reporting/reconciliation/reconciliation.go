@@ -46,6 +46,8 @@ import (
 	"fmt"
 	"iter"
 	"time"
+
+	"github.com/b42labs/tally/internal/reporting/network"
 )
 
 // ErrUnknownCloud is what a sync of a cloud the configuration does not name
@@ -175,6 +177,17 @@ type ProjectLister interface {
 	// Project reads one project of cfg's cloud. It returns an error wrapping
 	// ErrProjectNotFound for an id the platform does not hold as a project.
 	Project(ctx context.Context, cfg map[string]any, externalID string) (ObservedProject, error)
+}
+
+// NetworkLister is the optional part of an adapter that lists the floating IPs
+// and routers of its platform with the instances behind each, which is what a
+// cloud whose entry sets observe_network stores. The framework detects it with
+// a type assertion, the way it detects SizeNamer.
+type NetworkLister interface {
+	// ListNetwork lists every floating IP and router of cfg's cloud. The
+	// framework calls it as the last step of a run, once the corrections are
+	// stored, so the account's scope is already proven.
+	ListNetwork(ctx context.Context, cfg map[string]any) ([]network.Resource, error)
 }
 
 // EnumerationError reports that one resource type could not be fully

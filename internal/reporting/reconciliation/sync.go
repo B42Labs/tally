@@ -23,6 +23,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/audit"
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
+	"github.com/b42labs/tally/internal/reporting/network"
 	"github.com/b42labs/tally/internal/reporting/projects"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
@@ -157,6 +158,9 @@ type Syncer struct {
 	now      func() time.Time
 	settle   time.Duration
 	metrics  *metrics.Metrics
+	// network stores the network a cloud lists. A Syncer without one lists
+	// none.
+	network *network.Recorder
 }
 
 // New builds a Syncer over the clouds cfg names and the adapters that observe
@@ -184,6 +188,15 @@ func New(db *store.Store, pipeline *ingest.Pipeline, cfg Config, adapters map[st
 		db: db, pipeline: pipeline, clouds: clouds, adapters: adapters, now: now, settle: settle,
 		metrics: m,
 	}
+}
+
+// WithNetwork has the Syncer store the floating IPs and routers of every cloud
+// whose entry sets observe_network through recorder, and returns it. It is a
+// method rather than a parameter of New because the network listing is
+// optional and New has many callers that do not want it.
+func (s *Syncer) WithNetwork(recorder *network.Recorder) *Syncer {
+	s.network = recorder
+	return s
 }
 
 // Sync reconciles one cloud: it asks the adapter what the platform holds, diffs
@@ -218,6 +231,13 @@ func New(db *store.Store, pipeline *ingest.Pipeline, cfg Config, adapters map[st
 // there fails the run like the size names do, and costs no resource type its
 // completeness either. Nothing is written for a project the platform no longer
 // lists.
+//
+// A cloud whose entry sets observe_network, on an adapter that implements
+// NetworkLister and a Syncer built WithNetwork, has its floating IPs and routers
+// stored as the last step, after every correction batch: a slow port listing
+// cannot cost the run a correction. A failure there fails the run like the size
+// names do and leaves the stored network as it was. A run that ended before
+// this step lists no network.
 func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result, error) {
 	entry, ok := s.clouds[cloud]
 	if !ok {
@@ -404,6 +424,12 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 		for _, rejected := range outcome.Rejected {
 			recordError(&stats,
 				fmt.Sprintf("event %s rejected: %s", rejected.EventID, rejected.Reason))
+		}
+	}
+
+	if lister, ok := adapter.(NetworkLister); ok && entry.ObserveNetwork && s.network != nil {
+		if err := s.storeNetwork(ctx, lister, entry, runAt); err != nil {
+			recordError(&stats, err.Error())
 		}
 	}
 
@@ -608,6 +634,22 @@ func (s *Syncer) storeSizeNames(ctx context.Context, namer SizeNamer, entry Clou
 		return nil
 	}); err != nil {
 		return fmt.Errorf("storing the size names of %s: %w", entry.Cloud, err)
+	}
+	return nil
+}
+
+// storeNetwork stores the floating IPs and routers lister lists for the cloud
+// of entry, as the cloud was at the run's instant at. A listing that failed is
+// no information rather than an empty network, so it writes nothing, and neither
+// does a write the database refused. A listing that succeeded empty deletes the
+// stored rows of the cloud.
+func (s *Syncer) storeNetwork(ctx context.Context, lister NetworkLister, entry CloudConfig, at time.Time) error {
+	resources, err := lister.ListNetwork(ctx, entry.AdapterConfig)
+	if err != nil {
+		return fmt.Errorf("listing the network of %s: %w", entry.Cloud, err)
+	}
+	if err := s.network.Record(ctx, entry.Cloud, resources, at); err != nil {
+		return fmt.Errorf("recording the network of %s: %w", entry.Cloud, err)
 	}
 	return nil
 }
