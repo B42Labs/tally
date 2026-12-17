@@ -449,10 +449,11 @@ func TestTheAnomalyRuleReadsARecordedSeries(t *testing.T) {
 }
 
 // TestTheDriftRuleLeavesRefreshesOut pins what the drift rule sums. A refreshed
-// correction is the listener and pool counts of a load balancer, which no
-// notification carries and only a sync delivers, so every load balancer that
-// gains a listener adds one. Summed with the rest, the rule fires on routine
-// work, and an operator who learns to ignore it misses the drift it is for.
+// correction is the listener and pool counts of a load balancer or a changed
+// application tag, which no notification announces and only a sync delivers, so
+// every load balancer that gains a listener adds one. Summed with the rest, the
+// rule fires on routine work, and an operator who learns to ignore it misses the
+// drift it is for.
 func TestTheDriftRuleLeavesRefreshesOut(t *testing.T) {
 	var drift *rule
 	all := alertRules(t)

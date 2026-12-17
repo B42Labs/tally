@@ -68,7 +68,7 @@ reason is read back.
 
 ## The OpenStack adapter
 
-`adapter: openstack` takes two settings, parsed in
+`adapter: openstack` takes three settings, parsed in
 [`internal/reporting/reconciliation/adapters/openstack.go`](https://github.com/B42Labs/tally/blob/main/internal/reporting/reconciliation/adapters/openstack.go).
 
 `os_cloud` is required and is a non-empty string. It is the entry in
@@ -79,6 +79,28 @@ of the entry above.
 `loadbalancer` to the resource types the adapter enumerates. It is also what
 gives a load balancer its listener and pool counts, which octavia's
 notifications leave out.
+
+`application_key` is optional and is a string. It is the metadata key a sync
+reads off every instance and every volume, and the value under it is the
+`application` the resource is reported and billed under. The key is matched
+exactly, case included. Whitespace around it is trimmed, and a key that is blank
+is refused with `application_key must not be empty`. A line without a value is
+refused as well, with `application_key must be a string, got <nil>`. Without the
+setting a sync observes no application and corrects none.
+
+`application_key` and the `TALLY_OSC_APPLICATION_KEY` of the cloud's
+[collector](/reference/configuration/tally-openstack-collector#the-application-key)
+have to name the same key. Nothing compares the two. With two different keys,
+the events and the syncs of the cloud overwrite each other's value, and every
+overwrite splits the usage of the resource. The symptom is a steady `refreshed`
+count: sync after sync corrects the application of resources nobody retagged. A
+key set on the collector alone shows no such count, because the sync then
+corrects no application.
+
+Removing the key from both places clears nothing. A resource keeps the
+application it was last reported under until it is deleted.
+[Report cost by application](/how-to/openstack/report-cost-by-application) has
+the steps for setting the key.
 
 Any other key is refused with `unknown setting` and the key named. A key whose
 value is of the wrong type is refused with the type it holds.

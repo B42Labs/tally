@@ -9,6 +9,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -113,11 +114,13 @@ func TestSync(t *testing.T) {
 		assertRows(t, db, cloud, []projectionRow{
 			{
 				resourceType: typeShare, resourceID: "share-dated", projectID: projectA,
-				state: "available", size: map[string]any{"size_gb": 50.0}, createdAt: rfc(createTime),
+				state: "available", size: map[string]any{"size_gb": 50.0}, application: "untagged",
+				createdAt: rfc(createTime),
 			},
 			{
 				resourceType: typeShare, resourceID: "share-fresh", projectID: projectA,
-				state: "available", size: map[string]any{}, createdAt: rfc(pollTime),
+				state: "available", size: map[string]any{}, application: "untagged",
+				createdAt: rfc(pollTime),
 			},
 		})
 	})
@@ -475,6 +478,198 @@ func TestSync(t *testing.T) {
 					t.Errorf("stored sync.update corrections = %d, want %d", updates, tc.updates)
 				}
 			})
+		}
+	})
+
+	t.Run("creates a resource with the application it carries", func(t *testing.T) {
+		const cloud = "os-sync-application-create"
+		size := map[string]any{"size_gb": 10}
+		fake := &fakeAdapter{types: []string{typeShare}, steps: stream(
+			tagged(seen(typeShare, "share-shop", projectA, "available", size), "shop"),
+			// A resource without the tag and one whose application was not observed
+			// end up with the same row, but only the event of the first names it.
+			tagged(seen(typeShare, "share-untagged", projectA, "available", size), ""),
+			seen(typeShare, "share-unobserved", projectA, "available", size))}
+		syncer := newSyncer(t, db, pipeline, cloud, fake)
+
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(3, 0, 0))
+		stored := map[string]any{"size_gb": 10.0}
+		assertCorrections(t, db, cloud, []correction{
+			{
+				eventType: "sync.create", resourceType: typeShare, resourceID: "share-shop",
+				projectID: projectA, at: rfc(pollTime), state: "available",
+				size: stored, application: `"shop"`,
+			},
+			{
+				eventType: "sync.create", resourceType: typeShare, resourceID: "share-unobserved",
+				projectID: projectA, at: rfc(pollTime), state: "available",
+				size: stored,
+			},
+			{
+				eventType: "sync.create", resourceType: typeShare, resourceID: "share-untagged",
+				projectID: projectA, at: rfc(pollTime), state: "available",
+				size: stored, application: `""`,
+			},
+		})
+		for id, want := range map[string]string{
+			"share-shop": "shop", "share-untagged": "untagged", "share-unobserved": "untagged",
+		} {
+			if row := rowOf(t, db, cloud, typeShare, id); row.application != want {
+				t.Errorf("application of %s = %q, want %q", id, row.application, want)
+			}
+		}
+	})
+
+	t.Run("corrects an application that differs once", func(t *testing.T) {
+		size := map[string]any{"size_gb": 10}
+		share := seen(typeShare, "share-1", projectA, "available", size)
+
+		for _, tc := range []struct {
+			name     string
+			cloud    string
+			held     reconciliation.ObservedResource
+			observed string
+			payload  string
+			row      string
+		}{
+			{
+				name:  "a tag on a resource that had none",
+				cloud: "os-sync-application-set", held: tagged(share, ""),
+				observed: "shop", payload: `"shop"`, row: "shop",
+			},
+			{
+				// What the first sync after the key was configured finds.
+				name:  "a tag on a resource it was never observed on",
+				cloud: "os-sync-application-first", held: share,
+				observed: "shop", payload: `"shop"`, row: "shop",
+			},
+			{
+				name:  "a tag with another value",
+				cloud: "os-sync-application-changed", held: tagged(share, "shop"),
+				observed: "billing", payload: `"billing"`, row: "billing",
+			},
+			{
+				// The event carries the empty string rather than leaving the member
+				// out, which would keep the application the row holds.
+				name:  "a tag that was removed",
+				cloud: "os-sync-application-removed", held: tagged(share, "shop"),
+				observed: "", payload: `""`, row: "untagged",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fake, syncer := seedFleet(t, db, pipeline, tc.cloud, tc.held)
+
+				fake.steps = stream(tagged(share, tc.observed))
+				res := mustSync(t, syncer, tc.cloud)
+
+				want := tally(0, 0, 0)
+				want.Refreshed = 1
+				assertStats(t, res.Stats, want)
+				assertRun(t, db, res, statusCompleted)
+				update := correction{
+					eventType: "sync.update", resourceType: typeShare, resourceID: "share-1",
+					projectID: projectA, at: rfc(pollTime), state: "available",
+					size: map[string]any{"size_gb": 10.0}, application: tc.payload,
+				}
+				assertCorrection(t, db, tc.cloud, "sync.update", update)
+				if row := rowOf(t, db, tc.cloud, typeShare, "share-1"); row.application != tc.row {
+					t.Errorf("application = %q, want %q", row.application, tc.row)
+				}
+
+				// The row names the application the platform reports, so the run that
+				// follows finds nothing to correct and the one update stays the only
+				// one.
+				res = mustSync(t, syncer, tc.cloud)
+
+				assertStats(t, res.Stats, tally(0, 0, 0))
+				assertCorrection(t, db, tc.cloud, "sync.update", update)
+			})
+		}
+	})
+
+	t.Run("books nothing for an application that does not differ", func(t *testing.T) {
+		share := seen(typeShare, "share-1", projectA, "available", map[string]any{"size_gb": 10})
+
+		for _, tc := range []struct {
+			name     string
+			cloud    string
+			held     reconciliation.ObservedResource
+			observed reconciliation.ObservedResource
+			row      string
+		}{
+			{
+				name:  "the tag the row holds",
+				cloud: "os-sync-application-same", held: tagged(share, "shop"),
+				observed: tagged(share, "shop"), row: "shop",
+			},
+			{
+				// The platform reports the empty string and the row holds the name of
+				// it: compared as they are, the two would differ in every run.
+				name:  "no tag on an untagged row",
+				cloud: "os-sync-application-untagged", held: tagged(share, ""),
+				observed: tagged(share, ""), row: "untagged",
+			},
+			{
+				name:  "no tag on a row no application was ever observed for",
+				cloud: "os-sync-application-never", held: share,
+				observed: tagged(share, ""), row: "untagged",
+			},
+			{
+				// A tag that is literally this word names the same group.
+				name:  "no tag on a row tagged untagged",
+				cloud: "os-sync-application-literal", held: tagged(share, "untagged"),
+				observed: tagged(share, ""), row: "untagged",
+			},
+			{
+				// No observation is no evidence: it does not say the tag is gone.
+				name:  "no observation of a row that holds an application",
+				cloud: "os-sync-application-unobserved", held: tagged(share, "shop"),
+				observed: share, row: "shop",
+			},
+			{
+				name:  "no observation of an untagged row",
+				cloud: "os-sync-application-unobserved-untagged", held: tagged(share, ""),
+				observed: share, row: "untagged",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fake, syncer := seedFleet(t, db, pipeline, tc.cloud, tc.held)
+				before := corrections(t, db, tc.cloud)
+
+				fake.steps = stream(tc.observed)
+				res := mustSync(t, syncer, tc.cloud)
+
+				assertStats(t, res.Stats, tally(0, 0, 0))
+				assertCorrections(t, db, tc.cloud, before)
+				if row := rowOf(t, db, tc.cloud, typeShare, "share-1"); row.application != tc.row {
+					t.Errorf("application = %q, want %q", row.application, tc.row)
+				}
+			})
+		}
+	})
+
+	t.Run("keeps the application of a resource it corrects for another reason", func(t *testing.T) {
+		const cloud = "os-sync-application-kept"
+		size := map[string]any{"size_gb": 10}
+		fake, syncer := seedFleet(t, db, pipeline, cloud,
+			tagged(seen(typeShare, "share-1", projectA, "available", size), "shop"))
+
+		// The state drifted and the adapter did not observe the application, so
+		// the event leaves the member out and the row keeps what it holds.
+		fake.steps = stream(seen(typeShare, "share-1", projectA, "in-use", size))
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(0, 1, 0))
+		assertCorrection(t, db, cloud, "sync.update", correction{
+			eventType: "sync.update", resourceType: typeShare, resourceID: "share-1",
+			projectID: projectA, at: rfc(pollTime), state: "in-use",
+			size: map[string]any{"size_gb": 10.0},
+		})
+		row := rowOf(t, db, cloud, typeShare, "share-1")
+		if row.state != "in-use" || row.application != "shop" {
+			t.Errorf("row = %+v, want the state %q and the application %q kept", row, "in-use", "shop")
 		}
 	})
 
@@ -1273,6 +1468,38 @@ func TestSync(t *testing.T) {
 		}
 		if row := rowOf(t, db, cloud, typeShare, "share-1"); row.state != "available" {
 			t.Errorf("state = %q, want the row's %q kept", row.state, "available")
+		}
+	})
+
+	t.Run("defers an application that differs on a resource in transition", func(t *testing.T) {
+		const cloud = "os-sync-defer-transitional-application"
+		share := seen(typeShare, "share-1", projectA, "available", map[string]any{"size_gb": 10})
+		fake, syncer := seedFleet(t, db, pipeline, cloud, tagged(share, "shop"))
+		before := corrections(t, db, cloud)
+
+		// The application is the only difference, and it waits like any other.
+		busy := tagged(share, "billing")
+		busy.Transitional = true
+		fake.steps = stream(busy)
+		res := mustSync(t, syncer, cloud)
+
+		want := tally(0, 0, 0)
+		want.Deferred = reconciliation.Deferred{Transitional: 1}
+		assertStats(t, res.Stats, want)
+		assertCorrections(t, db, cloud, before)
+		if row := rowOf(t, db, cloud, typeShare, "share-1"); row.application != "shop" {
+			t.Errorf("application = %q, want the row's %q kept", row.application, "shop")
+		}
+
+		// The platform finished the change, so the next run books it.
+		fake.steps = stream(tagged(share, "billing"))
+		res = mustSync(t, syncer, cloud)
+
+		want = tally(0, 0, 0)
+		want.Refreshed = 1
+		assertStats(t, res.Stats, want)
+		if row := rowOf(t, db, cloud, typeShare, "share-1"); row.application != "billing" {
+			t.Errorf("application = %q, want the observed %q", row.application, "billing")
 		}
 	})
 
@@ -2153,6 +2380,108 @@ func TestSyncCounts(t *testing.T) {
 		})
 	})
 
+	t.Run("counts an application that differs as refreshed unless an event could have carried the rest", func(t *testing.T) {
+		held := map[string]any{"vcpus": 1, "flavor": "m1.small", "exports": 0}
+		// grown differs from held in the member no event carries, imaged in one
+		// held does not name, and resized in one every event carries.
+		grown := map[string]any{"vcpus": 1, "flavor": "m1.small", "exports": 2}
+		imaged := map[string]any{"vcpus": 1, "flavor": "m1.small", "exports": 0, "image_id": "image-a"}
+		resized := map[string]any{"vcpus": 1, "flavor": "m1.large", "exports": 0}
+		exports, image := []string{"exports"}, []string{"image_id"}
+
+		refreshed := tally(0, 0, 0)
+		refreshed.Refreshed = 1
+		updated := tally(0, 1, 0)
+
+		for _, tc := range []struct {
+			name        string
+			cloud       string
+			observed    reconciliation.ObservedResource
+			unannounced []string
+			introduced  []string
+			want        reconciliation.Stats
+		}{
+			{
+				// A volume names neither kind of member, so nothing about its size
+				// can make the correction a refresh.
+				name:     "alone, with no member named",
+				cloud:    "os-sync-count-application-alone",
+				observed: seen(typeShare, "share-1", projectA, "available", held),
+				want:     refreshed,
+			},
+			{
+				name:        "alone, with no size observed",
+				cloud:       "os-sync-count-application-sizeless",
+				observed:    seen(typeShare, "share-1", projectA, "available", nil),
+				unannounced: exports, introduced: image,
+				want: refreshed,
+			},
+			{
+				name:        "beside an unannounced member",
+				cloud:       "os-sync-count-application-unannounced",
+				observed:    seen(typeShare, "share-1", projectA, "available", grown),
+				unannounced: exports,
+				want:        refreshed,
+			},
+			{
+				name:       "beside an introduced member the row does not hold",
+				cloud:      "os-sync-count-application-introduced",
+				observed:   seen(typeShare, "share-1", projectA, "available", imaged),
+				introduced: image,
+				want:       refreshed,
+			},
+			{
+				name:     "beside a state that differs",
+				cloud:    "os-sync-count-application-state",
+				observed: seen(typeShare, "share-1", projectA, "in-use", held),
+				want:     updated,
+			},
+			{
+				name:     "beside a project that differs",
+				cloud:    "os-sync-count-application-project",
+				observed: seen(typeShare, "share-1", projectB, "available", held),
+				want:     updated,
+			},
+			{
+				name:     "beside a flavor that differs, with no member named",
+				cloud:    "os-sync-count-application-flavor",
+				observed: seen(typeShare, "share-1", projectA, "available", resized),
+				want:     updated,
+			},
+			{
+				name:        "beside a flavor that differs, with members named",
+				cloud:       "os-sync-count-application-flavor-named",
+				observed:    seen(typeShare, "share-1", projectA, "available", resized),
+				unannounced: exports, introduced: image,
+				want: updated,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				seedFleet(t, db, pipeline, tc.cloud,
+					tagged(seen(typeShare, "share-1", projectA, "available", held), "shop"))
+
+				observed := tagged(tc.observed, "billing")
+				observed.Unannounced, observed.Introduced = tc.unannounced, tc.introduced
+				fake := &fakeAdapter{types: []string{typeShare}, steps: stream(observed)}
+				syncer, reg := meteredSyncer(t, db, pipeline, tc.cloud, fake)
+
+				res := mustSync(t, syncer, tc.cloud)
+
+				assertStats(t, res.Stats, tc.want)
+				assertSamples(t, reg, reconciledSeries, map[string]float64{
+					reconciledLabels(tc.cloud, "created"):   0,
+					reconciledLabels(tc.cloud, "updated"):   float64(tc.want.Updated),
+					reconciledLabels(tc.cloud, "refreshed"): float64(tc.want.Refreshed),
+					reconciledLabels(tc.cloud, "deleted"):   0,
+				})
+				// However the run counts it, the correction books the application.
+				if row := rowOf(t, db, tc.cloud, typeShare, "share-1"); row.application != "billing" {
+					t.Errorf("application = %q, want the observed %q", row.application, "billing")
+				}
+			})
+		}
+	})
+
 	t.Run("counts a run that did not finish clean as failed", func(t *testing.T) {
 		const cloud = "os-sync-count-failed"
 		share := seen(typeShare, "share-1", projectA, "available", map[string]any{"size_gb": 10})
@@ -2815,6 +3144,14 @@ func observation(resource reconciliation.ObservedResource, unannounced []string,
 	return resource
 }
 
+// tagged is resource observed with application under the configured key. The
+// empty string is a resource observed without the tag, which is not the same as
+// one whose application was not observed at all.
+func tagged(resource reconciliation.ObservedResource, application string) reconciliation.ObservedResource {
+	resource.Application = &application
+	return resource
+}
+
 // vanished is a resource the platform reports as deleted at ts. It carries the
 // key and the instant only, which is all an adapter knows about a resource that
 // is gone.
@@ -3089,7 +3426,9 @@ func runsOf(t *testing.T, db storetest.DB, cloud string) int {
 }
 
 // correction is a stored synthetic event as the assertions compare it. The
-// instant is kept as text so that a whole batch compares in one DeepEqual.
+// instant is kept as text so that a whole batch compares in one DeepEqual. The
+// application is quoted, so `""` is a resource without the tag and an empty
+// field is an event that does not name the application.
 type correction struct {
 	eventType    string
 	resourceType string
@@ -3098,6 +3437,7 @@ type correction struct {
 	at           string
 	state        string
 	size         map[string]any
+	application  string
 }
 
 // corrections is every synthetic event stored for cloud, ordered by the
@@ -3133,6 +3473,9 @@ func corrections(t *testing.T, db storetest.DB, cloud string) []correction {
 		}
 		if envelope.State != nil {
 			got.state = *envelope.State
+		}
+		if envelope.Application != nil {
+			got.application = strconv.Quote(*envelope.Application)
 		}
 		got.at, got.size = rfc(ts), envelope.Size
 		found = append(found, got)
@@ -3251,6 +3594,7 @@ type projectionRow struct {
 	projectID    string
 	state        string
 	size         map[string]any
+	application  string
 	createdAt    string
 	deletedAt    string
 }
@@ -3260,7 +3604,7 @@ func rows(t *testing.T, db storetest.DB, cloud string) []projectionRow {
 	t.Helper()
 
 	found, err := db.Store.Pool().Query(t.Context(),
-		`SELECT resource_type, resource_id, project_id, state, size, created_at, deleted_at
+		`SELECT resource_type, resource_id, project_id, state, size, application, created_at, deleted_at
 		 FROM current_resources
 		 WHERE cloud = $1
 		 ORDER BY resource_type, resource_id`, cloud)
@@ -3277,7 +3621,7 @@ func rows(t *testing.T, db storetest.DB, cloud string) []projectionRow {
 			createdAt, deletedAt pgtype.Timestamptz
 		)
 		if err := found.Scan(&row.resourceType, &row.resourceID, &row.projectID, &row.state,
-			&size, &createdAt, &deletedAt); err != nil {
+			&size, &row.application, &createdAt, &deletedAt); err != nil {
 			t.Fatalf("scanning a projection row: %v", err)
 		}
 		if err := json.Unmarshal(size, &row.size); err != nil {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/core/ids"
 	"github.com/b42labs/tally/internal/reporting/audit"
@@ -93,10 +94,10 @@ type Stats struct {
 	//
 	// Updated counts the corrections of a difference a platform event could have
 	// carried. Refreshed counts the updates whose whole difference lay in the
-	// observation's Unannounced members, which no event carries, or in its
+	// observation's Unannounced members, which no event carries, in its
 	// Introduced members the projection row did not hold yet, which the events
-	// of an older collector did not carry. Such a correction is no sign of a
-	// lost event.
+	// of an older collector did not carry, or in the application, whose change
+	// no notification announces. Such a correction is no sign of a lost event.
 	Created   int `json:"created"`
 	Updated   int `json:"updated"`
 	Refreshed int `json:"refreshed"`
@@ -790,9 +791,9 @@ type resourceKey struct {
 // name.
 //
 // The second result holds the event ids of the updates that are refreshes: the
-// state and the project match the row, and every size member that differs is
-// one the observation names as unannounced. Such an update is a sync.update
-// like any other; the run counts it apart.
+// state and the project match the row, and what differs is the application, or
+// size members refreshOnly admits, or both. Such an update is a sync.update like
+// any other; the run counts it apart.
 func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedResource,
 	rows []sqlcgen.ListCurrentResourcesByCloudRow, enumerated map[string]bool,
 	now func() time.Time, at time.Time, settle time.Duration,
@@ -869,7 +870,7 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 				size = map[string]any{}
 			}
 			create := syntheticEvent(runID, entry, key, kindCreate, ts, obs.ProjectID)
-			create.Payload = event.PayloadEnvelope{State: &state, Size: size}
+			create.Payload = event.PayloadEnvelope{State: &state, Size: size, Application: obs.Application}
 			events = append(events, create)
 			continue
 		}
@@ -879,7 +880,8 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 			return nil, nil, Deferred{}, fmt.Errorf("comparing the size of %s %s: %w",
 				key.ResourceType, key.ResourceID, err)
 		}
-		if row.State == obs.State && row.ProjectID == obs.ProjectID && same {
+		if row.State == obs.State && row.ProjectID == obs.ProjectID && same &&
+			sameApplication(obs.Application, row.Application) {
 			continue
 		}
 		if deferred.inTransition(obs.Transitional) ||
@@ -889,10 +891,12 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 		// An update whose whole difference lies in members no platform event
 		// carries, or in members an older collector did not book that the row
 		// does not hold yet, is a refresh: the sync delivers them rather than
-		// correcting a lost event. A state or an owner that differs is something
-		// an event could have said, so only a size can make a refresh.
-		refresh := false
-		if row.State == obs.State && row.ProjectID == obs.ProjectID {
+		// correcting a lost event. So is one whose difference is the application,
+		// alone or beside such members, because the platform announces no tag
+		// change by itself. A state or an owner that differs is something an event
+		// could have said.
+		refresh := row.State == obs.State && row.ProjectID == obs.ProjectID
+		if refresh && !same {
 			refresh, err = refreshOnly(obs.Size, row.Size, obs.Unannounced, obs.Introduced)
 			if err != nil {
 				return nil, nil, Deferred{}, fmt.Errorf("comparing the size of %s %s: %w",
@@ -903,9 +907,9 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 		// the correction names the owner the platform reports.
 		update := syntheticEvent(runID, entry, key, kindUpdate,
 			correctedAt(now().UTC(), row), obs.ProjectID)
-		// A size the adapter did not report is a size that did not change, and an
-		// event without one leaves the projection the size it holds.
-		update.Payload = event.PayloadEnvelope{State: &state, Size: obs.Size}
+		// A size or an application the adapter did not report is one that did not
+		// change, and an event without it leaves the projection what it holds.
+		update.Payload = event.PayloadEnvelope{State: &state, Size: obs.Size, Application: obs.Application}
 		events = append(events, update)
 		if refresh {
 			refreshes[update.EventID] = true
@@ -1031,6 +1035,14 @@ func sameSize(observed map[string]any, stored []byte) (bool, error) {
 		return false, fmt.Errorf("decoding the stored size: %w", err)
 	}
 	return reflect.DeepEqual(reported, held), nil
+}
+
+// sameApplication reports whether the observed application is the one the row is
+// reported under. An observation that names none differs from no row. The row
+// holds the name, so a resource without the tag is compared as untagged rather
+// than as the empty string it is observed with.
+func sameApplication(observed *string, stored string) bool {
+	return observed == nil || application.Name(*observed) == stored
 }
 
 // refreshOnly reports whether every member the observed size and the stored one

@@ -77,11 +77,14 @@ was never missed.
 | The projection holds a resource the platform API does not | Mark it deleted, write a synthetic delete event |
 | The attributes differ, a flavor after a resize for example | Update `current_resources`, write a synthetic update event |
 | The size differs only in members no platform event carries, the listener and pool counts of a load balancer for example, or in members an older collector did not book that the stored size does not hold | Update `current_resources`, write a synthetic update event, and count it as `refreshed` rather than `updated` |
+| The application differs, alone or beside such members, because a user changed the tag it is read from | The same, counted as `refreshed` too |
 
-Only a sync can see the last kind of difference, so its correction delivers a
-value rather than making up for a lost event. A member an older collector did
-not book is missing from the sizes its events carry, and the first sync after
-an upgrade books it.
+A correction of the last two kinds delivers a value rather than making up for a
+lost event. Only a sync sees the size members no event carries. A member an older
+collector did not book is missing from the sizes its events carry, and the first
+sync after an upgrade books it. The application is in the events of an instance or
+a volume, but no notification the collector books announces a changed tag, so the
+sync is usually the first to see one.
 [What a run counts as refreshed](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed)
 states the rule.
 
@@ -145,7 +148,7 @@ says what to do about it. It sits beside
 [the alerting rules](https://github.com/B42Labs/tally/blob/main/deploy/kubernetes/base/vmalert/rules.yaml).
 `TallyReconciliationDriftHigh` reads every action of
 `tally_sync_resources_reconciled_total` but `refreshed`, because a refresh is
-a value only a sync delivers and no sign of a lost event.
+a value no notification announced and no sign of a lost event.
 
 A correction can also come at the wrong moment. A delete found by absence can
 race its own notification: a volume, floating IP, image or load balancer whose
