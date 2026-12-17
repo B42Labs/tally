@@ -48,6 +48,28 @@ is computed on is the net the statement prints (decision D7 of
 [the commercial pricing roadmap](https://github.com/B42Labs/tally/blob/main/roadmap/05-phase-5-commercial-pricing.md),
 see [commercial pricing on relations](/explanation/commercial-pricing-on-relations)).
 
+## What a split does to a total
+
+A usage record is what gets rounded, so every split adds a rounding step. A
+resource that keeps one configuration for the whole month is rounded once per
+dimension. Change its application in the middle of the month and it is rounded
+twice per dimension, once for each part. Two parts worth 0.005 EUR each are
+billed at 0.01 EUR each and come to 0.02 EUR, where the unsplit record comes to
+0.01 EUR. Every split rounds on its own, so a tag that changes often can shift a
+total, the way a state that changes often does.
+
+A split can cost time as well. A record bills the whole seconds of its interval
+and drops the fraction. Where an interval is split at a fraction of a second, both
+parts drop what they have left over, and the two together can bill up to a second
+less than the one did. A reconciliation run dates its corrections at the instant
+it looked, which is hardly ever a whole second, so a tag change a sync books is
+such a split.
+
+A total still equals the sum of the line items beside it, per application as well
+as per resource, because each of them is a sum of the same rounded values. What
+shifts is the total of a month with the split against the total the same month
+would have had without it.
+
 ## One currency per model version
 
 The currency is defined per pricing model version, and it is EUR today. Values

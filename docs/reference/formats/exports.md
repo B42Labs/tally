@@ -171,6 +171,15 @@ rollupEntry is one group in the index: the file it was written to, the virtual p
 A regular run bills one document per project. The types are declared in
 [`internal/engine/statements/statements.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/statements/statements.go).
 
+A line item is one resource under one application. A resource whose application
+changed within the period has one line per application, each with the periods it
+ran under that one, and a resource that names none is billed under `untagged`.
+The lines are sorted by platform, resource type, resource id and application.
+The lines of one application, those under `related_costs` included, add up to
+its cost. All lines of the document add up to `base_cost` where the document
+carries one and to `total` otherwise. A document stored before its lines named
+an application renders without the member.
+
 ### The members
 
 <!-- refdoc:begin statement -->
@@ -203,13 +212,14 @@ BillingPeriod is the half-open interval the document bills, both ends in UTC and
 
 #### `LineItem`
 
-LineItem is one resource as one project is billed for it: every period of the resource that project owned it for, and what they add up to.
+LineItem is one resource as one project is billed for it under one application: every period of the resource that project owned it for under that application, and what they add up to. A resource whose application changed within the period has one line per application, so the lines of an application add up to its cost.
 
 | Member | Type | Presence | Description |
 | --- | --- | --- | --- |
 | `resource_type` | string | always |  |
 | `resource_id` | string | always |  |
 | `platform` | string | always |  |
+| `application` | string | omitted when empty | Application is the name the line is billed under, untagged for a resource that names none. It is empty on a document stored before the member existed, which renders without it. |
 | `description` | string | always |  |
 | `periods` | array of [Period](#period) | always |  |
 | `total` | decimal, 2 places | always |  |
@@ -255,6 +265,7 @@ RelatedCost is one attributed project's costs on the statement of the project th
       "resource_type": "instance",
       "resource_id": "abc-123",
       "platform": "openstack",
+      "application": "untagged",
       "description": "m1.large instance",
       "periods": [
         {
@@ -329,6 +340,10 @@ dimension the two passes disagree on, with what the corrected run billed, what
 the correction rated, and the difference. The types are declared in
 [`internal/engine/corrections/corrections.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/corrections/corrections.go).
 
+A line item of a credit note is one resource under one application as well, in
+the same order. Usage that moved from one application to another is a credit on
+one line and a debit on another, and the `total` of such a note can be 0.00.
+
 ### The members
 
 <!-- refdoc:begin credit-note -->
@@ -353,13 +368,14 @@ CreditNote is one project's credit note: the deltas the correction credits or de
 
 #### `LineItem`
 
-LineItem is one resource's deltas as one project is credited or debited for them: one entry per dimension the two passes disagree on, and what they add up to.
+LineItem is one resource's deltas under one application as one project is credited or debited for them: one entry per dimension the two passes disagree on, and what they add up to.
 
 | Member | Type | Presence | Description |
 | --- | --- | --- | --- |
 | `resource_type` | string | always |  |
 | `resource_id` | string | always |  |
 | `platform` | string | always |  |
+| `application` | string | omitted when empty | Application is the name the deltas are billed under, untagged for a resource that names none. It is empty on a note stored before the member existed, which renders without it. |
 | `dimensions` | object of [Change](#change) | always |  |
 | `total` | decimal, 2 places | always |  |
 
@@ -450,6 +466,7 @@ One credit note of that run:
       "resource_type": "instance",
       "resource_id": "abc-123",
       "platform": "openstack",
+      "application": "untagged",
       "dimensions": {
         "disk_gb": {
           "old": 59.52,
@@ -814,25 +831,30 @@ spreadsheet reads as "this is text" rather than as a formula. The numeric
 columns do not take it: the leading minus of a credit is part of the number.
 
 The header row of each table is its column order, and it is the first line of
-each example below.
+each example below. `application` is the last column of `rated.csv` and of
+`deltas.csv`, after `currency`, so an import that reads columns by position finds
+the others where they were. A tenant chooses its value, so it is one of the
+free-text columns. `kickbacks.csv` and `rollup.csv` carry no application: both
+hold amounts after the adjustments, which are computed for a statement rather
+than for one of its lines.
 
 ### `rated.csv`
 
 <!-- refdoc:begin example-rated-csv -->
 ```csv
-run_id,kind,corrects_run_id,period_from,period_to,cloud,platform,resource_type,resource_id,project_id,state,from_ts,to_ts,dimension,quantity,amount,currency
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,disk_gb,80.0000,19.20,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,egress_gb,18.0000,1.62,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,ram_gb,8.0000,9.60,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,vcpus,4.0000,19.20,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,disk_gb,80.0000,9.60,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,egress_gb,0.0000,0.00,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,ram_gb,8.0000,4.80,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,vcpus,4.0000,9.60,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,disk_gb,80.0000,21.12,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,egress_gb,22.5000,2.03,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,ram_gb,8.0000,10.56,EUR
-3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,vcpus,4.0000,21.12,EUR
+run_id,kind,corrects_run_id,period_from,period_to,cloud,platform,resource_type,resource_id,project_id,state,from_ts,to_ts,dimension,quantity,amount,currency,application
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,disk_gb,80.0000,19.20,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,egress_gb,18.0000,1.62,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,ram_gb,8.0000,9.60,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-01T00:00:00Z,2026-03-11T00:00:00Z,vcpus,4.0000,19.20,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,disk_gb,80.0000,9.60,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,egress_gb,0.0000,0.00,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,ram_gb,8.0000,4.80,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,shutoff,2026-03-11T00:00:00Z,2026-03-21T00:00:00Z,vcpus,4.0000,9.60,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,disk_gb,80.0000,21.12,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,egress_gb,22.5000,2.03,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,ram_gb,8.0000,10.56,EUR,untagged
+3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,regular,,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,active,2026-03-21T00:00:00Z,2026-04-01T00:00:00Z,vcpus,4.0000,21.12,EUR,untagged
 ```
 <!-- refdoc:end example-rated-csv -->
 
@@ -840,10 +862,10 @@ run_id,kind,corrects_run_id,period_from,period_to,cloud,platform,resource_type,r
 
 <!-- refdoc:begin example-deltas-csv -->
 ```csv
-run_id,corrects_run_id,period_from,period_to,cloud,platform,resource_type,resource_id,project_id,dimension,old_amount,new_amount,delta,currency
-4b9d2c17-6e85-4f3a-8a01-c5d4e6f7a8b9,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,disk_gb,59.52,49.92,-9.60,EUR
-4b9d2c17-6e85-4f3a-8a01-c5d4e6f7a8b9,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,ram_gb,29.76,24.96,-4.80,EUR
-4b9d2c17-6e85-4f3a-8a01-c5d4e6f7a8b9,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,vcpus,59.52,49.92,-9.60,EUR
+run_id,corrects_run_id,period_from,period_to,cloud,platform,resource_type,resource_id,project_id,dimension,old_amount,new_amount,delta,currency,application
+4b9d2c17-6e85-4f3a-8a01-c5d4e6f7a8b9,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,disk_gb,59.52,49.92,-9.60,EUR,untagged
+4b9d2c17-6e85-4f3a-8a01-c5d4e6f7a8b9,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,ram_gb,29.76,24.96,-4.80,EUR,untagged
+4b9d2c17-6e85-4f3a-8a01-c5d4e6f7a8b9,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4,2026-03-01T00:00:00Z,2026-04-01T00:00:00Z,os-prod,openstack,instance,abc-123,proj-456,vcpus,59.52,49.92,-9.60,EUR,untagged
 ```
 <!-- refdoc:end example-deltas-csv -->
 

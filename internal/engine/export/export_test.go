@@ -89,7 +89,7 @@ const (
 const drDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-04-01T00:00:00Z"},` +
 	`"project_id":"proj-789","platform":"openstack",` +
 	`"line_items":[{"resource_type":"volume","resource_id":"vol-789","platform":"openstack",` +
-	`"description":"200 GB volume","periods":[{"state":"in-use","hours":744.00,` +
+	`"application":"untagged","description":"200 GB volume","periods":[{"state":"in-use","hours":744.00,` +
 	`"usage":{"disk_gb":200.0000},"cost":{"disk_gb":22.32,"total":22.32},"state_modifier":1.0000}],` +
 	`"total":22.32}],"related_costs":[],"total":22.32,"currency":"EUR"}`
 
@@ -98,9 +98,9 @@ const drDocument = `{"billing_period":{"from":"2026-03-01T00:00:00Z","to":"2026-
 // states it rather than agreeing with whatever the code emits.
 const (
 	ratedHeader = "run_id,kind,corrects_run_id,period_from,period_to,cloud,platform," +
-		"resource_type,resource_id,project_id,state,from_ts,to_ts,dimension,quantity,amount,currency"
+		"resource_type,resource_id,project_id,state,from_ts,to_ts,dimension,quantity,amount,currency,application"
 	deltasHeader = "run_id,corrects_run_id,period_from,period_to,cloud,platform," +
-		"resource_type,resource_id,project_id,dimension,old_amount,new_amount,delta,currency"
+		"resource_type,resource_id,project_id,dimension,old_amount,new_amount,delta,currency,application"
 	kickbacksHeader = "run_id,kind,corrects_run_id,period_from,period_to,beneficiary,cloud," +
 		"project_id,relation_id,scope,rate,base,amount,currency"
 	rollupHeader = "run_id,kind,corrects_run_id,period_from,period_to,relation_type," +
@@ -258,18 +258,19 @@ func ratedRecords() []export.RatedRecord {
 	}
 }
 
-// rated is one rated record of the instance.
+// rated is one rated record of the instance, which names no application.
 func rated(from, to time.Time, state, dimension, quantity, amount string) export.RatedRecord {
 	return export.RatedRecord{
-		Resource:  instance,
-		ProjectID: projectID,
-		State:     state,
-		FromTS:    from,
-		ToTS:      to,
-		Dimension: dimension,
-		Quantity:  decimal.RequireFromString(quantity),
-		Amount:    decimal.RequireFromString(amount),
-		Currency:  currency,
+		Resource:    instance,
+		ProjectID:   projectID,
+		State:       state,
+		Application: "untagged",
+		FromTS:      from,
+		ToTS:        to,
+		Dimension:   dimension,
+		Quantity:    decimal.RequireFromString(quantity),
+		Amount:      decimal.RequireFromString(amount),
+		Currency:    currency,
 	}
 }
 
@@ -295,6 +296,7 @@ func delta(dimension, old, current, difference string) export.Delta {
 				ResourceID:   instance.ResourceID,
 				ProjectID:    projectID,
 				Dimension:    dimension,
+				Application:  "untagged",
 			},
 			Old:   decimal.RequireFromString(old),
 			New:   decimal.RequireFromString(current),
@@ -980,13 +982,14 @@ func TestCSVFilesQuotesTheSeparator(t *testing.T) {
 
 // TestCSVFilesRefusesAFormulaToTheSpreadsheet pins what the identifier columns
 // carry. Every one of them is free text a collector's event stream carried in,
-// bounded by nothing but a length, and rated.csv is written to be imported into
-// an ERP and opened in Excel or LibreOffice, where a value that starts with =,
-// +, -, @, a tab or a carriage return is evaluated as a formula: HYPERLINK and
-// WEBSERVICE exfiltrate the sheet, and DDE runs a command on the finance
-// workstation. Quoting is not the answer, because both applications strip the
-// quotes and evaluate what is inside, which is why the value is prefixed with
-// the apostrophe both of them read as "this is text".
+// bounded by nothing but a length, and the application is what a tenant typed
+// into the metadata of an instance or a volume. rated.csv is written to be
+// imported into an ERP and opened in Excel or LibreOffice, where a value that
+// starts with =, +, -, @, a tab or a carriage return is evaluated as a formula:
+// HYPERLINK and WEBSERVICE exfiltrate the sheet, and DDE runs a command on the
+// finance workstation. Quoting is not the answer, because both programs strip
+// the quotes and evaluate what is inside, which is why the value is prefixed
+// with the apostrophe both of them read as "this is text".
 func TestCSVFilesRefusesAFormulaToTheSpreadsheet(t *testing.T) {
 	// One payload per prefix a spreadsheet evaluates on, in the column an event
 	// carried it into.
@@ -1011,6 +1014,7 @@ func TestCSVFilesRefusesAFormulaToTheSpreadsheet(t *testing.T) {
 		{name: "project_id", column: 9, set: func(r *export.RatedRecord, v string) { r.ProjectID = v }},
 		{name: "state", column: 10, set: func(r *export.RatedRecord, v string) { r.State = v }},
 		{name: "dimension", column: 13, set: func(r *export.RatedRecord, v string) { r.Dimension = v }},
+		{name: "application", column: 17, set: func(r *export.RatedRecord, v string) { r.Application = v }},
 	}
 
 	for _, c := range cases {
@@ -1041,13 +1045,21 @@ func TestCSVFilesRefusesAFormulaToTheSpreadsheet(t *testing.T) {
 
 	t.Run("a value no spreadsheet evaluates is carried as it is", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := csvFiles(dir).Export(t.Context(), regularRun(t)); err != nil {
+		run := regularRun(t)
+		run.Rated[0].Application = "checkout"
+		if err := csvFiles(dir).Export(t.Context(), run); err != nil {
 			t.Fatalf("Export() error = %v, want nil", err)
 		}
 
 		rows := readCSV(t, filepath.Join(dir, ratedFile))
 		if got, want := rows[1][8], instance.ResourceID; got != want {
 			t.Errorf("resource_id = %q, want %q", got, want)
+		}
+		if got, want := rows[1][17], "checkout"; got != want {
+			t.Errorf("application = %q, want %q", got, want)
+		}
+		if got, want := rows[2][17], "untagged"; got != want {
+			t.Errorf("application of the next record = %q, want %q", got, want)
 		}
 	})
 
@@ -1056,6 +1068,7 @@ func TestCSVFilesRefusesAFormulaToTheSpreadsheet(t *testing.T) {
 		run := correctionRun(t)
 		entry := run.Deltas[0]
 		entry.ResourceID = formula
+		entry.Application = formula
 		run.Deltas = []export.Delta{entry}
 
 		if err := csvFiles(dir).Export(t.Context(), run); err != nil {
@@ -1066,9 +1079,13 @@ func TestCSVFilesRefusesAFormulaToTheSpreadsheet(t *testing.T) {
 		if len(rows) != 2 {
 			t.Fatalf("%s holds %d rows, want the header and one delta", deltasFile, len(rows))
 		}
-		// Column seven is resource_id of the deltas header.
+		// Column seven is resource_id of the deltas header, and column fourteen,
+		// the last one, is application.
 		if got, want := rows[1][7], "'"+formula; got != want {
 			t.Errorf("resource_id = %q, want %q", got, want)
+		}
+		if got, want := rows[1][14], "'"+formula; got != want {
+			t.Errorf("application = %q, want %q", got, want)
 		}
 	})
 
@@ -1599,6 +1616,39 @@ func TestRenderStatement(t *testing.T) {
 				if !bytes.Equal(got, want) {
 					t.Errorf("RenderStatement(%s) =\n%s\nwant %s\n%s", statement.Key, got, file, want)
 				}
+			}
+		})
+	}
+
+	// A line item stored before it named its application. Documents are
+	// immutable, so this is what a finalized month holds for good, and a reader
+	// that shows one shows the file that was exported then. testdata/legacy holds
+	// the documents and the files of that release. They are frozen: a change to
+	// the document format changes the golden files and leaves these alone.
+	legacy := []struct {
+		name   string
+		run    func(t *testing.T) export.Run
+		stored string
+	}{
+		{name: "a statement stored without an application", run: regularRun, stored: "power_cycle.json"},
+		{name: "a credit note stored without an application", run: correctionRun, stored: "credit_note_power_cycle.json"},
+	}
+	for _, c := range legacy {
+		t.Run(c.name, func(t *testing.T) {
+			run := c.run(t)
+			statement := run.Statements[len(run.Statements)-1]
+			statement.Document = read(t, filepath.Join("testdata", "legacy", c.stored))
+
+			got, err := export.RenderStatement(run.ID, run.Kind, statement)
+			if err != nil {
+				t.Fatalf("RenderStatement() error = %v, want nil", err)
+			}
+			file := export.DocumentFileName(run.Kind, statement.Key)
+			if want := read(t, filepath.Join("testdata", "legacy", file)); !bytes.Equal(got, want) {
+				t.Errorf("RenderStatement() =\n%s\nwant %s\n%s", got, file, want)
+			}
+			if bytes.Contains(got, []byte("application")) {
+				t.Errorf("RenderStatement() =\n%s\nwant no application: the stored document names none", got)
 			}
 		})
 	}

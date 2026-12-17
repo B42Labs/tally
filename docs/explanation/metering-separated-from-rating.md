@@ -83,8 +83,8 @@ A run meters a period in four steps.
    at any point inside the period, from the event history. `current_resources`
    is the fast index over the resources that exist right now.
 3. Replay each resource's event history into an interval timeline, where an
-   interval has a constant `size`, `state` and `project_id`, and compute the
-   `minutes` of each interval clipped to the period.
+   interval has a constant `size`, `state`, `project_id` and `application`, and
+   compute the `minutes` of each interval clipped to the period.
 4. Aggregate the counter metrics per interval inside the period.
 
 Time is computed in integer seconds, and `usage.minutes` is that second count
@@ -97,10 +97,16 @@ A `usage` object carries every size field verbatim, string fields such as
 
 ## The splitting rule
 
-Any change to a resource's `size`, `state` or `project_id` in its event history
-triggers a split. Metering writes two records at the change timestamp, one for
-the old configuration up to that instant and one for the new configuration from
-it. The rule holds for every resource type on every platform.
+Any change to a resource's `size`, `state`, `project_id` or `application` in its
+event history triggers a split. Metering writes two records at the change
+timestamp, one for the old configuration up to that instant and one for the new
+configuration from it. The rule holds for every resource type on every platform.
+
+The application is the value a resource carries under the metadata key the
+operator configured for its cloud, and `untagged` where it carries none. It says
+who a cost is reported under and enters no price, so two records that differ in
+it alone are rated at the same rates. It splits a record all the same, because a
+record stands under one application and each of them pays for its own hours.
 
 The engine bills the Hetzner, STACKIT, Gardener and Harbor histories in the
 table below from seeded events today, while no collector emits such events
@@ -115,6 +121,7 @@ table below from seeded events today, while no collector emits such events
 | OpenStack | Volume | `volume.retype` | `size.type` changes (ssd to hdd) |
 | OpenStack | Volume | `volume.transfer.accept.end` | `project_id` changes (ownership transfer: usage is attributed to the old project up to T and to the new one from T) |
 | OpenStack | Volume | `volume.attach.end` / `volume.detach.end` | `state` changes (available to in-use to available) |
+| OpenStack | Instance, volume | any mapped event, or a `sync.update`, that names another tag value | `application` changes (checkout to search) |
 | Hetzner (Phase 4 design) | Server | `server.upgrade` / `server.downgrade` | `size` changes (server_type) |
 | STACKIT (Phase 4 design) | Server | `server.resize` | `size` changes (machine_type) |
 | Gardener (Phase 4 design) | Shoot | `shoot.worker.scale` | `size.worker_count` changes (3 to 5) |
@@ -140,7 +147,9 @@ anything is persisted, rather than producing usage that is silently wrong
   contiguous and do not overlap.
 - Coverage: the sum of `minutes` over the splits equals the intersection of the
   resource's lifetime with the period. A resource that exists through the whole
-  of March 2026 is billed 44,640 minutes.
+  of March 2026 is billed 44,640 minutes. The check compares the intervals
+  rather than the seconds they bill, because a split at a fraction of a second
+  [makes each record drop a fraction of its own](/explanation/money-and-rounding#what-a-split-does-to-a-total).
 - Traceability: every split boundary is an edge of the period or the timestamp
   of an event in the resource's history.
 - Implicit count: every usage record carries `count: 1`, so a resource priced by

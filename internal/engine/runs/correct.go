@@ -282,6 +282,7 @@ func baselineAmounts(ctx context.Context, q *sqlcgen.Queries, baselineID uuid.UU
 			ResourceID:   row.ResourceID,
 			ProjectID:    row.ProjectID,
 			Dimension:    row.Dimension,
+			Application:  row.Application,
 		}] = decimal.NewFromBigInt(row.Amount.Int, row.Amount.Exp)
 	}
 	return amounts, nil

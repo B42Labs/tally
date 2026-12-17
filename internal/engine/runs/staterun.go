@@ -35,9 +35,9 @@ type recordAmount struct {
 // is alive at asOf, the state run it is in and what that run was rated.
 //
 // The run walks back from the last draft while the draft before it has the same
-// state and ends where the next one starts, so a resize or a transfer inside
-// one state keeps it and a gap ends it. A state that began before the rated
-// interval starts at the interval's start.
+// state and ends where the next one starts, so a resize, a transfer or a tag
+// change inside one state keeps it and a gap ends it. A state that began before
+// the rated interval starts at the interval's start.
 //
 // The walk is the rule trailingRunStart in internal/reporting/projection
 // applies to state_since. The unattached-volume report keeps a row only where

@@ -46,6 +46,7 @@ type CorrectionDelta struct {
 	NewAmount     pgtype.Numeric
 	Delta         pgtype.Numeric
 	Currency      string
+	Application   string
 }
 
 type CostSnapshot struct {
@@ -140,4 +141,5 @@ type UsageRecord struct {
 	ToTs         pgtype.Timestamptz
 	Seconds      int64
 	Usage        []byte
+	Application  string
 }

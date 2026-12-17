@@ -29,12 +29,12 @@ var (
 	ratedHeader = []string{
 		"run_id", "kind", "corrects_run_id", "period_from", "period_to",
 		"cloud", "platform", "resource_type", "resource_id", "project_id", "state",
-		"from_ts", "to_ts", "dimension", "quantity", "amount", "currency",
+		"from_ts", "to_ts", "dimension", "quantity", "amount", "currency", "application",
 	}
 	deltasHeader = []string{
 		"run_id", "corrects_run_id", "period_from", "period_to",
 		"cloud", "platform", "resource_type", "resource_id", "project_id", "dimension",
-		"old_amount", "new_amount", "delta", "currency",
+		"old_amount", "new_amount", "delta", "currency", "application",
 	}
 )
 
@@ -118,7 +118,7 @@ func ratedTable(run Run) ([]byte, error) {
 			instant(record.FromTS), instant(record.ToTS), cell(record.Dimension),
 			record.Quantity.StringFixed(money.QuantityPlaces),
 			record.Amount.StringFixed(money.AmountPlaces),
-			record.Currency,
+			record.Currency, cell(record.Application),
 		})
 	}
 	return table(run, ratedFileName, rows)
@@ -142,7 +142,7 @@ func deltasTable(run Run) ([]byte, error) {
 			// The embedded corrections.Delta carries the difference under the same
 			// name as the type it is embedded from, which is why it is two hops down.
 			delta.Delta.Delta.StringFixed(money.AmountPlaces),
-			delta.Currency,
+			delta.Currency, cell(delta.Application),
 		})
 	}
 	return table(run, deltasFileName, rows)

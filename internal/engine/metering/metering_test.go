@@ -50,6 +50,13 @@ func withProject(id string) option {
 	return func(s *event.Stored) { s.ProjectID = id }
 }
 
+// withApplication has the event name the resource's application. The empty
+// string says the resource carries no tag, and an event without the option
+// leaves what is known unchanged.
+func withApplication(name string) option {
+	return func(s *event.Stored) { s.Payload.Application = &name }
+}
+
 func withResource(resourceType, resourceID string) option {
 	return func(s *event.Stored) { s.ResourceType, s.ResourceID = resourceType, resourceID }
 }
@@ -130,9 +137,11 @@ func meterResource(t *testing.T, history []event.Stored, from, to time.Time) []m
 
 // want is one expected draft. minutes is the exact quantity as a decimal
 // literal, and size the fields the interval carried, without the two the engine
-// adds itself.
+// adds itself. A case that leaves application out expects untagged, the name of
+// a resource whose history names none.
 type want struct {
 	state, project string
+	application    string
 	from, to       time.Time
 	minutes        string
 	size           map[string]any
@@ -155,6 +164,13 @@ func wantDrafts(t *testing.T, got []metering.UsageDraft, expected []want) {
 		}
 		if draft.ProjectID != w.project {
 			t.Errorf("draft %d ProjectID = %q, want %q", i, draft.ProjectID, w.project)
+		}
+		expectedApplication := w.application
+		if expectedApplication == "" {
+			expectedApplication = "untagged"
+		}
+		if draft.Application != expectedApplication {
+			t.Errorf("draft %d Application = %q, want %q", i, draft.Application, expectedApplication)
 		}
 		if !draft.FromTS.Equal(w.from) {
 			t.Errorf("draft %d FromTS = %v, want %v", i, draft.FromTS, w.from)
@@ -495,6 +511,49 @@ func histories(t *testing.T) []meterCase {
 			},
 		},
 		{
+			// State, project and size are the same on both sides, so the split is
+			// the tag's alone. The size comparison also holds the application out
+			// of the usage object.
+			name: "application tag changed on 03-16",
+			history: []event.Stored{
+				ev("e1", "compute.instance.create.end", utc(time.February, 10),
+					withState("active"), withSize(size(t, small)), withApplication("checkout")),
+				ev("e2", "sync.update", utc(time.March, 16), withApplication("billing")),
+			},
+			drafts: []want{
+				{
+					state: "active", project: "p-1", application: "checkout",
+					from: periodFrom, to: utc(time.March, 16),
+					minutes: "21600", size: size(t, small),
+				},
+				{
+					state: "active", project: "p-1", application: "billing",
+					from: utc(time.March, 16), to: periodTo,
+					minutes: "23040", size: size(t, small),
+				},
+			},
+		},
+		{
+			name: "application tag removed on 03-16",
+			history: []event.Stored{
+				ev("e1", "compute.instance.create.end", utc(time.February, 10),
+					withState("active"), withSize(size(t, small)), withApplication("checkout")),
+				ev("e2", "sync.update", utc(time.March, 16), withApplication("")),
+			},
+			drafts: []want{
+				{
+					state: "active", project: "p-1", application: "checkout",
+					from: periodFrom, to: utc(time.March, 16),
+					minutes: "21600", size: size(t, small),
+				},
+				{
+					state: "active", project: "p-1", application: "untagged",
+					from: utc(time.March, 16), to: periodTo,
+					minutes: "23040", size: size(t, small),
+				},
+			},
+		},
+		{
 			// Deleted and created again inside the period, which leaves a gap
 			// the drafts are right not to close.
 			name: "resurrected on 03-20",
@@ -541,6 +600,48 @@ func TestMeterResource(t *testing.T) {
 			wantDrafts(t, meterResource(t, tc.history, periodFrom, periodTo), tc.drafts)
 		})
 	}
+
+	// A tag change moves seconds from one application to another and neither adds
+	// nor drops any. The change falls on a whole second, because a draft's
+	// seconds are truncated: see TestMeterResourceSubSecondSplit.
+	t.Run("a tag change bills the seconds of the unsplit draft", func(t *testing.T) {
+		created := ev("e1", "compute.instance.create.end", utc(time.February, 10),
+			withState("active"), withSize(size(t, `{"vcpus":2,"ram_gb":4}`)), withApplication("checkout"))
+		changed := time.Date(2026, time.March, 16, 7, 13, 29, 0, time.UTC)
+
+		unsplit := meterResource(t, []event.Stored{created}, periodFrom, periodTo)
+		if len(unsplit) != 1 {
+			t.Fatalf("got %d drafts without a tag change, want 1: %+v", len(unsplit), unsplit)
+		}
+		split := meterResource(t, []event.Stored{
+			created, ev("e2", "sync.update", changed, withApplication("billing")),
+		}, periodFrom, periodTo)
+		if len(split) != 2 {
+			t.Fatalf("got %d drafts with a tag change, want 2: %+v", len(split), split)
+		}
+
+		// 31 days are 2678400 seconds. The first part is 15 days, 7 hours, 13
+		// minutes and 29 seconds: 1296000 + 25200 + 780 + 29 = 1322009. The second
+		// is the rest of them, 2678400 - 1322009 = 1356391.
+		if unsplit[0].Seconds != 2678400 {
+			t.Errorf("Seconds of the unsplit draft = %d, want 2678400", unsplit[0].Seconds)
+		}
+		for i, expected := range []struct {
+			application string
+			seconds     int64
+		}{
+			{application: "checkout", seconds: 1322009},
+			{application: "billing", seconds: 1356391},
+		} {
+			if split[i].Application != expected.application || split[i].Seconds != expected.seconds {
+				t.Errorf("draft %d bills %d seconds to %q, want %d to %q",
+					i, split[i].Seconds, split[i].Application, expected.seconds, expected.application)
+			}
+		}
+		if sum := split[0].Seconds + split[1].Seconds; sum != unsplit[0].Seconds {
+			t.Errorf("the two parts bill %d seconds, want the %d of the unsplit draft", sum, unsplit[0].Seconds)
+		}
+	})
 }
 
 // TestMeterResourceWithoutCreate pins what a resource bills whose create was
@@ -788,8 +889,12 @@ func TestPeriodDraft(t *testing.T) {
 		if len(metered) != 1 {
 			t.Fatalf("MeterResource() = %d drafts, want 1", len(metered))
 		}
-		// A period draft carries no project; everything else is the run's.
-		metered[0].ProjectID = ""
+		// A period draft carries no project and no application: an estimate prices
+		// a size, not a resource somebody owns. Everything else is the run's.
+		if metered[0].Application != "untagged" {
+			t.Errorf("Application of the metered draft = %q, want untagged", metered[0].Application)
+		}
+		metered[0].ProjectID, metered[0].Application = "", ""
 		if !reflect.DeepEqual(got, metered[0]) {
 			t.Errorf("PeriodDraft() = %+v, want the draft MeterResource builds %+v", got, metered[0])
 		}

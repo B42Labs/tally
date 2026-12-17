@@ -192,7 +192,8 @@ func resource(cloud, platform, resourceType, resourceID string) source.Resource 
 // draft builds a usage draft the way metering builds one: the size fields of
 // the interval, plus the minutes its seconds are worth and the count of one
 // that prices a resource by its existence. The hours are what the case reads;
-// the draft carries the seconds they are.
+// the draft carries the seconds they are. Its resource names no application, so
+// it is billed as untagged: see tagged for one that does.
 func draft(state, owner string, hours int64, size map[string]any) metering.UsageDraft {
 	return draftSeconds(state, owner, hours*3600, size)
 }
@@ -207,11 +208,18 @@ func draftSeconds(state, owner string, seconds int64, size map[string]any) meter
 	maps.Copy(usage, size)
 
 	return metering.UsageDraft{
-		State:     state,
-		ProjectID: owner,
-		Seconds:   seconds,
-		Usage:     usage,
+		State:       state,
+		ProjectID:   owner,
+		Application: "untagged",
+		Seconds:     seconds,
+		Usage:       usage,
 	}
+}
+
+// tagged is the same draft billed under an application.
+func tagged(application string, d metering.UsageDraft) metering.UsageDraft {
+	d.Application = application
+	return d
 }
 
 // m1Large is the flavor of the concept's example, spelled the way the payload
@@ -344,6 +352,28 @@ func assertAmount(t *testing.T, name string, got *money.Amount, want string) {
 		return
 	}
 	assertDecimal(t, name, got.Decimal, want)
+}
+
+// perApplication adds up the line items of a document per application, the
+// lines of the projects attributed to it included: a related cost is billed on
+// this document and nowhere else, so an application's cost is short without it.
+func perApplication(document statements.Document) map[string]string {
+	sums := make(map[string]decimal.Decimal)
+	add := func(items []statements.LineItem) {
+		for _, item := range items {
+			sums[item.Application] = sums[item.Application].Add(item.Total.Decimal)
+		}
+	}
+	add(document.LineItems)
+	for _, related := range document.RelatedCosts {
+		add(related.LineItems)
+	}
+
+	found := make(map[string]string, len(sums))
+	for application, sum := range sums {
+		found[application] = sum.StringFixed(2)
+	}
+	return found
 }
 
 // assertMemberOrder holds the marshalled document against the order the concept
@@ -634,6 +664,59 @@ func TestBuildAdjustedDocument(t *testing.T) {
 	assertMemberOrder(t, statement.Document,
 		"billing_period", "project_id", "platform", "line_items", "related_costs",
 		"base_cost", "adjustments", "net_cost", "kickback_total", "total", "currency")
+
+	// The same month with another tag while the instance was shut off. The
+	// adjustments are taken off the sum of every line, so splitting a line does
+	// not change them, and the lines of all applications come to the base cost.
+	t.Run("the lines of every application add up to the base cost", func(t *testing.T) {
+		usage := powerCycleUsage()
+		drafts := usage[0].Drafts
+		drafts[0] = tagged("checkout", drafts[0])
+		drafts[1] = tagged("billing", drafts[1])
+		drafts[2] = tagged("checkout", drafts[2])
+
+		result := buildAdjusted(t, mustParse(t, conceptModel), usage, projects,
+			attribution.Resolve(projects, nil), adjusterOver(t, relations, projects))
+		document := documentOf(t, statementOf(t, result, "os-prod/proj-456"))
+
+		// The two active periods are 49.62 + 54.83 = 104.45, the shut off one is
+		// 24.00, and 104.45 + 24.00 = 128.45.
+		want := map[string]string{"billing": "24.00", "checkout": "104.45"}
+		if got := perApplication(document); !maps.Equal(got, want) {
+			t.Errorf("the lines add up to %v per application, want %v", got, want)
+		}
+		assertAmount(t, "base_cost", document.BaseCost, "128.45")
+		assertAmount(t, "net_cost", document.NetCost, "109.18")
+		assertAmount(t, "kickback_total", document.KickbackTotal, "10.92")
+		if len(document.Adjustments) != 2 {
+			t.Fatalf("adjustments = %d, want 2: a split line is adjusted once", len(document.Adjustments))
+		}
+		assertDecimal(t, "the discount", document.Adjustments[0].Amount.Decimal, "-19.27")
+		assertDecimal(t, "the kickback", document.Adjustments[1].Amount.Decimal, "10.92")
+	})
+
+	t.Run("the lines of an attributed project count towards the base cost", func(t *testing.T) {
+		projects := append(projects, project(3, openstackCloud, "openstack", "tenant-a"))
+		usage := powerCycleUsage()
+		usage[0].Drafts[1] = tagged("billing", usage[0].Drafts[1])
+		usage = append(usage, metering.ResourceUsage{
+			Resource: resource(openstackCloud, "openstack", "instance", "worker-1"),
+			Drafts:   []metering.UsageDraft{tagged("billing", draft("active", "tenant-a", 240, m1Large(nil)))},
+		})
+
+		result := buildAdjusted(t, mustParse(t, conceptModel), usage, projects,
+			attribution.Resolve(projects, []source.Relation{relation(2, 1, 3)}), adjusterOver(t, relations, projects))
+		document := documentOf(t, statementOf(t, result, "os-prod/proj-456"))
+
+		// The worker costs 19.20 + 9.60 + 19.20 = 48.00 over its 240 hours, which
+		// makes the billing lines 24.00 + 48.00 = 72.00. The untagged ones stay at
+		// 104.45, and 72.00 + 104.45 = 176.45.
+		want := map[string]string{"billing": "72.00", "untagged": "104.45"}
+		if got := perApplication(document); !maps.Equal(got, want) {
+			t.Errorf("the lines add up to %v per application, want %v", got, want)
+		}
+		assertAmount(t, "base_cost", document.BaseCost, "176.45")
+	})
 }
 
 // TestBuildAdjustsRelatedCosts adjusts a statement over the costs of the
@@ -835,6 +918,104 @@ func TestBuildResizedResourceDescription(t *testing.T) {
 	}
 	assertUsage(t, item.Periods[0], "vcpus", "1")
 	assertUsage(t, item.Periods[1], "vcpus", "4")
+}
+
+// TestBuildLineItemsPerApplication bills resources whose application tag
+// changed within the period. Each application gets a line of its own, so summing
+// the lines of one gives what it costs, and every line carries the periods and
+// the description of its own drafts.
+func TestBuildLineItemsPerApplication(t *testing.T) {
+	retagged := metering.ResourceUsage{
+		Resource: resource(openstackCloud, "openstack", "instance", "abc-123"),
+		Drafts: []metering.UsageDraft{
+			tagged("checkout", draft("active", "proj-456", 240,
+				m1Large(map[string]any{"flavor": "m1.small", "vcpus": float64(1)}))),
+			tagged("checkout", draft("active", "proj-456", 120, m1Large(nil))),
+			tagged("billing", draft("active", "proj-456", 384,
+				m1Large(map[string]any{"flavor": "m1.xlarge", "vcpus": float64(8)}))),
+		},
+	}
+
+	t.Run("one line per application, ordered behind the resource", func(t *testing.T) {
+		projects := []source.Project{project(1, openstackCloud, "openstack", "proj-456")}
+		// archive sorts ahead of both applications of abc-123, and its line comes
+		// last all the same: the application orders the lines of one resource.
+		usage := []metering.ResourceUsage{
+			{
+				Resource: resource(openstackCloud, "openstack", "instance", "abc-200"),
+				Drafts:   []metering.UsageDraft{tagged("archive", draft("active", "proj-456", 240, m1Large(nil)))},
+			},
+			retagged,
+		}
+		model := mustParse(t, conceptModel)
+		res := attribution.Resolve(projects, nil)
+
+		statement := statementOf(t, build(t, model, usage, projects, res), "os-prod/proj-456")
+		document := documentOf(t, statement)
+
+		// Every amount is the vcpus, the ram_gb and the disk_gb of the draft, at
+		// 0.02, 0.005 and 0.001 an hour:
+		//   240 h of 1/8/80:  4.80 +  9.60 + 19.20 =  33.60
+		//   120 h of 4/8/80:  9.60 +  4.80 +  9.60 =  24.00, 57.60 for checkout
+		//   384 h of 8/8/80: 61.44 + 15.36 + 30.72 = 107.52 for billing
+		//   240 h of 4/8/80: 19.20 +  9.60 + 19.20 =  48.00 for archive
+		lines := []struct {
+			resourceID, application, description, total string
+			hours                                       []string
+		}{
+			{"abc-123", "billing", "m1.xlarge instance", "107.52", []string{"384.00"}},
+			{"abc-123", "checkout", "m1.large instance", "57.60", []string{"240.00", "120.00"}},
+			{"abc-200", "archive", "m1.large instance", "48.00", []string{"240.00"}},
+		}
+		if len(document.LineItems) != len(lines) {
+			t.Fatalf("LineItems = %d, want %d, one per resource and application", len(document.LineItems), len(lines))
+		}
+		for i, want := range lines {
+			item := document.LineItems[i]
+			if item.ResourceID != want.resourceID || item.Application != want.application {
+				t.Errorf("line %d bills %s under %q, want %s under %q",
+					i, item.ResourceID, item.Application, want.resourceID, want.application)
+			}
+			if item.Description != want.description {
+				t.Errorf("line %d is described as %q, want %q: the last draft of its own application",
+					i, item.Description, want.description)
+			}
+			hours := make([]string, 0, len(item.Periods))
+			for _, period := range item.Periods {
+				hours = append(hours, period.Hours.StringFixed(2))
+			}
+			if !reflect.DeepEqual(hours, want.hours) {
+				t.Errorf("line %d covers %v hours, want %v", i, hours, want.hours)
+			}
+			assertDecimal(t, fmt.Sprintf("the total of line %d", i), item.Total.Decimal, want.total)
+		}
+		// 107.52 + 57.60 + 48.00 = 213.12.
+		assertDecimal(t, "Total", statement.Total, "213.12")
+
+		assertMemberOrder(t, statement.Document,
+			"line_items", "resource_type", "resource_id", "platform", "application", "description", "periods", "total")
+
+		// The lines are collected in a map, so one build alone could come out in
+		// order by chance.
+		for range 20 {
+			again := statementOf(t, build(t, model, usage, projects, res), "os-prod/proj-456")
+			if !bytes.Equal(statement.Document, again.Document) {
+				t.Fatalf("the document differs between two builds:\n%s\n%s", statement.Document, again.Document)
+			}
+		}
+	})
+
+	t.Run("an unregistered project counts the resource once", func(t *testing.T) {
+		result := build(t, mustParse(t, conceptModel), []metering.ResourceUsage{retagged}, nil, attribution.Resolution{})
+
+		want := []statements.UnregisteredProject{{Cloud: openstackCloud, ProjectID: "proj-456", Resources: 1}}
+		if !reflect.DeepEqual(result.Unregistered, want) {
+			t.Errorf("Unregistered = %+v, want %+v: two applications are still one resource", result.Unregistered, want)
+		}
+		if got := len(documentOf(t, statementOf(t, result, "os-prod/proj-456")).LineItems); got != 2 {
+			t.Errorf("LineItems = %d, want 2, one per application", got)
+		}
+	})
 }
 
 // TestBuildUnregistered bills the drafts of project ids the registry does not

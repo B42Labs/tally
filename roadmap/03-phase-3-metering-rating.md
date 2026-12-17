@@ -8,7 +8,7 @@
 A production **Metering & Rating Engine** (`cmd/tally-engine` + `internal/engine`) that:
 
 1. **Meters** usage per resource per UTC calendar month into neutral units
-   (splits on `size`/`state`/`project_id` changes; invariant-checked),
+   (splits on `size`/`state`/`project_id`/`application` changes; invariant-checked),
 2. **Rates** usage with versioned pricing models (decimal arithmetic, normative rounding),
 3. Implements the **billing period lifecycle**
    (`open → grace → finalized → corrected*`) with immutable finalized runs and delta-based
@@ -30,7 +30,7 @@ the configured interface (extended per provider in Phase 4).
 | D3 | Per-resource advisory locks are **not** taken for metering reads; instead: one engine-side advisory lock per period (no parallel runs) + `REPEATABLE READ` snapshot on the Reporting DB | `events` is append-only — a snapshot is consistent by construction. The concept's per-resource locks remain what the Phase-1 projection writer uses. Late arrivals during a run are caught by late-event detection (WP 3.9) |
 | D4 | Relation validity for attribution: a relation applies to a period iff it **overlaps** the period (`valid_from < period_to AND (valid_to IS NULL OR valid_to > period_from)`); no intra-period proration of relations (v1 limitation, documented) | Satisfies the concept's "deleting a shoot in April does not detach March costs" in both directions |
 | D5 | Runs auto-execute after grace via a scheduler `tick`; **finalization is manual by default** (`TALLY_ENGINE_AUTO_FINALIZE=false`) | Finalized data may reach ERP — a human gate is the safe default |
-| D6 | Correction runs **fully re-meter** the period, then diff against the finalized run per `(resource key, project_id, dimension)`; only non-zero deltas become credit/debit records | Simple, deterministic, and reproducible; incremental diffing is an optimization with no correctness gain |
+| D6 | Correction runs **fully re-meter** the period, then diff against the finalized run per `(resource key, project_id, dimension, application)`; only non-zero deltas become credit/debit records | Simple, deterministic, and reproducible; incremental diffing is an optimization with no correctness gain |
 | D7 | Counter metrics come from a configurable `counter-sources.yaml` (two source kinds: `events` count and `metricsql` query) | Keeps the engine platform-agnostic; providers add entries, not code |
 | D8 | Immutability of finalized runs is enforced by **database triggers**, not only application code | Guardrail 7 of the conventions |
 | D9 | `usage` carries all size fields verbatim (numeric *and* string, e.g. `flavor`) plus `minutes`, `count: 1`, and counter metrics | Matches the concept's examples; string fields drive `type_modifiers` |
@@ -150,6 +150,15 @@ CREATE TRIGGER trg_stmt_immutable   BEFORE UPDATE OR DELETE ON project_statement
 -- allowed transition into 'finalized' happens while status = 'completed')
 ```
 
+Engine migration 0010 adds the application a record is billed under (conventions §4.1). A column
+with a constant default rewrites no row and fires no row trigger, so the records of finalized runs
+stay untouched and read as `untagged`:
+
+```sql
+ALTER TABLE usage_records     ADD COLUMN application TEXT NOT NULL DEFAULT 'untagged';
+ALTER TABLE correction_deltas ADD COLUMN application TEXT NOT NULL DEFAULT 'untagged';
+```
+
 **Config** (`.env.example`): `TALLY_ENGINE_DB_URL`,
 `TALLY_ENGINE_REPORTING_DB_URL` (read-only role: `GRANT SELECT ON events, current_resources,
 projects, project_relations`), `TALLY_ENGINE_VM_URL`, `TALLY_ENGINE_GRACE_HOURS=72`,
@@ -242,7 +251,7 @@ func MeterResource(events []event.Stored, periodFrom, periodTo time.Time) []Usag
 			"count":   1,
 		}, iv.Size) // D9: size fields verbatim
 		drafts = append(drafts, UsageDraft{
-			State: iv.State, ProjectID: iv.ProjectID,
+			State: iv.State, ProjectID: iv.ProjectID, Application: iv.Application,
 			FromTS: start, ToTS: end, Seconds: seconds, Usage: usage,
 		})
 	}
@@ -251,8 +260,8 @@ func MeterResource(events []event.Stored, periodFrom, periodTo time.Time) []Usag
 ```
 
 Splitting needs no extra code: `timeline.Build` already splits exactly on billable changes
-(state, size, project_id) — the concept's split table (resize, shelve, retype, transfer,
-worker.scale, hibernate, push, …) is covered generically.
+(state, size, project_id, application) — the concept's split table (resize, shelve, retype,
+transfer, worker.scale, hibernate, push, …) is covered generically.
 
 **Invariants** (`internal/engine/invariants`) — checked per resource per period; any violation
 ⇒ run status `failed` with a violation report in `runs.stats`, **no partial output kept**:
@@ -392,8 +401,8 @@ Volume type modifier: hdd 200 GB, 288 h → `288 × 200 × 0.0001 × 0.5 = 2.88`
    warning in `runs.stats`. Cycle-safety: visited set (creation-side prevention exists in
    Phase 1, WP 1.9 — do not rely on it alone).
 4. Statement document per top-level project — exactly the concept's rating output format:
-   `line_items` (per resource, with `periods[]`: state, hours, usage, per-dimension cost,
-   state_modifier, resource total) + `related_costs[]` (per attributed project:
+   `line_items` (per resource and application, with `periods[]`: state, hours, usage,
+   per-dimension cost, state_modifier, line total) + `related_costs[]` (per attributed project:
    relation_type, project, its line_items, total) + `total`, `currency`. `hours` in the
    document = `minutes / 60` quantized 2 dp (display only; not used in math).
 5. Persist to `project_statements`.
@@ -464,11 +473,12 @@ Correction run (`tally-engine correct --period`, D6):
 2. **Full re-meter + re-rate** of the period with the **same pricing version as F**
    (corrections fix usage, not prices) — output stored under the correction run like a normal
    run (usage_records, rated_records, statements).
-3. Diff per `(cloud, platform, resource_type, resource_id, project_id, dimension)`:
+3. Diff per `(cloud, platform, resource_type, resource_id, project_id, dimension, application)`:
    `old = Σ rated F`, `new = Σ rated correction`; emit `correction_deltas` rows where
-   `delta = new − old ≠ 0.00`.
+   `delta = new − old ≠ 0.00`. Usage that moves between applications gives a credit and a debit.
 4. Correction statements: per project a credit-note document — delta line items only,
-   referencing `corrects_run_id`; negative totals are credits.
+   referencing `corrects_run_id`; negative totals are credits, and a note whose deltas offset
+   each other is issued over 0.00.
 5. Corrections are themselves finalizable (immutable) and correctable — chain via
    `corrects_run_id` (a later correction diffs against *the finalized correction's* new
    amounts, i.e. against the latest finalized truth, not F twice; implement as: baseline =
@@ -489,8 +499,9 @@ Running `correct` again immediately → zero deltas, no rows.
   pricing version, stats).
 - CSV format (`rated.csv`): `run_id, kind, corrects_run_id, period_from, period_to, cloud,
   platform, resource_type, resource_id, project_id, state, from_ts, to_ts, dimension,
-  quantity, amount, currency` — one row per rated record; corrections export `deltas.csv`
-  from `correction_deltas` (credit/debit line items referencing the original run).
+  quantity, amount, currency, application` — one row per rated record; corrections export
+  `deltas.csv` from `correction_deltas` (credit/debit line items referencing the original run),
+  with `application` as its last column too.
 - `BillingExporter` interface (`Export(ctx, run) error`) so an ERP adapter (SFTP drop, REST
   push) can be added without touching the engine; file export is the MVP implementation.
 - Money serialization per conventions §6 (2 dp preserved).

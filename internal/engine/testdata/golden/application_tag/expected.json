@@ -1,0 +1,136 @@
+{
+  "clouds": ["os-golden-application"],
+  "stats": {"candidates": 3, "usage_records": 4, "rated_records": 13, "statements": 1},
+  "usage": [
+    {
+      "cloud": "os-golden-application",
+      "platform": "openstack",
+      "resource_type": "instance",
+      "resource_id": "i-moving",
+      "project_id": "proj-456",
+      "state": "active",
+      "application": "shop",
+      "from": "2026-03-01T00:00:00Z",
+      "to": "2026-03-16T06:00:00Z",
+      "seconds": 1317600,
+      "usage": {"minutes": "21960", "count": "1", "vcpus": "4", "ram_gb": "8", "disk_gb": "80", "flavor": "m1.large"}
+    },
+    {
+      "cloud": "os-golden-application",
+      "platform": "openstack",
+      "resource_type": "instance",
+      "resource_id": "i-moving",
+      "project_id": "proj-456",
+      "state": "active",
+      "application": "billing",
+      "from": "2026-03-16T06:00:00Z",
+      "to": "2026-04-01T00:00:00Z",
+      "seconds": 1360800,
+      "usage": {"minutes": "22680", "count": "1", "vcpus": "4", "ram_gb": "8", "disk_gb": "80", "flavor": "m1.large"}
+    },
+    {
+      "cloud": "os-golden-application",
+      "platform": "openstack",
+      "resource_type": "instance",
+      "resource_id": "i-steady",
+      "project_id": "proj-456",
+      "state": "active",
+      "application": "shop",
+      "from": "2026-03-01T00:00:00Z",
+      "to": "2026-04-01T00:00:00Z",
+      "seconds": 2678400,
+      "usage": {"minutes": "44640", "count": "1", "vcpus": "2", "ram_gb": "4", "disk_gb": "40", "flavor": "m1.small"}
+    },
+    {
+      "cloud": "os-golden-application",
+      "platform": "openstack",
+      "resource_type": "volume",
+      "resource_id": "vol-untagged",
+      "project_id": "proj-456",
+      "state": "in-use",
+      "from": "2026-03-01T00:00:00Z",
+      "to": "2026-04-01T00:00:00Z",
+      "seconds": 2678400,
+      "usage": {"minutes": "44640", "count": "1", "size_gb": "500", "type": "ssd"}
+    }
+  ],
+  "rated": [
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "vcpus", "quantity": "4", "amount": "29.28"},
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "ram_gb", "quantity": "8", "amount": "14.64"},
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "disk_gb", "quantity": "80", "amount": "29.28"},
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "egress_gb", "quantity": "0", "amount": "0.00"},
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "billing", "from": "2026-03-16T06:00:00Z", "dimension": "vcpus", "quantity": "4", "amount": "30.24"},
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "billing", "from": "2026-03-16T06:00:00Z", "dimension": "ram_gb", "quantity": "8", "amount": "15.12"},
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "billing", "from": "2026-03-16T06:00:00Z", "dimension": "disk_gb", "quantity": "80", "amount": "30.24"},
+    {"cloud": "os-golden-application", "resource_id": "i-moving", "application": "billing", "from": "2026-03-16T06:00:00Z", "dimension": "egress_gb", "quantity": "0", "amount": "0.00"},
+    {"cloud": "os-golden-application", "resource_id": "i-steady", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "vcpus", "quantity": "2", "amount": "29.76"},
+    {"cloud": "os-golden-application", "resource_id": "i-steady", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "ram_gb", "quantity": "4", "amount": "14.88"},
+    {"cloud": "os-golden-application", "resource_id": "i-steady", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "disk_gb", "quantity": "40", "amount": "29.76"},
+    {"cloud": "os-golden-application", "resource_id": "i-steady", "application": "shop", "from": "2026-03-01T00:00:00Z", "dimension": "egress_gb", "quantity": "0", "amount": "0.00"},
+    {"cloud": "os-golden-application", "resource_id": "vol-untagged", "from": "2026-03-01T00:00:00Z", "dimension": "size_gb", "quantity": "500", "amount": "37.20"}
+  ],
+  "statements": [
+    {
+      "key": "os-golden-application/proj-456",
+      "total": "260.40",
+      "currency": "EUR",
+      "billing_period": {"from": "2026-03-01T00:00:00Z", "to": "2026-04-01T00:00:00Z"},
+      "project_id": "proj-456",
+      "platform": "openstack",
+      "applications": {"billing": "75.60", "shop": "147.60", "untagged": "37.20"},
+      "line_items": [
+        {
+          "resource_id": "i-moving",
+          "application": "billing",
+          "total": "75.60",
+          "periods": [
+            {
+              "state": "active",
+              "hours": "378.00",
+              "state_modifier": "1",
+              "usage": {"vcpus": "4", "ram_gb": "8", "disk_gb": "80", "egress_gb": "0"},
+              "cost": {"vcpus": "30.24", "ram_gb": "15.12", "disk_gb": "30.24", "egress_gb": "0.00", "total": "75.60"}
+            }
+          ]
+        },
+        {
+          "resource_id": "i-moving",
+          "application": "shop",
+          "total": "73.20",
+          "periods": [
+            {
+              "state": "active",
+              "hours": "366.00",
+              "state_modifier": "1",
+              "usage": {"vcpus": "4", "ram_gb": "8", "disk_gb": "80", "egress_gb": "0"},
+              "cost": {"vcpus": "29.28", "ram_gb": "14.64", "disk_gb": "29.28", "egress_gb": "0.00", "total": "73.20"}
+            }
+          ]
+        },
+        {
+          "resource_id": "i-steady",
+          "application": "shop",
+          "total": "74.40",
+          "periods": [
+            {
+              "state": "active",
+              "hours": "744.00",
+              "state_modifier": "1",
+              "usage": {"vcpus": "2", "ram_gb": "4", "disk_gb": "40", "egress_gb": "0"},
+              "cost": {"vcpus": "29.76", "ram_gb": "14.88", "disk_gb": "29.76", "egress_gb": "0.00", "total": "74.40"}
+            }
+          ]
+        },
+        {
+          "resource_id": "vol-untagged",
+          "total": "37.20",
+          "periods": [
+            {"state": "in-use", "hours": "744.00", "state_modifier": "1", "usage": {"size_gb": "500"}, "cost": {"size_gb": "37.20", "total": "37.20"}}
+          ]
+        }
+      ],
+      "related_costs": []
+    }
+  ],
+  "absent_statements": []
+}

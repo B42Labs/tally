@@ -68,9 +68,12 @@ func (e *ReservedFieldError) Error() string {
 // Seconds is the whole seconds of [FromTS, ToTS), a sub-second remainder
 // truncated (D2), and Usage is decision D9's object: every size field of the
 // interval verbatim, plus the minutes those seconds are worth and the count of
-// one that prices a resource by its existence.
+// one that prices a resource by its existence. Application is the name the
+// interval is reported under. It stays out of Usage, whose members are size
+// fields and priced quantities.
 type UsageDraft struct {
 	State, ProjectID string
+	Application      string
 	FromTS, ToTS     time.Time
 	Seconds          int64
 	Usage            map[string]any
@@ -294,12 +297,13 @@ func draftsOf(tl timeline.Timeline, periodFrom, periodTo time.Time) ([]UsageDraf
 		usage[usageCount] = 1
 
 		drafts = append(drafts, UsageDraft{
-			State:     iv.State,
-			ProjectID: iv.ProjectID,
-			FromTS:    start,
-			ToTS:      end,
-			Seconds:   seconds,
-			Usage:     usage,
+			State:       iv.State,
+			ProjectID:   iv.ProjectID,
+			Application: iv.Application,
+			FromTS:      start,
+			ToTS:        end,
+			Seconds:     seconds,
+			Usage:       usage,
 		})
 	}
 

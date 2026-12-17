@@ -68,6 +68,7 @@ func usageRows(runID uuid.UUID, resources []metering.ResourceUsage) (
 				ToTs:         timestamptz(draft.ToTS),
 				Seconds:      draft.Seconds,
 				Usage:        usage,
+				Application:  draft.Application,
 			})
 		}
 		ids[resource.Resource] = drafts
@@ -177,6 +178,7 @@ func deltaRows(runID, correctsRunID uuid.UUID, deltas []corrections.Delta, curre
 			NewAmount:     amounts[1],
 			Delta:         amounts[2],
 			Currency:      currency,
+			Application:   delta.Application,
 		})
 	}
 	return rows, nil

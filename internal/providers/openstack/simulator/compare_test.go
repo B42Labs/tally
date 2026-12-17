@@ -178,7 +178,7 @@ const testEgress = "12.3456"
 var ratedTestHeader = []string{
 	"run_id", "kind", "corrects_run_id", "period_from", "period_to",
 	"cloud", "platform", "resource_type", "resource_id", "project_id", "state",
-	"from_ts", "to_ts", "dimension", "quantity", "amount", "currency",
+	"from_ts", "to_ts", "dimension", "quantity", "amount", "currency", "application",
 }
 
 // The positions a mutation reaches a cell by, in the order ratedTestHeader
@@ -206,7 +206,7 @@ var sampleRatedRow = []string{
 	"2026-07-01T00:00:00Z", "2026-08-01T00:00:00Z",
 	testCloud, platformOpenStack, "volume", "1c38e4d1-42db-4271-bd32-9653e80a3603",
 	"3f4b0d2e-0a1f-4b6a-9a6d-0a3c1b2d4e5f", "available",
-	"2026-07-04T09:00:00Z", "2026-07-05T09:00:00Z", "size_gb", "50.0000", "0.12", "EUR",
+	"2026-07-04T09:00:00Z", "2026-07-05T09:00:00Z", "size_gb", "50.0000", "0.12", "EUR", "untagged",
 }
 
 // parseModel parses a pricing model fixture.
@@ -321,7 +321,7 @@ func ratedRowOf(oracle Oracle, resource OracleResource, interval OracleInterval,
 		oracle.Cloud, platformOpenStack, resource.ResourceType, resource.ResourceID,
 		interval.ProjectID, interval.State,
 		instantCell(interval.From), instantCell(interval.To), dimension, quantity,
-		"0.00", "EUR",
+		"0.00", "EUR", "untagged",
 	}
 }
 
@@ -575,7 +575,7 @@ func TestCompareAcceptsWhatTheEngineRates(t *testing.T) {
 					instantCell(draft.FromTS), instantCell(draft.ToTS), amount.Metric,
 					amount.Quantity.StringFixed(money.QuantityPlaces),
 					amount.Amount.StringFixed(money.AmountPlaces),
-					result.Currency,
+					result.Currency, draft.Application,
 				})
 			}
 		}

@@ -88,6 +88,7 @@ func (r iteratorForCreateCorrectionDeltas) Values() ([]interface{}, error) {
 		r.rows[0].NewAmount,
 		r.rows[0].Delta,
 		r.rows[0].Currency,
+		r.rows[0].Application,
 	}, nil
 }
 
@@ -96,7 +97,7 @@ func (r iteratorForCreateCorrectionDeltas) Err() error {
 }
 
 func (q *Queries) CreateCorrectionDeltas(ctx context.Context, arg []CreateCorrectionDeltasParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"correction_deltas"}, []string{"id", "run_id", "corrects_run_id", "cloud", "platform", "resource_type", "resource_id", "project_id", "dimension", "old_amount", "new_amount", "delta", "currency"}, &iteratorForCreateCorrectionDeltas{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"correction_deltas"}, []string{"id", "run_id", "corrects_run_id", "cloud", "platform", "resource_type", "resource_id", "project_id", "dimension", "old_amount", "new_amount", "delta", "currency", "application"}, &iteratorForCreateCorrectionDeltas{rows: arg})
 }
 
 // iteratorForCreateCostSnapshotRecords implements pgx.CopyFromSource.
@@ -290,6 +291,7 @@ func (r iteratorForCreateUsageRecords) Values() ([]interface{}, error) {
 		r.rows[0].ToTs,
 		r.rows[0].Seconds,
 		r.rows[0].Usage,
+		r.rows[0].Application,
 	}, nil
 }
 
@@ -304,5 +306,5 @@ func (r iteratorForCreateUsageRecords) Err() error {
 // rated record name the usage record it was rated from before either row is
 // written.
 func (q *Queries) CreateUsageRecords(ctx context.Context, arg []CreateUsageRecordsParams) (int64, error) {
-	return q.db.CopyFrom(ctx, []string{"usage_records"}, []string{"id", "run_id", "cloud", "platform", "resource_type", "resource_id", "project_id", "state", "from_ts", "to_ts", "seconds", "usage"}, &iteratorForCreateUsageRecords{rows: arg})
+	return q.db.CopyFrom(ctx, []string{"usage_records"}, []string{"id", "run_id", "cloud", "platform", "resource_type", "resource_id", "project_id", "state", "from_ts", "to_ts", "seconds", "usage", "application"}, &iteratorForCreateUsageRecords{rows: arg})
 }
