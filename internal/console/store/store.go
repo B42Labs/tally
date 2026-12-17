@@ -173,6 +173,8 @@ type Segment struct {
 	Dimension string
 	Amount    decimal.Decimal
 	Currency  string
+	// Application is the name the interval was billed under.
+	Application string
 }
 
 // Delta is one row a correction run moved: the key it belongs to and the two
@@ -188,6 +190,9 @@ type Delta struct {
 	NewAmount    decimal.Decimal
 	Delta        decimal.Decimal
 	Currency     string
+	// Application is the name the amounts are billed under. Two rows may differ
+	// in it alone, where usage moved from one application to another.
+	Application string
 }
 
 // RunTotal is what one run of a period billed in one currency: how many
@@ -493,14 +498,15 @@ func (s *Store) ListResourceSegments(ctx context.Context, runID uuid.UUID, cloud
 			continue
 		}
 		list = append(list, Segment{
-			State:     row.State,
-			From:      timeOf(row.FromTs),
-			To:        timeOf(row.ToTs),
-			Seconds:   row.Seconds,
-			Usage:     row.Usage,
-			Dimension: row.Dimension,
-			Amount:    amount,
-			Currency:  row.Currency,
+			State:       row.State,
+			From:        timeOf(row.FromTs),
+			To:          timeOf(row.ToTs),
+			Seconds:     row.Seconds,
+			Usage:       row.Usage,
+			Dimension:   row.Dimension,
+			Amount:      amount,
+			Currency:    row.Currency,
+			Application: row.Application,
 		})
 	}
 	return list, nil
@@ -520,7 +526,8 @@ func (s *Store) ListCorrectionDeltas(ctx context.Context, runID uuid.UUID) ([]De
 		current, currentOK := amountOf(row.NewAmount)
 		difference, differenceOK := amountOf(row.Delta)
 		if !oldOK || !currentOK || !differenceOK {
-			s.skipped("ListCorrectionDeltas", "resource_id", row.ResourceID, "dimension", row.Dimension)
+			s.skipped("ListCorrectionDeltas", "resource_id", row.ResourceID, "dimension", row.Dimension,
+				"application", row.Application)
 			continue
 		}
 		list = append(list, Delta{
@@ -534,6 +541,7 @@ func (s *Store) ListCorrectionDeltas(ctx context.Context, runID uuid.UUID) ([]De
 			NewAmount:    current,
 			Delta:        difference,
 			Currency:     row.Currency,
+			Application:  row.Application,
 		})
 	}
 	return list, nil

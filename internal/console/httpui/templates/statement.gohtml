@@ -61,16 +61,17 @@
 {{range .Summary.Rows}}<tr>
 <td>{{.ResourceType}}</td>
 <td><a href="{{.OpenLink}}"><code>{{.ResourceID}}</code></a></td>
+<td>{{.Application}}</td>
 <td>{{.Description}}</td>
 <td class="number">{{amount .Hours}}</td>
 <td class="number{{zeroClass .Total}}">{{amount .Total}} {{$.Currency}}</td>
 </tr>
-{{else}}<tr><td colspan="5">{{emptyText .Summary.Table "this section holds no line item"}}</td></tr>
+{{else}}<tr><td colspan="6">{{emptyText .Summary.Table "this section holds no line item"}}</td></tr>
 {{end}}</tbody>
 </table>
 {{range .Summary.Rows}}
 <details class="item" id="{{.Anchor}}"{{if .Open}} open{{end}}>
-<summary><span>{{.ResourceType}} <code>{{.ResourceID}}</code></span>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}<span class="total{{zeroClass .Total}}">{{amount .Total}} {{$.Currency}}</span></summary>
+<summary><span>{{.ResourceType}} <code>{{.ResourceID}}</code></span> <span class="muted">{{.Application}}</span>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}<span class="total{{zeroClass .Total}}">{{amount .Total}} {{$.Currency}}</span></summary>
 {{if .ResourceLink}}<p class="muted"><a href="{{.ResourceLink}}">the resource's page</a></p>{{end}}
 <table>
 {{template "tableHead" .Metrics.Table}}

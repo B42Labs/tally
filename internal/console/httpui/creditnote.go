@@ -12,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/b42labs/tally/internal/console/store"
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/corrections"
 	"github.com/b42labs/tally/internal/engine/runs"
 )
@@ -55,7 +56,10 @@ type creditItemRow struct {
 	OpenLink     string
 	ResourceType string
 	ResourceID   string
-	Total        decimal.Decimal
+	// Application is the name the item is credited or debited under, untagged
+	// for an item of a note stored before its lines named one.
+	Application string
+	Total       decimal.Decimal
 	// Open is whether the detail block is rendered unfolded, which the open
 	// parameter decides for one block at a time.
 	Open         bool
@@ -79,6 +83,7 @@ var (
 	creditItemColumns = []column[creditItemRow]{
 		textCol("resource type", func(r creditItemRow) string { return r.ResourceType }),
 		textCol("resource", func(r creditItemRow) string { return r.ResourceID }),
+		textCol("application", func(r creditItemRow) string { return r.Application }),
 		numberCol("total", func(r creditItemRow) decimal.Decimal { return r.Total }),
 	}
 	changeColumns = []column[changeRow]{
@@ -192,6 +197,7 @@ func buildCreditItemRow(r *http.Request, anchor, cloud string, item corrections.
 		OpenLink:     opening,
 		ResourceType: item.ResourceType,
 		ResourceID:   item.ResourceID,
+		Application:  application.Name(item.Application),
 		Total:        item.Total.Decimal,
 		Open:         open,
 	}

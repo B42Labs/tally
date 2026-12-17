@@ -55,6 +55,7 @@
 <tbody>
 {{range .Segments.Rows}}<tr>
 <td>{{.State}}</td>
+<td>{{.Application}}</td>
 <td>{{stamp .From}}</td>
 <td>{{stamp .To}}</td>
 <td class="number">{{.Seconds}}</td>
@@ -62,7 +63,7 @@
 <td class="number">{{amount .Amount}}</td>
 <td>{{.Currency}}</td>
 </tr>
-{{else}}<tr><td colspan="7">{{emptyText .Segments.Table "this run metered no interval of the resource"}}</td></tr>
+{{else}}<tr><td colspan="8">{{emptyText .Segments.Table "this run metered no interval of the resource"}}</td></tr>
 {{end}}</tbody>
 </table>
 {{else}}

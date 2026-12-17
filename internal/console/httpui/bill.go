@@ -8,6 +8,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/statements"
 )
 
@@ -52,6 +53,9 @@ type itemRow struct {
 	OpenLink     string
 	ResourceType string
 	ResourceID   string
+	// Application is the name the item is billed under, untagged for an item of
+	// a document stored before its lines named one.
+	Application string
 	// Description is what the engine wrote about the item beyond its type and
 	// id, the flavour for example, and empty when it only repeats them.
 	Description string
@@ -80,6 +84,7 @@ type metricRow struct {
 var itemColumns = []column[itemRow]{
 	textCol("resource type", func(r itemRow) string { return r.ResourceType }),
 	textCol("resource", func(r itemRow) string { return r.ResourceID }),
+	textCol("application", func(r itemRow) string { return r.Application }),
 	textCol("description", func(r itemRow) string { return r.Description }),
 	numberCol("hours", func(r itemRow) decimal.Decimal { return r.Hours }),
 	numberCol("total", func(r itemRow) decimal.Decimal { return r.Total }),
@@ -132,6 +137,7 @@ func buildItemRow(r *http.Request, anchor, cloud string, item statements.LineIte
 		OpenLink:     opening,
 		ResourceType: item.ResourceType,
 		ResourceID:   item.ResourceID,
+		Application:  application.Name(item.Application),
 		Total:        item.Total.Decimal,
 		Open:         open,
 	}

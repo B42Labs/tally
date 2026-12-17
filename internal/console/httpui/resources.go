@@ -81,6 +81,7 @@ type resourceData struct {
 var (
 	segmentColumns = []column[store.Segment]{
 		textCol("state", func(r store.Segment) string { return r.State }),
+		textCol("application", func(r store.Segment) string { return r.Application }),
 		textCol("from", func(r store.Segment) string { return stamp(r.From) }),
 		textCol("to", func(r store.Segment) string { return stamp(r.To) }),
 		countCol("seconds", func(r store.Segment) int64 { return r.Seconds }),
