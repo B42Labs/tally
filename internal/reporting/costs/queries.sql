@@ -257,3 +257,19 @@ JOIN cost_snapshot_records c
  AND c.from_ts < w.window_to
  AND c.to_ts > w.window_from
 ORDER BY w.ord, c.from_ts;
+
+-- The egress the given runs billed of the OpenStack instances of one cloud,
+-- per run: the egress_gb of their usage records, where the member is a JSON
+-- number. A record without it, or with a value of another type, adds nothing.
+-- A NULL project_id sums every project of the cloud. idx_usage_resource of
+-- engine migration 1 leads with the run, the cloud and the resource type.
+-- name: SumBilledEgress :many
+SELECT run_id, sum((usage->>'egress_gb')::numeric)::numeric AS egress_gb
+FROM usage_records
+WHERE run_id = ANY(sqlc.arg('run_ids')::uuid[])
+  AND cloud = sqlc.arg('cloud')
+  AND platform = 'openstack'
+  AND resource_type = 'instance'
+  AND (sqlc.narg('project_id')::text IS NULL OR project_id = sqlc.narg('project_id')::text)
+  AND jsonb_typeof(usage->'egress_gb') = 'number'
+GROUP BY run_id;

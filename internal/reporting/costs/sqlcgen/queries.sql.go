@@ -919,6 +919,54 @@ func (q *Queries) ListWindowSnapshotRecords(ctx context.Context, arg ListWindowS
 	return items, nil
 }
 
+const sumBilledEgress = `-- name: SumBilledEgress :many
+SELECT run_id, sum((usage->>'egress_gb')::numeric)::numeric AS egress_gb
+FROM usage_records
+WHERE run_id = ANY($1::uuid[])
+  AND cloud = $2
+  AND platform = 'openstack'
+  AND resource_type = 'instance'
+  AND ($3::text IS NULL OR project_id = $3::text)
+  AND jsonb_typeof(usage->'egress_gb') = 'number'
+GROUP BY run_id
+`
+
+type SumBilledEgressParams struct {
+	RunIds    []pgtype.UUID
+	Cloud     string
+	ProjectID pgtype.Text
+}
+
+type SumBilledEgressRow struct {
+	RunID    pgtype.UUID
+	EgressGb pgtype.Numeric
+}
+
+// The egress the given runs billed of the OpenStack instances of one cloud,
+// per run: the egress_gb of their usage records, where the member is a JSON
+// number. A record without it, or with a value of another type, adds nothing.
+// A NULL project_id sums every project of the cloud. idx_usage_resource of
+// engine migration 1 leads with the run, the cloud and the resource type.
+func (q *Queries) SumBilledEgress(ctx context.Context, arg SumBilledEgressParams) ([]SumBilledEgressRow, error) {
+	rows, err := q.db.Query(ctx, sumBilledEgress, arg.RunIds, arg.Cloud, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SumBilledEgressRow
+	for rows.Next() {
+		var i SumBilledEgressRow
+		if err := rows.Scan(&i.RunID, &i.EgressGb); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const sumStateRunRatedByPeriod = `-- name: SumStateRunRatedByPeriod :many
 SELECT sr.ord::bigint AS ord, ru.period_from, r.currency, sum(r.amount)::numeric AS amount
 FROM ROWS FROM (unnest($1::text[]), unnest($2::text[]),
