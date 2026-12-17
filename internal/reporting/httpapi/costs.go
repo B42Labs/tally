@@ -41,10 +41,11 @@ const (
 	// resource id, the start of the usage period and the dimension.
 	ratedRecordCursorKeys = 6
 	// deltaCursorKeys are the cloud, the platform, the resource type, the
-	// resource id, the project and the dimension. The project is carried as its
-	// statement key, because a delta of a resource no registered project owned
-	// carries an empty project id, which a cursor key cannot be.
-	deltaCursorKeys = 6
+	// resource id, the project, the dimension and the application. The project is
+	// carried as its statement key, because a delta of a resource no registered
+	// project owned carries an empty project id, which a cursor key cannot be.
+	// The application is never empty.
+	deltaCursorKeys = 7
 )
 
 // servesRatedCost reports whether this deployment reads rated cost at all, and
@@ -183,6 +184,13 @@ func (s *server) ListRunCosts(w http.ResponseWriter, r *http.Request, runID RunI
 				Amount:       money.NewAmount(resourceType.Amount),
 			}
 		}
+		applications := make([]ApplicationCost, len(cost.Applications))
+		for j, application := range cost.Applications {
+			applications[j] = ApplicationCost{
+				Application: application.Application,
+				Amount:      money.NewAmount(application.Amount),
+			}
+		}
 		items[i] = ProjectCost{
 			Cloud:         cost.Cloud,
 			ProjectId:     cost.ProjectID,
@@ -190,6 +198,7 @@ func (s *server) ListRunCosts(w http.ResponseWriter, r *http.Request, runID RunI
 			Base:          money.NewAmount(cost.Base),
 			Total:         money.NewAmount(cost.Total),
 			ResourceTypes: resourceTypes,
+			Applications:  applications,
 		}
 	}
 
@@ -278,6 +287,7 @@ func (s *server) ListRunRatedRecords(
 			Quantity:     money.NewQuantity(record.Quantity),
 			Amount:       money.NewAmount(record.Amount),
 			Currency:     record.Currency,
+			Application:  record.Application,
 		}
 	}
 
@@ -361,6 +371,7 @@ func (s *server) ListRunDeltas(w http.ResponseWriter, r *http.Request, runID Run
 			NewAmount:    money.NewAmount(delta.New),
 			Delta:        money.NewAmount(delta.Delta.Delta),
 			Currency:     delta.Currency,
+			Application:  delta.Application,
 		}
 	}
 
@@ -374,6 +385,7 @@ func (s *server) ListRunDeltas(w http.ResponseWriter, r *http.Request, runID Run
 			last.ResourceID,
 			statements.Key(last.Cloud, last.ProjectID),
 			last.Dimension,
+			last.Application,
 		})
 		list.NextCursor = &cursor
 	}
@@ -403,6 +415,7 @@ func deltaCursor(cursor string) (corrections.Key, error) {
 		ResourceID:   keys[3],
 		ProjectID:    projectID,
 		Dimension:    keys[5],
+		Application:  keys[6],
 	}, nil
 }
 

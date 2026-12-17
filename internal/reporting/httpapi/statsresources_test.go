@@ -10,13 +10,13 @@ import (
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
 )
 
-// TestGroupResourceCounts pins the property the one static query stands on: a
+// TestGroupResourceCounts pins the property the two static queries stand on: a
 // coarser grouping is the sum of the counted rows over the dimensions it drops,
-// so every grouping the route takes is answered from the rows counted along all
-// five. The items carry the optional members the request grouped by and no
+// so every grouping the route takes is answered from the rows counted along the
+// finest one. The items carry the optional members the request grouped by and no
 // others, and they come out in the order the contract states.
 func TestGroupResourceCounts(t *testing.T) {
-	rows := []sqlcgen.CountCurrentResourcesGroupedRow{
+	rows := []sqlcgen.CountCurrentResourcesGroupedByApplicationRow{
 		{
 			Cloud: "os-prod-eu1", Platform: "openstack", ResourceType: "instance",
 			State: "active", ProjectID: "p-1", Resources: 2,
@@ -34,9 +34,34 @@ func TestGroupResourceCounts(t *testing.T) {
 			State: "active", ProjectID: "p-1", Resources: 7,
 		},
 	}
+	// The rows of a request that names application: the two instance states of
+	// p-1 share one, p-1 holds instances without one as well, and the project
+	// that sorts last holds the application that sorts first.
+	tagged := []sqlcgen.CountCurrentResourcesGroupedByApplicationRow{
+		{
+			Cloud: "os-prod-eu1", Platform: "openstack", ResourceType: "instance",
+			State: "active", ProjectID: "p-1", Application: "shop", Resources: 2,
+		},
+		{
+			Cloud: "os-prod-eu1", Platform: "openstack", ResourceType: "instance",
+			State: "shutoff", ProjectID: "p-1", Application: "shop", Resources: 3,
+		},
+		{
+			Cloud: "os-prod-eu1", Platform: "openstack", ResourceType: "instance",
+			State: "active", ProjectID: "p-1", Application: "untagged", Resources: 1,
+		},
+		{
+			Cloud: "os-prod-eu1", Platform: "openstack", ResourceType: "instance",
+			State: "active", ProjectID: "p-2", Application: "billing", Resources: 5,
+		},
+		{
+			Cloud: "os-dev-eu1", Platform: "openstack", ResourceType: "volume",
+			State: "active", ProjectID: "p-1", Application: "untagged", Resources: 7,
+		},
+	}
 
 	tests := map[string]struct {
-		rows    []sqlcgen.CountCurrentResourcesGroupedRow
+		rows    []sqlcgen.CountCurrentResourcesGroupedByApplicationRow
 		groupBy []GetResourceStatsParamsGroupBy
 		want    []string
 	}{
@@ -76,6 +101,48 @@ func TestGroupResourceCounts(t *testing.T) {
 				"os-dev-eu1/volume/-/openstack/p-1=7",
 				"os-prod-eu1/instance/-/openstack/p-1=5",
 				"os-prod-eu1/instance/-/openstack/p-2=5",
+			},
+		},
+		"grouping by application keeps the applications apart and sums the rest": {
+			rows: tagged,
+			groupBy: []GetResourceStatsParamsGroupBy{
+				GetResourceStatsParamsGroupByCloud,
+				GetResourceStatsParamsGroupByResourceType,
+				GetResourceStatsParamsGroupByApplication,
+			},
+			want: []string{
+				"os-dev-eu1/volume/-/-/-/untagged=7",
+				"os-prod-eu1/instance/-/-/-/billing=5",
+				"os-prod-eu1/instance/-/-/-/shop=5",
+				"os-prod-eu1/instance/-/-/-/untagged=1",
+			},
+		},
+		"the application orders the items after every other dimension": {
+			rows: tagged,
+			groupBy: []GetResourceStatsParamsGroupBy{
+				GetResourceStatsParamsGroupByApplication,
+				GetResourceStatsParamsGroupByProjectId,
+				GetResourceStatsParamsGroupByCloud,
+				GetResourceStatsParamsGroupByResourceType,
+			},
+			want: []string{
+				"os-dev-eu1/volume/-/-/p-1/untagged=7",
+				"os-prod-eu1/instance/-/-/p-1/shop=5",
+				"os-prod-eu1/instance/-/-/p-1/untagged=1",
+				"os-prod-eu1/instance/-/-/p-2/billing=5",
+			},
+		},
+		"a grouping without application sums them and carries no such member": {
+			rows: tagged,
+			groupBy: []GetResourceStatsParamsGroupBy{
+				GetResourceStatsParamsGroupByCloud,
+				GetResourceStatsParamsGroupByResourceType,
+				GetResourceStatsParamsGroupByProjectId,
+			},
+			want: []string{
+				"os-dev-eu1/volume/-/-/p-1=7",
+				"os-prod-eu1/instance/-/-/p-1=6",
+				"os-prod-eu1/instance/-/-/p-2=5",
 			},
 		},
 		"a fleet the query counted nothing of yields no item": {
@@ -131,13 +198,18 @@ func TestStatsStatusFilter(t *testing.T) {
 // renderResourceItems states the items as strings, so that a mismatch prints
 // what the members hold rather than the addresses the optional ones carry. An
 // absent member renders as a dash, which is what tells it from one holding the
-// empty string.
+// empty string. The application is a sixth part that only an item carrying the
+// member has, so the five parts of any other item say that it is absent.
 func renderResourceItems(items []ResourceStatsItem) []string {
 	rendered := make([]string, len(items))
 	for i, item := range items {
-		rendered[i] = fmt.Sprintf("%s/%s/%s/%s/%s=%d", item.Cloud, item.ResourceType,
+		application := ""
+		if item.Application != nil {
+			application = "/" + *item.Application
+		}
+		rendered[i] = fmt.Sprintf("%s/%s/%s/%s/%s%s=%d", item.Cloud, item.ResourceType,
 			renderOptional(item.State), renderOptional(item.Platform),
-			renderOptional(item.ProjectId), item.Count)
+			renderOptional(item.ProjectId), application, item.Count)
 	}
 	return rendered
 }

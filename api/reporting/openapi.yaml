@@ -528,19 +528,25 @@ paths:
         Returns the projection counted along the dimensions `group_by` names,
         one item per combination of values that carries at least one resource. A
         combination no resource carries is left out rather than served as a zero.
-        The order is `(cloud, resource_type, state, platform, project_id)`
-        ascending, where a dimension outside the grouping compares as the empty
+        The order is `(cloud, resource_type, state, platform, project_id,
+        application)` ascending, where a dimension outside the grouping compares as the empty
         string.
 
         The answer is never paginated: one item stands for however many
         resources the group holds, so the answer grows with the number of
         combinations the fleet shows rather than with the fleet. Four of the
-        five dimensions carry a handful of values each; `project_id` carries one
-        per tenant, so a fleet showing more combinations than one answer holds
-        is refused 422 (`urn:tally:error:result_too_large`) rather than served
-        truncated. The counts are taken along all five dimensions whatever
-        `group_by` names, so a coarser grouping does not lower that bound; the
-        part of the fleet `status` selects is what does.
+        six dimensions carry a handful of values each; `project_id` carries one
+        per tenant and `application` whatever names the tenants chose, so a
+        fleet showing more combinations than one answer holds is refused 422
+        (`urn:tally:error:result_too_large`) rather than served truncated. The
+        counts are taken along the five dimensions other than `application`
+        whatever `group_by` names, and along all six when it names
+        `application`. Of the coarser groupings, only one that leaves
+        `application` out therefore lowers the number of combinations; a
+        narrower `status` always does.
+
+        Naming `application` counts the table rather than an index, so such a
+        request costs more the larger the fleet is.
 
         A project token counts the resources whose (cloud, project_id) pair one
         of its projects names, which is the pair the resource list narrows its
@@ -566,7 +572,7 @@ paths:
             uniqueItems: true
             items:
               type: string
-              enum: [cloud, resource_type, state, platform, project_id]
+              enum: [cloud, resource_type, state, platform, project_id, application]
         - name: status
           in: query
           description: >-
@@ -1683,12 +1689,14 @@ paths:
       description: >-
         Serves one item per statement or credit note the run stored, ordered by
         the statement key, which is the cloud and the project id joined by a
-        slash. An item carries what the project was billed and the amounts per
-        platform and resource type that add up to it.
+        slash. An item carries what the project was billed, the amounts per
+        platform and resource type that add up to it, and the amounts per
+        application that do.
 
-        The amounts per resource type are summed from the line items of the
-        stored document, the related costs included, so they add up to `base`,
-        what the document shows before adjustments. `total` is what the
+        The amounts per resource type and per application are summed from the
+        line items of the stored document, the related costs included, so each
+        of the two arrays adds up to `base`, what the document shows before
+        adjustments. `total` is what the
         document bills after them. For a correction run every amount is a
         difference to the run it corrects, negative for a credit.
 
@@ -2824,8 +2832,9 @@ components:
         payload:
           description: >-
             The normalized payload envelope: the state at or after the event,
-            the full replacement size when it changed, and optional raw provider
-            data.
+            the full replacement size when it changed, the application when the
+            event names one, with the empty string for a resource without the
+            tag, and optional raw provider data.
 
     IngestResult:
       type: object
@@ -2946,8 +2955,8 @@ components:
         One resource as the projection holds it: what its event history says it
         is right now.
       required: [cloud, platform, resource_type, resource_id, project_id, state,
-                 size, created_at, deleted_at, first_event_at, last_event_type,
-                 last_event_at, last_payload]
+                 size, application, created_at, deleted_at, first_event_at,
+                 last_event_type, last_event_at, last_payload]
       properties:
         cloud:
           type: string
@@ -2976,6 +2985,12 @@ components:
             The size the resource has now, member for member as its events
             reported it. It is the empty object for a history that reported no
             size.
+        application:
+          type: string
+          description: >-
+            The application the resource is reported under now: the value of the
+            metadata key configured for its cloud, and `untagged` for a resource
+            that names none.
         created_at:
           type: string
           format: date-time
@@ -3047,8 +3062,8 @@ components:
       type: object
       description: >-
         One half-open span `[from, to)` over which nothing billable about a
-        resource changed.
-      required: [from, to, state, size, project_id]
+        resource changed, the application it is billed under included.
+      required: [from, to, state, size, project_id, application]
       properties:
         from:
           type: string
@@ -3070,6 +3085,11 @@ components:
         project_id:
           type: string
           description: The project owning the resource over the interval.
+        application:
+          type: string
+          description: >-
+            The application the resource is reported under over the interval,
+            `untagged` where its history names none.
 
     Lifecycle:
       type: object
@@ -3142,6 +3162,12 @@ components:
             The project owning the counted resources, named the way its cloud
             names it. The member is there exactly when `group_by` names
             `project_id`.
+        application:
+          type: string
+          description: >-
+            The application the counted resources are reported under, `untagged`
+            for those that name none. The member is there exactly when `group_by`
+            names `application`.
         count:
           type: integer
           format: int64
@@ -3155,8 +3181,8 @@ components:
         items:
           type: array
           description: >-
-            The groups, ordered by cloud, resource type, state, platform, and
-            project id. It is the empty array when the grouping counts no
+            The groups, ordered by cloud, resource type, state, platform,
+            project id, and application. It is the empty array when the grouping counts no
             resource at all.
           items:
             $ref: "#/components/schemas/ResourceStatsItem"
@@ -3938,9 +3964,10 @@ components:
           description: >-
             How many it corrected only in what no platform event reports, such
             as the listener and pool counts of a load balancer or the name of
-            an image, or only by size members an older collector did not book
-            that the stored size did not hold, such as the image of an
-            instance. Such a correction is no sign of a lost event.
+            an image, only by size members an older collector did not book that
+            the stored size did not hold, such as the image of an instance, or
+            only in the application, whose change no platform event announces.
+            Such a correction is no sign of a lost event.
         deleted:
           type: integer
           description: How many it reported as gone.
@@ -4087,9 +4114,9 @@ components:
     ProjectCost:
       type: object
       description: >-
-        What one run billed one project, and the amounts per resource type it
-        was summed from.
-      required: [cloud, project_id, currency, base, total, resource_types]
+        What one run billed one project, and the amounts per resource type and
+        per application it was summed from.
+      required: [cloud, project_id, currency, base, total, resource_types, applications]
       properties:
         cloud:
           type: string
@@ -4107,7 +4134,8 @@ components:
             path: github.com/b42labs/tally/internal/core/money
           description: >-
             What the line items and the related costs of the document add up
-            to before adjustments: the sum of `resource_types`.
+            to before adjustments: the sum of `resource_types`, and the sum of
+            `applications`.
         total:
           type: number
           x-go-type: money.Amount
@@ -4121,6 +4149,15 @@ components:
             the empty array for a document without line items.
           items:
             $ref: "#/components/schemas/ResourceTypeCost"
+        applications:
+          type: array
+          description: >-
+            The amounts per application, ordered by name. Line items without an
+            application, which a document stored before they named one holds,
+            count as `untagged`. It is the empty array for a document without
+            line items.
+          items:
+            $ref: "#/components/schemas/ApplicationCost"
 
     ResourceTypeCost:
       type: object
@@ -4139,6 +4176,21 @@ components:
           x-go-type-import:
             path: github.com/b42labs/tally/internal/core/money
           description: The sum of their line item totals.
+
+    ApplicationCost:
+      type: object
+      description: What the resources of one application add up to on one document.
+      required: [application, amount]
+      properties:
+        application:
+          type: string
+          description: The application the line items are billed under.
+        amount:
+          type: number
+          x-go-type: money.Amount
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: The sum of its line item totals.
 
     ProjectCostList:
       type: object
@@ -4175,6 +4227,7 @@ components:
         - quantity
         - amount
         - currency
+        - application
       properties:
         cloud:
           type: string
@@ -4220,6 +4273,9 @@ components:
         currency:
           type: string
           description: The currency of `amount`.
+        application:
+          type: string
+          description: The application the resource was billed under over the period.
 
     RatedRecordList:
       type: object
@@ -4255,6 +4311,7 @@ components:
         - new_amount
         - delta
         - currency
+        - application
       properties:
         cloud:
           type: string
@@ -4295,6 +4352,9 @@ components:
         currency:
           type: string
           description: The currency of the three amounts.
+        application:
+          type: string
+          description: The application the amounts are billed under.
 
     CostDeltaList:
       type: object
@@ -4305,7 +4365,7 @@ components:
           type: array
           description: >-
             The deltas of this page, ordered by cloud, platform, resource type,
-            resource id, project id and dimension.
+            resource id, project id, dimension and application.
           items:
             $ref: "#/components/schemas/CostDelta"
         next_cursor:
@@ -5163,9 +5223,9 @@ components:
           type: array
           nullable: true
           description: >-
-            One entry per resource the project owned. It is null on the
-            statement of a project that owned nothing and carries related
-            costs alone.
+            One entry per resource the project owned and application it was
+            billed under. It is null on the statement of a project that owned
+            nothing and carries related costs alone.
           items:
             $ref: "#/components/schemas/StatementLineItem"
         related_costs:
@@ -5230,7 +5290,7 @@ components:
     StatementLineItem:
       type: object
       additionalProperties: false
-      description: One resource as a project is billed for it.
+      description: One resource as a project is billed for it under one application.
       required: [resource_type, resource_id, platform, description, periods, total]
       properties:
         resource_type:
@@ -5242,12 +5302,20 @@ components:
         platform:
           type: string
           description: The platform the resource lives on.
+        application:
+          type: string
+          description: >-
+            The application the line is billed under, `untagged` for a resource
+            that names none. A document stored before its lines named one has no
+            such member.
         description:
           type: string
           description: What the resource is, as the statement prints it.
         periods:
           type: array
-          description: Every usage period the project owned the resource for.
+          description: >-
+            Every usage period the project owned the resource for under this
+            application.
           items:
             $ref: "#/components/schemas/StatementPeriod"
         total:
@@ -5410,8 +5478,9 @@ components:
           type: array
           nullable: true
           description: >-
-            One entry per resource of the project with a delta. It is null on
-            the note of a project that carries related costs alone.
+            One entry per resource of the project and application with a delta.
+            It is null on the note of a project that carries related costs
+            alone.
           items:
             $ref: "#/components/schemas/CreditNoteLineItem"
         related_costs:
@@ -5462,7 +5531,9 @@ components:
     CreditNoteLineItem:
       type: object
       additionalProperties: false
-      description: One resource's deltas as a project is credited or debited for them.
+      description: >-
+        One resource's deltas under one application as a project is credited or
+        debited for them.
       required: [resource_type, resource_id, platform, dimensions, total]
       properties:
         resource_type:
@@ -5474,6 +5545,12 @@ components:
         platform:
           type: string
           description: The platform the resource lives on.
+        application:
+          type: string
+          description: >-
+            The application the line is billed under, `untagged` for a resource
+            that names none. A document stored before its lines named one has no
+            such member.
         dimensions:
           type: object
           description: One entry per dimension the two runs disagree on.

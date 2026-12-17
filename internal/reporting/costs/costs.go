@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/corrections"
 	"github.com/b42labs/tally/internal/engine/export"
 	"github.com/b42labs/tally/internal/engine/runs"
@@ -133,8 +135,8 @@ type Run struct {
 }
 
 // ProjectCost is what a run billed one project: the total its statement
-// carries and what the line items of that statement add up to per resource
-// type.
+// carries and what the line items of that statement add up to, per resource
+// type and per application.
 type ProjectCost struct {
 	// Key is the statement key, statements.Key(Cloud, ProjectID).
 	Key              string
@@ -148,6 +150,9 @@ type ProjectCost struct {
 	// ResourceTypes holds one entry per platform and resource type the line
 	// items name, ordered by both. Their amounts add up to Base.
 	ResourceTypes []ResourceTypeCost
+	// Applications holds one entry per application the line items are billed
+	// under, ordered by name. Their amounts add up to Base as well.
+	Applications []ApplicationCost
 }
 
 // ResourceTypeCost is what the line items of one platform and resource type
@@ -155,6 +160,14 @@ type ProjectCost struct {
 type ResourceTypeCost struct {
 	Platform, ResourceType string
 	Amount                 decimal.Decimal
+}
+
+// ApplicationCost is what the line items of one application add up to on one
+// statement. The line items of a document stored before they named one count as
+// application.Untagged.
+type ApplicationCost struct {
+	Application string
+	Amount      decimal.Decimal
 }
 
 // RatedKey is the position a page of rated records resumes after: the six
@@ -338,15 +351,16 @@ func (s *Store) RatedRecords(ctx context.Context, runID uuid.UUID, after *RatedK
 					resourceName(resource), from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), runID, err)
 			}
 			records = append(records, export.RatedRecord{
-				Resource:  resource,
-				ProjectID: row.ProjectID,
-				State:     row.State,
-				FromTS:    from,
-				ToTS:      to,
-				Dimension: row.Dimension,
-				Quantity:  quantity,
-				Amount:    amount,
-				Currency:  row.Currency,
+				Resource:    resource,
+				ProjectID:   row.ProjectID,
+				State:       row.State,
+				Application: row.Application,
+				FromTS:      from,
+				ToTS:        to,
+				Dimension:   row.Dimension,
+				Quantity:    quantity,
+				Amount:      amount,
+				Currency:    row.Currency,
 			})
 		}
 		return nil
@@ -379,6 +393,7 @@ func (s *Store) Deltas(ctx context.Context, runID uuid.UUID, after *corrections.
 				AfterResourceID:   after.ResourceID,
 				AfterProjectID:    after.ProjectID,
 				AfterDimension:    after.Dimension,
+				AfterApplication:  after.Application,
 				PageSize:          limit,
 			})
 		}
@@ -395,6 +410,7 @@ func (s *Store) Deltas(ctx context.Context, runID uuid.UUID, after *corrections.
 				ResourceID:   row.ResourceID,
 				ProjectID:    row.ProjectID,
 				Dimension:    row.Dimension,
+				Application:  row.Application,
 			}
 			old, oldNumber := export.Amount(row.OldAmount)
 			current, currentNumber := export.Amount(row.NewAmount)
@@ -470,7 +486,8 @@ func (s *Store) inRun(ctx context.Context, runID uuid.UUID, read func(*sqlcgen.Q
 	return read(q, run)
 }
 
-// projectCostOf sums one stored statement per platform and resource type.
+// projectCostOf sums one stored statement per platform and resource type, and
+// per application.
 func projectCostOf(runID uuid.UUID, kind string, row sqlcgen.ListStatementsPageRow) (ProjectCost, error) {
 	total, number := export.Amount(row.Total)
 	if !number {
@@ -488,10 +505,13 @@ func projectCostOf(runID uuid.UUID, kind string, row sqlcgen.ListStatementsPageR
 
 	type resourceType struct{ platform, resourceType string }
 	sums := make(map[resourceType]decimal.Decimal)
+	applications := make(map[string]decimal.Decimal)
 	base := decimal.Zero
 	for _, item := range items {
 		key := resourceType{item.platform, item.resourceType}
 		sums[key] = sums[key].Add(item.total)
+		name := application.Name(item.application)
+		applications[name] = applications[name].Add(item.total)
 		base = base.Add(item.total)
 	}
 
@@ -503,6 +523,7 @@ func projectCostOf(runID uuid.UUID, kind string, row sqlcgen.ListStatementsPageR
 		Base:          base,
 		Total:         total,
 		ResourceTypes: make([]ResourceTypeCost, 0, len(sums)),
+		Applications:  make([]ApplicationCost, 0, len(applications)),
 	}
 	for key, amount := range sums {
 		cost.ResourceTypes = append(cost.ResourceTypes, ResourceTypeCost{
@@ -512,14 +533,17 @@ func projectCostOf(runID uuid.UUID, kind string, row sqlcgen.ListStatementsPageR
 	slices.SortFunc(cost.ResourceTypes, func(a, b ResourceTypeCost) int {
 		return cmp.Or(cmp.Compare(a.Platform, b.Platform), cmp.Compare(a.ResourceType, b.ResourceType))
 	})
+	for _, name := range slices.Sorted(maps.Keys(applications)) {
+		cost.Applications = append(cost.Applications, ApplicationCost{Application: name, Amount: applications[name]})
+	}
 	return cost, nil
 }
 
 // lineItem is one line of a stored document, a statement's or a credit note's,
-// as far as a sum per resource type reads it.
+// as far as the sums per resource type and per application read it.
 type lineItem struct {
-	platform, resourceType string
-	total                  decimal.Decimal
+	platform, resourceType, application string
+	total                               decimal.Decimal
 }
 
 // lineItemsOf decodes a stored document into the type the run's kind renders
@@ -537,7 +561,7 @@ func lineItemsOf(kind string, document []byte) ([]lineItem, error) {
 		}
 		add := func(lines []corrections.LineItem) {
 			for _, line := range lines {
-				items = append(items, lineItem{line.Platform, line.ResourceType, line.Total.Decimal})
+				items = append(items, lineItem{line.Platform, line.ResourceType, line.Application, line.Total.Decimal})
 			}
 		}
 		add(note.LineItems)
@@ -553,7 +577,7 @@ func lineItemsOf(kind string, document []byte) ([]lineItem, error) {
 	}
 	add := func(lines []statements.LineItem) {
 		for _, line := range lines {
-			items = append(items, lineItem{line.Platform, line.ResourceType, line.Total.Decimal})
+			items = append(items, lineItem{line.Platform, line.ResourceType, line.Application, line.Total.Decimal})
 		}
 	}
 	add(statement.LineItems)

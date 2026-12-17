@@ -32,6 +32,15 @@ One adjustment applied to a statement.
 | `scope` | string | yes | What the adjustment applies to. |
 | `type` | string | yes | What kind of adjustment it is: `discount`, `surcharge`, `kickback` or `project_discount`. |
 
+### `ApplicationCost`
+
+What the resources of one application add up to on one document.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `amount` | number | yes | The sum of its line item totals. |
+| `application` | string | yes | The application the line items are billed under. |
+
 ### `BillingPeriod`
 
 One calendar month the engine bills.
@@ -59,6 +68,7 @@ One key on which a correction disagrees with the run it corrects.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
+| `application` | string | yes | The application the amounts are billed under. |
 | `cloud` | string | yes | The installation the resource lives in. |
 | `currency` | string | yes | The currency of the three amounts. |
 | `delta` | number | yes | The difference, negative for a credit. |
@@ -76,7 +86,7 @@ One page of deltas.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
-| `items` | array of [CostDelta](#costdelta) | yes | The deltas of this page, ordered by cloud, platform, resource type, resource id, project id and dimension. |
+| `items` | array of [CostDelta](#costdelta) | yes | The deltas of this page, ordered by cloud, platform, resource type, resource id, project id, dimension and application. |
 | `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
 
 ### `CreateProject`
@@ -114,7 +124,7 @@ One project's credit note for a correction run, the document `tally-engine expor
 | `corrects_run_id` | string, `uuid` | yes | The run the correction corrects. |
 | `currency` | string | yes | The currency of every amount on the note. |
 | `kickback_delta` | number | no | What a partner's kickback changed by, beside the net delta rather than as part of it. |
-| `line_items` | array of [CreditNoteLineItem](#creditnotelineitem) or null | yes | One entry per resource of the project with a delta. It is null on the note of a project that carries related costs alone. |
+| `line_items` | array of [CreditNoteLineItem](#creditnotelineitem) or null | yes | One entry per resource of the project and application with a delta. It is null on the note of a project that carries related costs alone. |
 | `net_delta` | number | no | What the base delta comes to after the adjustments. |
 | `platform` | string | yes | The platform the project lives on. |
 | `project_id` | string | yes | The project as its cloud names it. |
@@ -149,10 +159,11 @@ One dimension of one resource on a credit note.
 
 ### `CreditNoteLineItem`
 
-One resource's deltas as a project is credited or debited for them.
+One resource's deltas under one application as a project is credited or debited for them.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
+| `application` | string | no | The application the line is billed under, `untagged` for a resource that names none. A document stored before its lines named one has no such member. |
 | `dimensions` | object | yes | One entry per dimension the two runs disagree on. |
 | `platform` | string | yes | The platform the resource lives on. |
 | `resource_id` | string | yes | The resource as its platform names it. |
@@ -248,7 +259,7 @@ One canonical event. The members below are described rather than constrained; th
 | `cloud` | any | no | The installation the resource lives in, os-prod-eu1 for example. `meta` and `partner` are the clouds of the virtual projects, so an item carrying either refuses the item as well. |
 | `event_id` | any | no | Globally unique idempotency key of 1 to 256 characters. An event id resubmitted with the same timestamp counts as a duplicate. |
 | `event_type` | any | no | What happened, written resource.action with an optional phase, for example compute.instance.create.end. |
-| `payload` | any | no | The normalized payload envelope: the state at or after the event, the full replacement size when it changed, and optional raw provider data. |
+| `payload` | any | no | The normalized payload envelope: the state at or after the event, the full replacement size when it changed, the application when the event names one, with the empty string for a resource without the tag, and optional raw provider data. |
 | `platform` | any | no | The platform the resource lives on, openstack for example. `meta` and `partner` name the two kinds of virtual project, which own no resources; an item carrying either refuses the item. |
 | `project_id` | any | no | The project owning the resource at or after this event. |
 | `resource_id` | any | no | The resource this event is about. |
@@ -433,10 +444,11 @@ The two halves are derived from two different event sets. `events` and `interval
 
 ### `LifecycleInterval`
 
-One half-open span `[from, to)` over which nothing billable about a resource changed.
+One half-open span `[from, to)` over which nothing billable about a resource changed, the application it is billed under included.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
+| `application` | string | yes | The application the resource is reported under over the interval, `untagged` where its history names none. |
 | `from` | string, `date-time` | yes | When the interval starts, the inclusive bound. |
 | `project_id` | string | yes | The project owning the resource over the interval. |
 | `size` | object | yes | The size the resource had over the interval. |
@@ -528,11 +540,12 @@ What one resource type of a project did inside the window of a summary.
 
 ### `ProjectCost`
 
-What one run billed one project, and the amounts per resource type it was summed from.
+What one run billed one project, and the amounts per resource type and per application it was summed from.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
-| `base` | number | yes | What the line items and the related costs of the document add up to before adjustments: the sum of `resource_types`. |
+| `applications` | array of [ApplicationCost](#applicationcost) | yes | The amounts per application, ordered by name. Line items without an application, which a document stored before they named one holds, count as `untagged`. It is the empty array for a document without line items. |
+| `base` | number | yes | What the line items and the related costs of the document add up to before adjustments: the sum of `resource_types`, and the sum of `applications`. |
 | `cloud` | string | yes | The installation the project lives in. |
 | `currency` | string | yes | The currency of every amount of the item. |
 | `project_id` | string | yes | The project as its cloud names it. |
@@ -611,6 +624,7 @@ One dimension of one usage period of one resource, and what it was rated at.
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
 | `amount` | number | yes | What the dimension was rated at. |
+| `application` | string | yes | The application the resource was billed under over the period. |
 | `cloud` | string | yes | The installation the resource lives in. |
 | `currency` | string | yes | The currency of `amount`. |
 | `dimension` | string | yes | What was measured, vcpus or disk_gb for example. |
@@ -715,6 +729,7 @@ One resource as the projection holds it: what its event history says it is right
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
+| `application` | string | yes | The application the resource is reported under now: the value of the metadata key configured for its cloud, and `untagged` for a resource that names none. |
 | `cloud` | string | yes | The installation the resource lives in. |
 | `created_at` | string or null, `date-time` | yes | When the resource was created, as the projection folded it from the resource's whole history. It is null for a history that never showed a create. The projection is not scoped to the reading token, so on a resource that changed projects this is the create of the project it came from and predates the reader's ownership: what a project is billed for is the lifecycle's `intervals`, never `created_at` paired with `deleted_at`. |
 | `deleted_at` | string or null, `date-time` | yes | When the resource was deleted, null while it lives. |
@@ -744,6 +759,7 @@ One group of the resource counts: the values its dimensions carry, and how many 
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
+| `application` | string | no | The application the counted resources are reported under, `untagged` for those that name none. The member is there exactly when `group_by` names `application`. |
 | `cloud` | string | yes | The installation the counted resources live in. |
 | `count` | integer, `int64` | yes | How many resources the group holds. |
 | `platform` | string | no | The platform the counted resources live on. The member is there exactly when `group_by` names `platform`. |
@@ -757,7 +773,7 @@ The resource counts of one grouping.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
-| `items` | array of [ResourceStatsItem](#resourcestatsitem) | yes | The groups, ordered by cloud, resource type, state, platform, and project id. It is the empty array when the grouping counts no resource at all. |
+| `items` | array of [ResourceStatsItem](#resourcestatsitem) | yes | The groups, ordered by cloud, resource type, state, platform, project id, and application. It is the empty array when the grouping counts no resource at all. |
 
 ### `ResourceType`
 
@@ -908,7 +924,7 @@ One project's statement for a regular run, the document `tally-engine export` wr
 | `billing_period` | [DocumentPeriod](#documentperiod) | yes | The billing period a document bills, both ends in UTC. |
 | `currency` | string | yes | The currency of every amount in the document. |
 | `kickback_total` | number | no | What a partner is owed beside the net cost rather than as part of it. |
-| `line_items` | array of [StatementLineItem](#statementlineitem) or null | yes | One entry per resource the project owned. It is null on the statement of a project that owned nothing and carries related costs alone. |
+| `line_items` | array of [StatementLineItem](#statementlineitem) or null | yes | One entry per resource the project owned and application it was billed under. It is null on the statement of a project that owned nothing and carries related costs alone. |
 | `net_cost` | number | no | What the base comes to after the adjustments. |
 | `platform` | string | yes | The platform the project lives on. |
 | `project_id` | string | yes | The project as its cloud names it. |
@@ -917,12 +933,13 @@ One project's statement for a regular run, the document `tally-engine export` wr
 
 ### `StatementLineItem`
 
-One resource as a project is billed for it.
+One resource as a project is billed for it under one application.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
+| `application` | string | no | The application the line is billed under, `untagged` for a resource that names none. A document stored before its lines named one has no such member. |
 | `description` | string | yes | What the resource is, as the statement prints it. |
-| `periods` | array of [StatementPeriod](#statementperiod) | yes | Every usage period the project owned the resource for. |
+| `periods` | array of [StatementPeriod](#statementperiod) | yes | Every usage period the project owned the resource for under this application. |
 | `platform` | string | yes | The platform the resource lives on. |
 | `resource_id` | string | yes | The resource as its platform names it. |
 | `resource_type` | string | yes | The type of the resource. |
@@ -995,7 +1012,7 @@ The tally of one sync run, which is one that finished clean.
 | --- | --- | --- | --- |
 | `created` | integer | yes | How many resources the run reported to the projection as new, one synthetic event each. |
 | `deleted` | integer | yes | How many it reported as gone. |
-| `refreshed` | integer | yes | How many it corrected only in what no platform event reports, such as the listener and pool counts of a load balancer or the name of an image, or only by size members an older collector did not book that the stored size did not hold, such as the image of an instance. Such a correction is no sign of a lost event. |
+| `refreshed` | integer | yes | How many it corrected only in what no platform event reports, such as the listener and pool counts of a load balancer or the name of an image, only by size members an older collector did not book that the stored size did not hold, such as the image of an instance, or only in the application, whose change no platform event announces. Such a correction is no sign of a lost event. |
 | `updated` | integer | yes | How many it corrected the state, size, or owner of, where a platform event could have reported the difference. |
 
 ### `UnattachedVolume`

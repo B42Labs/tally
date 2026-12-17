@@ -149,10 +149,10 @@ func (q *Queries) ListBillingPeriods(ctx context.Context) ([]BillingPeriod, erro
 
 const listCorrectionDeltasFirstPage = `-- name: ListCorrectionDeltasFirstPage :many
 SELECT id, run_id, corrects_run_id, cloud, platform, resource_type, resource_id,
-       project_id, dimension, old_amount, new_amount, delta, currency
+       project_id, dimension, old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = $1
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application
 LIMIT $2
 `
 
@@ -163,8 +163,9 @@ type ListCorrectionDeltasFirstPageParams struct {
 
 // The first page of a correction's deltas, in the order of
 // ListCorrectionDeltas in internal/engine/store/queries.sql. idx_delta_page of
-// engine migration 5 holds the run id and that order, so a page reads the rows
-// it serves and no more.
+// engine migration 5 holds the run id and that order up to the dimension, so a
+// page reads the rows it serves and sorts the few that agree up to there by
+// their application.
 func (q *Queries) ListCorrectionDeltasFirstPage(ctx context.Context, arg ListCorrectionDeltasFirstPageParams) ([]CorrectionDelta, error) {
 	rows, err := q.db.Query(ctx, listCorrectionDeltasFirstPage, arg.RunID, arg.PageSize)
 	if err != nil {
@@ -188,6 +189,7 @@ func (q *Queries) ListCorrectionDeltasFirstPage(ctx context.Context, arg ListCor
 			&i.NewAmount,
 			&i.Delta,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}
@@ -201,15 +203,16 @@ func (q *Queries) ListCorrectionDeltasFirstPage(ctx context.Context, arg ListCor
 
 const listCorrectionDeltasPageAfter = `-- name: ListCorrectionDeltasPageAfter :many
 SELECT id, run_id, corrects_run_id, cloud, platform, resource_type, resource_id,
-       project_id, dimension, old_amount, new_amount, delta, currency
+       project_id, dimension, old_amount, new_amount, delta, currency, application
 FROM correction_deltas
 WHERE run_id = $1
-  AND (cloud, platform, resource_type, resource_id, project_id, dimension)
+  AND (cloud, platform, resource_type, resource_id, project_id, dimension, application)
       > ($2::text, $3::text,
          $4::text, $5::text,
-         $6::text, $7::text)
-ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension
-LIMIT $8
+         $6::text, $7::text,
+         $8::text)
+ORDER BY cloud, platform, resource_type, resource_id, project_id, dimension, application
+LIMIT $9
 `
 
 type ListCorrectionDeltasPageAfterParams struct {
@@ -220,10 +223,11 @@ type ListCorrectionDeltasPageAfterParams struct {
 	AfterResourceID   string
 	AfterProjectID    string
 	AfterDimension    string
+	AfterApplication  string
 	PageSize          int32
 }
 
-// A later page of the same deltas, resumed after the six columns of that order
+// A later page of the same deltas, resumed after the seven columns of that order
 // of the last delta served. The comparison carries no guard for a missing
 // cursor, which is what the first page's query is for, so a generic plan bounds
 // the scan of idx_delta_page with it just as a custom plan does.
@@ -236,6 +240,7 @@ func (q *Queries) ListCorrectionDeltasPageAfter(ctx context.Context, arg ListCor
 		arg.AfterResourceID,
 		arg.AfterProjectID,
 		arg.AfterDimension,
+		arg.AfterApplication,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -259,6 +264,7 @@ func (q *Queries) ListCorrectionDeltasPageAfter(ctx context.Context, arg ListCor
 			&i.NewAmount,
 			&i.Delta,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}
@@ -406,7 +412,7 @@ func (q *Queries) ListExportableRuns(ctx context.Context, periodFrom pgtype.Time
 
 const listRatedRecordsPage = `-- name: ListRatedRecordsPage :many
 SELECT u.cloud, u.platform, u.resource_type, u.resource_id, u.project_id, u.state,
-       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency
+       u.from_ts, u.to_ts, u.usage, r.dimension, r.amount, r.currency, u.application
 FROM rated_records r
 JOIN usage_records u ON u.id = r.usage_record_id
 WHERE r.run_id = $1
@@ -443,6 +449,7 @@ type ListRatedRecordsPageRow struct {
 	Dimension    string
 	Amount       pgtype.Numeric
 	Currency     string
+	Application  string
 }
 
 // One page of a run's rated records joined to the usage records they rate, in
@@ -481,6 +488,7 @@ func (q *Queries) ListRatedRecordsPage(ctx context.Context, arg ListRatedRecords
 			&i.Dimension,
 			&i.Amount,
 			&i.Currency,
+			&i.Application,
 		); err != nil {
 			return nil, err
 		}

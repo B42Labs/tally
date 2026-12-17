@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/core/timeline"
 	"github.com/b42labs/tally/internal/reporting/auth"
@@ -243,9 +244,9 @@ func TestListResourcesOverHTTP(t *testing.T) {
 		const cloud = "os-fleet-members"
 		res := fixture{cloud: cloud, resourceType: "volume", id: "vol-members"}
 		created := res.event("vol-members-create", "volume.create", fleetCreated,
-			payloadOf("available", volumeSize(10)))
+			underApplication("billing", payloadOf("available", volumeSize(10))))
 		resized := res.event("vol-members-resize", "volume.resize", fleetChanged,
-			payloadOf("in-use", volumeSize(20)))
+			underApplication("shop", payloadOf("in-use", volumeSize(20))))
 		ingestEvents(t, a, fixturePlatform, cloud, created, resized)
 
 		list := resourceListOf(t, a.call(t, http.MethodGet, resourcesRoute+"?cloud="+cloud, adminToken, nil))
@@ -269,13 +270,17 @@ func TestListResourcesOverHTTP(t *testing.T) {
 		if got.ProjectId != fixtureProject {
 			t.Errorf("project_id = %q, want %q", got.ProjectId, fixtureProject)
 		}
-		// The state and the size come from the newer of the two events, which is
-		// what says the row was folded rather than taken from the create.
+		// The state, the size and the application come from the newer of the two
+		// events, which is what says the row was folded rather than taken from the
+		// create.
 		if want := "in-use"; got.State != want {
 			t.Errorf("state = %q, want %q", got.State, want)
 		}
 		if want := asDocument(t, volumeSize(20)); !reflect.DeepEqual(got.Size, want) {
 			t.Errorf("size = %v, want %v", got.Size, want)
+		}
+		if want := "shop"; got.Application != want {
+			t.Errorf("application = %q, want %q", got.Application, want)
 		}
 		if got.CreatedAt == nil || !got.CreatedAt.Equal(fleetCreated) {
 			t.Errorf("created_at = %v, want %v", got.CreatedAt, fleetCreated)
@@ -299,6 +304,36 @@ func TestListResourcesOverHTTP(t *testing.T) {
 		}
 		if want := asDocument(t, resized.Payload); !reflect.DeepEqual(*got.LastPayload, want) {
 			t.Errorf("last_payload = %v, want the stored %v", *got.LastPayload, want)
+		}
+	})
+
+	t.Run("serves a resource that names no application as untagged", func(t *testing.T) {
+		// A history that never mentions an application, one that reports the empty
+		// string, and one whose tag was removed again.
+		const cloud = "os-fleet-untagged"
+		silent := fixture{cloud: cloud, resourceType: "volume", id: "vol-a-silent"}
+		without := fixture{cloud: cloud, resourceType: "volume", id: "vol-b-without"}
+		removed := fixture{cloud: cloud, resourceType: "volume", id: "vol-c-removed"}
+		ingestEvents(t, a, fixturePlatform, cloud,
+			silent.event("vol-a-silent-create", "volume.create", fleetCreated,
+				payloadOf("available", volumeSize(10))),
+			without.event("vol-b-without-create", "volume.create", fleetCreated,
+				underApplication("", payloadOf("available", volumeSize(10)))),
+			removed.event("vol-c-removed-create", "volume.create", fleetCreated,
+				underApplication("shop", payloadOf("available", volumeSize(10)))),
+			removed.event("vol-c-removed-update", "volume.update", fleetChanged,
+				underApplication("", payloadOf("available", nil))))
+
+		list := resourceListOf(t, a.call(t, http.MethodGet, resourcesRoute+"?cloud="+cloud, adminToken, nil))
+
+		want := []string{silent.id, without.id, removed.id}
+		if got := resourceIDs(list.Items); !slices.Equal(got, want) {
+			t.Fatalf("served resources = %v, want %v", got, want)
+		}
+		for _, item := range list.Items {
+			if item.Application != application.Untagged {
+				t.Errorf("application of %s = %q, want %q", item.ResourceId, item.Application, application.Untagged)
+			}
 		}
 	})
 
@@ -773,8 +808,9 @@ func TestResourceLifecycleOverHTTP(t *testing.T) {
 		if len(got.Intervals) != 2 {
 			t.Fatalf("intervals = %+v, want the one before and the one after the resize", got.Intervals)
 		}
-		assertInterval(t, got.Intervals[0], created, &resized, "active", asDocument(t, small))
-		assertInterval(t, got.Intervals[1], resized, nil, "active", asDocument(t, large))
+		// Neither event names an application, so both intervals are untagged.
+		assertInterval(t, got.Intervals[0], created, &resized, "active", asDocument(t, small), application.Untagged)
+		assertInterval(t, got.Intervals[1], resized, nil, "active", asDocument(t, large), application.Untagged)
 		if len(got.Warnings) != 0 {
 			t.Errorf("warnings = %v, want none for a history that starts with a create", got.Warnings)
 		}
@@ -790,6 +826,39 @@ func TestResourceLifecycleOverHTTP(t *testing.T) {
 		want := []string{"inst-resize-create", "inst-resize-resize"}
 		if got := ids(got.Events); !slices.Equal(got, want) {
 			t.Errorf("served events = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("splits where the application alone changes", func(t *testing.T) {
+		// Four events that agree on the state, the size and the project. The second
+		// repeats the application and splits nothing, the third names another, and
+		// the fourth reports that the tag is gone.
+		const cloud = "os-lifecycle-application"
+		res := fixture{cloud: cloud, resourceType: "volume", id: "vol-application"}
+		removed := fleetChanged.Add(2 * time.Hour)
+		ingestEvents(t, a, fixturePlatform, cloud,
+			res.event("vol-application-create", "volume.create", fleetCreated,
+				underApplication("shop", payloadOf("available", volumeSize(10)))),
+			res.event("vol-application-repeat", "volume.update", fleetCreated.Add(30*time.Minute),
+				underApplication("shop", payloadOf("available", nil))),
+			res.event("vol-application-change", "volume.update", fleetChanged,
+				underApplication("billing", payloadOf("available", nil))),
+			res.event("vol-application-remove", "volume.update", removed,
+				underApplication("", payloadOf("available", nil))))
+
+		got := lifecycleOf(t, a.call(t, http.MethodGet,
+			resourceLifecyclePath(cloud, res.resourceType, res.id), adminToken, nil))
+
+		if len(got.Intervals) != 3 {
+			t.Fatalf("intervals = %+v, want one per application the resource was under", got.Intervals)
+		}
+		size := asDocument(t, volumeSize(10))
+		assertInterval(t, got.Intervals[0], fleetCreated, &fleetChanged, "available", size, "shop")
+		assertInterval(t, got.Intervals[1], fleetChanged, &removed, "available", size, "billing")
+		assertInterval(t, got.Intervals[2], removed, nil, "available", size, application.Untagged)
+		// The resource is the projection row, which agrees with the open interval.
+		if got.Resource.Application != application.Untagged {
+			t.Errorf("the resource's application = %q, want %q", got.Resource.Application, application.Untagged)
 		}
 	})
 
@@ -1294,7 +1363,7 @@ func lifecycleOf(t *testing.T, rec *httptest.ResponseRecorder) Lifecycle {
 // implies. A nil to is the open end of a resource that still lives, and the
 // project is the fixture's own: no history here transfers a resource.
 func assertInterval(t *testing.T, got LifecycleInterval, from time.Time, to *time.Time,
-	state string, size map[string]any,
+	state string, size map[string]any, application string,
 ) {
 	t.Helper()
 
@@ -1317,6 +1386,9 @@ func assertInterval(t *testing.T, got LifecycleInterval, from time.Time, to *tim
 	}
 	if got.ProjectId != fixtureProject {
 		t.Errorf("project_id = %q, want %q", got.ProjectId, fixtureProject)
+	}
+	if got.Application != application {
+		t.Errorf("application = %q, want %q", got.Application, application)
 	}
 }
 
