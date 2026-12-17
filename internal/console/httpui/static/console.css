@@ -354,6 +354,14 @@ td.number {
   padding-left: 1.25rem;
 }
 
+/* An application is named by whoever tags the resource and can be one long
+   word, so it breaks where it has to rather than widen the page. The column's
+   heading does not break and keeps a short name whole. */
+td.application,
+details.item > summary .muted {
+  overflow-wrap: anywhere;
+}
+
 /* An identifier is set in a monospace face, so it stands apart from prose and
    two of them compare character by character. */
 code {

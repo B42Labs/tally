@@ -1867,7 +1867,8 @@ func cellsUnder(t *testing.T, body, under, columnHeading string) []string {
 }
 
 // assertApplications asks for a page and checks which applications the first
-// table under one of its headings prints, row by row.
+// table under one of its headings prints, row by row, and that each stands in a
+// cell of the class the stylesheet lets a long name break in.
 func assertApplications(t *testing.T, handler http.Handler, path, under string, want ...string) {
 	t.Helper()
 
@@ -1877,6 +1878,10 @@ func assertApplications(t *testing.T, handler http.Handler, path, under string, 
 	}
 	if got := cellsUnder(t, body, under, "application"); !slices.Equal(got, want) {
 		t.Errorf("%s prints the applications %q, want %q", path, got, want)
+	}
+	_, rows := firstTable(t, body, under)
+	if got := strings.Count(rows, `<td class="application">`); got != len(want) {
+		t.Errorf("%s draws %d cells of the class application, want %d", path, got, len(want))
 	}
 }
 
@@ -5999,8 +6004,8 @@ func TestBill(t *testing.T) {
 		assertApplications(t, handler, statementPath, "Line items", "shop", "billing")
 		_, body, _ := get(t, handler, statementPath)
 		for _, want := range []string{
-			`open=li-0&amp;run=` + testRunID.String() + `#li-0"><code>vm-4</code></a></td>` + "\n<td>billing</td>",
-			`open=li-1&amp;run=` + testRunID.String() + `#li-1"><code>vm-4</code></a></td>` + "\n<td>shop</td>",
+			`open=li-0&amp;run=` + testRunID.String() + `#li-0"><code>vm-4</code></a></td>` + "\n" + `<td class="application">billing</td>`,
+			`open=li-1&amp;run=` + testRunID.String() + `#li-1"><code>vm-4</code></a></td>` + "\n" + `<td class="application">shop</td>`,
 			`<details class="item" id="li-0">` + "\n" +
 				`<summary><span>instance <code>vm-4</code></span> <span class="muted">billing</span> ` +
 				`<span class="muted">m1.small instance</span><span class="total">1.50 EUR</span></summary>`,

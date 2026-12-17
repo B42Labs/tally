@@ -61,7 +61,7 @@
 {{range .Summary.Rows}}<tr>
 <td>{{.ResourceType}}</td>
 <td><a href="{{.OpenLink}}"><code>{{.ResourceID}}</code></a></td>
-<td>{{.Application}}</td>
+<td class="application">{{.Application}}</td>
 <td>{{.Description}}</td>
 <td class="number">{{amount .Hours}}</td>
 <td class="number{{zeroClass .Total}}">{{amount .Total}} {{$.Currency}}</td>
