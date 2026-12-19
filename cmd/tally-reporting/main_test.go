@@ -814,9 +814,9 @@ func seedInstance(t *testing.T, db reportingstoretest.DB, cloud, id string, crea
 }
 
 // metricsStore is a VictoriaMetrics read endpoint that answers every query with
-// one series of value 1 for the instance, and the count of its samples with
-// every five-minute step of a day. It answers a cloud of the sampleless ones
-// with an empty vector.
+// one series of value 1 for the instance, and the count of its samples, or of
+// its steps above a bound, with every five-minute step of a day. It answers a
+// cloud of the sampleless ones with an empty vector.
 func metricsStore(t *testing.T, instance string, sampleless ...string) string {
 	t.Helper()
 
@@ -940,6 +940,7 @@ func TestRunMeasuresOnceTheSchemaIsMigrated(t *testing.T) {
 	// The pass waits, the gauges that sum its rows do, and so do the network
 	// usage gauges.
 	waitForLog(`"msg":"instance usage waits for the reporting schema"`, 2)
+	waitForLog(`"msg":"instance load waits for the reporting schema"`, 1)
 	waitForLog(`"msg":"network usage waits for the reporting schema"`, 1)
 	if _, err := store.Migrate(t.Context(), reporting.URL); err != nil {
 		t.Fatalf("Migrate() error = %v, want nil", err)
@@ -947,7 +948,7 @@ func TestRunMeasuresOnceTheSchemaIsMigrated(t *testing.T) {
 	logged := waitForLog(`"msg":"measured instance usage"`, 1)
 	for _, failure := range []string{
 		"could not measure instance usage", "could not refresh the instance usage gauges",
-		"could not refresh the network usage gauges",
+		"could not refresh the instance load gauges", "could not refresh the network usage gauges",
 	} {
 		if strings.Contains(logged, failure) {
 			t.Errorf("the log says %q, want both to wait for the schema:\n%s", failure, logged)
@@ -1011,9 +1012,68 @@ func TestRunExportsTheInstanceUsageGauges(t *testing.T) {
 	}
 }
 
+// TestRunExportsTheInstanceLoadGauges holds the assembled process to counting
+// the time above the thresholds the environment names when it measures a day,
+// and to summing the instances at the limit into the gauges. The metrics store
+// answers 1 for the CPU of an instance of 2 vCPUs, which is above 40 % and
+// below 90 %.
+func TestRunExportsTheInstanceLoadGauges(t *testing.T) {
+	reporting := reportingstoretest.NewDB(t)
+	seedInstance(t, reporting, "os-a", "vm-1", time.Now().AddDate(0, 0, -10))
+
+	port := freePort(t)
+	env := serverEnv(port)
+	env["TALLY_REPORTING_DB_URL"] = reporting.URL
+	env["TALLY_METRICS_ENABLED"] = "true"
+	env["TALLY_REPORTING_VM_URL"] = metricsStore(t, "vm-1")
+	env["TALLY_REPORTING_INSTANCE_USAGE_DAYS"] = "3"
+	env["TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT"] = "40"
+	env["TALLY_REPORTING_INSTANCE_LOAD_MIN_S"] = "0"
+	// The refresh at start may come before the first measured day.
+	env["TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S"] = "1"
+	setEnv(t, env)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	waitForHealthz(t, port, done)
+
+	wanted := []string{
+		`tally_instance_load_threshold{name="cpu_percent"} 40`,
+		`tally_instance_load_threshold{name="memory_percent"} 90`,
+		`tally_instance_load_threshold{name="min_seconds"} 0`,
+		`tally_instance_load_counted_days{cloud="os-a",platform="openstack"} 3`,
+		`tally_instance_load_instances{cloud="os-a",platform="openstack",project_id="p-1",reason="cpu"} 1`,
+		`tally_instance_load_instances{cloud="os-a",platform="openstack",project_id="p-1",reason="memory"} 0`,
+		`tally_instance_load_instances{cloud="os-a",platform="openstack",project_id="p-1",reason="both"} 0`,
+		`tally_instance_load_disk_bps{cloud="os-a",platform="openstack",project_id="p-1"} 1`,
+		`tally_instance_load_network_bps{cloud="os-a",platform="openstack",project_id="p-1"} 1`,
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/metrics", port)
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		body, status := get(t, url)
+		missing := slices.DeleteFunc(slices.Clone(wanted), func(series string) bool {
+			return strings.Contains(body, "\n"+series+"\n")
+		})
+		if status == http.StatusOK && len(missing) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("GET /metrics = %d without %q 15s after the start:\n%s", status, missing, body)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run() error = %v, want nil after a cancelled context", err)
+	}
+}
+
 // TestRunMeasuresNoInstanceUsageWithoutTheMetricsStore holds a deployment that
 // names no metrics store to starting, saying so once, and exporting no instance
-// usage gauge.
+// usage or instance load gauge.
 func TestRunMeasuresNoInstanceUsageWithoutTheMetricsStore(t *testing.T) {
 	stdout := captureStdout(t)
 	port := freePort(t)
@@ -1033,8 +1093,11 @@ func TestRunMeasuresNoInstanceUsageWithoutTheMetricsStore(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want 200", status)
 	}
-	if strings.Contains(exposition, "\ntally_instance_usage_") {
-		t.Errorf("the exposition carries an instance usage gauge, want none without a metrics store:\n%s", exposition)
+	for _, prefix := range []string{"\ntally_instance_usage_", "\ntally_instance_load_"} {
+		if strings.Contains(exposition, prefix) {
+			t.Errorf("the exposition carries a %s gauge, want none without a metrics store:\n%s",
+				strings.TrimPrefix(prefix, "\n"), exposition)
+		}
 	}
 
 	cancel()

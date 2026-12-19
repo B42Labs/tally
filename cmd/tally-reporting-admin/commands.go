@@ -529,7 +529,10 @@ func newMeasureInstanceUsageCmd() *cobra.Command {
 			"UTC days, as far back as VictoriaMetrics holds samples and the cloud has instance events, and replaces " +
 			"the days that are measured already. " +
 			"It reads VictoriaMetrics at TALLY_REPORTING_VM_URL, with the expressions TALLY_REPORTING_USAGE_QUERIES " +
-			"names. A day with active instances and CPU samples for less than half of it is skipped and left as it was.",
+			"names. A day with active instances and CPU samples for less than half of it is skipped and left as it was. " +
+			"The time above TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT and TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT " +
+			"is counted under the values of this command's environment, which have to match the API server's for " +
+			"the instance load report to count the days.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cloud == "" {
@@ -581,7 +584,10 @@ func newMeasureInstanceUsageCmd() *cobra.Command {
 					fromDay, cloud, first.Format(time.DateOnly))
 			}
 
-			days, measureErr := measure.New(db, vm, queries).Days(cmd.Context(), cloud, from, to, true)
+			days, measureErr := measure.New(db, vm, queries).WithLoad(instanceusage.LoadThresholds{
+				CPUPercent:    cfg.InstanceLoadCPUPercent,
+				MemoryPercent: cfg.InstanceLoadMemoryPercent,
+			}).Days(cmd.Context(), cloud, from, to, true)
 			// The days before a failure are recorded, so they are printed
 			// before it is returned.
 			lines := make([]string, len(days))

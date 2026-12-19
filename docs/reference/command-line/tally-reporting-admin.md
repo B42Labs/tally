@@ -174,7 +174,7 @@ Measure what the OpenStack instances of one cloud used on past days
 
 Measure what the OpenStack instances of one cloud used on past days.
 
-The API server measures the days of its report window on its own. This measures any range of finished UTC days, as far back as VictoriaMetrics holds samples and the cloud has instance events, and replaces the days that are measured already. It reads VictoriaMetrics at TALLY_REPORTING_VM_URL, with the expressions TALLY_REPORTING_USAGE_QUERIES names. A day with active instances and CPU samples for less than half of it is skipped and left as it was.
+The API server measures the days of its report window on its own. This measures any range of finished UTC days, as far back as VictoriaMetrics holds samples and the cloud has instance events, and replaces the days that are measured already. It reads VictoriaMetrics at TALLY_REPORTING_VM_URL, with the expressions TALLY_REPORTING_USAGE_QUERIES names. A day with active instances and CPU samples for less than half of it is skipped and left as it was. The time above TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT and TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT is counted under the values of this command's environment, which have to match the API server's for the instance load report to count the days.
 
 ```text
 tally-reporting-admin measure-instance-usage [flags]
