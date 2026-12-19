@@ -1103,49 +1103,58 @@ func (q *Queries) InsertEvent(ctx context.Context, arg InsertEventParams) (pgtyp
 }
 
 type InsertInstanceUsageDaysParams struct {
-	Cloud           string
-	Day             pgtype.Date
-	ResourceID      string
-	ProjectID       string
-	ActiveSeconds   int32
-	ShutoffSeconds  int32
-	MeasuredSeconds int32
-	ReservedVcpus   pgtype.Numeric
-	ReservedRamGb   pgtype.Numeric
-	SmallestVcpus   pgtype.Numeric
-	SmallestRamGb   pgtype.Numeric
-	UsedVcpus       pgtype.Numeric
-	UsedRamGb       pgtype.Numeric
-	PeakVcpus       pgtype.Numeric
-	PeakRamGb       pgtype.Numeric
-	PeakNetworkBps  pgtype.Numeric
-	PeakDiskBps     pgtype.Numeric
-	SentBytes       pgtype.Numeric
+	Cloud              string
+	Day                pgtype.Date
+	ResourceID         string
+	ProjectID          string
+	ActiveSeconds      int32
+	ShutoffSeconds     int32
+	MeasuredSeconds    int32
+	ReservedVcpus      pgtype.Numeric
+	ReservedRamGb      pgtype.Numeric
+	SmallestVcpus      pgtype.Numeric
+	SmallestRamGb      pgtype.Numeric
+	UsedVcpus          pgtype.Numeric
+	UsedRamGb          pgtype.Numeric
+	PeakVcpus          pgtype.Numeric
+	PeakRamGb          pgtype.Numeric
+	PeakNetworkBps     pgtype.Numeric
+	PeakDiskBps        pgtype.Numeric
+	SentBytes          pgtype.Numeric
+	CpuSecondsAbove    pgtype.Int4
+	MemorySecondsAbove pgtype.Int4
+	UsedNetworkBps     pgtype.Numeric
+	UsedDiskBps        pgtype.Numeric
 }
 
 const insertInstanceUsageMeasuredDay = `-- name: InsertInstanceUsageMeasuredDay :execrows
-INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances)
-VALUES ($1, $2, $3, $4)
+INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances, load_cpu_percent, load_memory_percent)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (cloud, day) DO NOTHING
 `
 
 type InsertInstanceUsageMeasuredDayParams struct {
-	Cloud          string
-	Day            pgtype.Date
-	Instances      int32
-	KnownInstances int32
+	Cloud             string
+	Day               pgtype.Date
+	Instances         int32
+	KnownInstances    int32
+	LoadCpuPercent    pgtype.Numeric
+	LoadMemoryPercent pgtype.Numeric
 }
 
-// Records that a day of a cloud is measured. The row count is 0 for a day that
-// is recorded already, which tells the caller to write no rows: of two
-// processes that measured one day, the second waits here for the first to
-// commit.
+// Records that a day of a cloud is measured, with the load thresholds its time
+// above them was counted under, or NULL for a day not counted. The row count
+// is 0 for a day that is recorded already, which tells the caller to write no
+// rows: of two processes that measured one day, the second waits here for the
+// first to commit.
 func (q *Queries) InsertInstanceUsageMeasuredDay(ctx context.Context, arg InsertInstanceUsageMeasuredDayParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertInstanceUsageMeasuredDay,
 		arg.Cloud,
 		arg.Day,
 		arg.Instances,
 		arg.KnownInstances,
+		arg.LoadCpuPercent,
+		arg.LoadMemoryPercent,
 	)
 	if err != nil {
 		return 0, err

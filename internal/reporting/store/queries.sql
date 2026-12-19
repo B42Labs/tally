@@ -830,13 +830,14 @@ LEFT JOIN instance_usage_measured_days m ON m.cloud = sqlc.arg('cloud') AND m.da
 WHERE sqlc.arg('replace')::bool OR m.day IS NULL OR m.known_instances < k.instances
 ORDER BY k.day;
 
--- Records that a day of a cloud is measured. The row count is 0 for a day that
--- is recorded already, which tells the caller to write no rows: of two
--- processes that measured one day, the second waits here for the first to
--- commit.
+-- Records that a day of a cloud is measured, with the load thresholds its time
+-- above them was counted under, or NULL for a day not counted. The row count
+-- is 0 for a day that is recorded already, which tells the caller to write no
+-- rows: of two processes that measured one day, the second waits here for the
+-- first to commit.
 -- name: InsertInstanceUsageMeasuredDay :execrows
-INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances)
-VALUES ($1, $2, $3, $4)
+INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances, load_cpu_percent, load_memory_percent)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (cloud, day) DO NOTHING;
 
 -- Forgets one measured day, and with it the rows of its instances: any day with
@@ -866,8 +867,10 @@ WHERE m.cloud = sqlc.arg('cloud') AND m.day = sqlc.arg('day')
 INSERT INTO instance_usage_days (
     cloud, day, resource_id, project_id, active_seconds, shutoff_seconds, measured_seconds,
     reserved_vcpus, reserved_ram_gb, smallest_vcpus, smallest_ram_gb, used_vcpus, used_ram_gb,
-    peak_vcpus, peak_ram_gb, peak_network_bps, peak_disk_bps, sent_bytes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18);
+    peak_vcpus, peak_ram_gb, peak_network_bps, peak_disk_bps, sent_bytes,
+    cpu_seconds_above, memory_seconds_above, used_network_bps, used_disk_bps)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+        $19, $20, $21, $22);
 
 -- Forgets the measured days of every cloud before one day, and with them the
 -- rows of their instances.
