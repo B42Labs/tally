@@ -549,12 +549,13 @@ func newPricingListCmd() *cobra.Command {
 	}
 }
 
-// The two formats the export writes. They name the exporter the command builds
-// and the lines it prints, so the two never disagree about which of them a
-// --format the validation let through belongs to.
+// The three formats the export writes. They name the exporter the command
+// builds and the lines it prints, so the two never disagree about which of them
+// a --format the validation let through belongs to.
 const (
 	formatJSON = "json"
 	formatCSV  = "csv"
+	formatXLSX = "xlsx"
 )
 
 // newExportCmd builds the export subcommand.
@@ -577,14 +578,18 @@ func newExportCmd() *cobra.Command {
 			"another run left there. Exporting a finalized run twice into a clean directory yields the " +
 			"same files, because a finalized run's records no longer change. A --rollup export is the " +
 			"exception: the membership is read from the registry when the export runs, so two exports " +
-			"differ where a relation was created or closed between them.",
+			"differ where a relation was created or closed between them. xlsx writes run.xlsx, one " +
+			"workbook with a summary sheet, one sheet per meta-project and one for the projects in none. " +
+			"It reads the membership from the reporting database the way a --rollup export does, so " +
+			"TALLY_ENGINE_REPORTING_DB_URL has to be set for it and two exports differ where a relation " +
+			"was created or closed between them.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			id, err := validateRunID(runID)
 			if err != nil {
 				return err
 			}
-			if err := validateFormat(format); err != nil {
+			if err := validateExportFormat(format); err != nil {
 				return err
 			}
 			if err := validateRollup(rollup); err != nil {
@@ -593,12 +598,24 @@ func newExportCmd() *cobra.Command {
 			if err := validateOut(out); err != nil {
 				return err
 			}
+			// A workbook sums the statements under the meta-projects alone: a
+			// partner view has no sheet, and what a partner is paid stays in the
+			// kickbacks files. The workbook holds every meta-project of the run,
+			// so it is the finance team's view and not a file for one customer.
+			if format == formatXLSX {
+				if rollup == project.RelationManagedBy {
+					return fmt.Errorf("--rollup: %q is not written as a workbook, and --format xlsx sums under %s alone",
+						rollup, project.RelationMemberOf)
+				}
+				rollup = project.RelationMemberOf
+			}
 
 			// Everything an export renders was written to the engine database by
-			// the run, so an export reads that one database. A rollup is the one
-			// export that reads the registry as well, because the membership it
-			// sums under lives in the reporting database: a missing reporting url
-			// is refused there rather than after a month of records was read.
+			// the run, so an export reads that one database. A rollup and a
+			// workbook are the exports that read the registry as well, because
+			// the membership they sum under lives in the reporting database: a
+			// missing reporting url is refused there rather than after a month of
+			// records was read.
 			var pool *pgxpool.Pool
 			var reporting *source.DB
 			if rollup == "" {
@@ -620,8 +637,13 @@ func newExportCmd() *cobra.Command {
 			// The run is read before an exporter is built, and an exporter
 			// creates its directory only once it has rendered everything: a run
 			// id no row carries, and a run no export is produced from, leave the
-			// --out directory uncreated.
-			run, err := export.Load(cmd.Context(), pool, id)
+			// --out directory uncreated. A workbook renders no rated record and
+			// no delta, so it reads the run without them.
+			load := export.Load
+			if format == formatXLSX {
+				load = export.LoadIndex
+			}
+			run, err := load(cmd.Context(), pool, id)
 			if err != nil {
 				return err
 			}
@@ -661,6 +683,8 @@ func newExportCmd() *cobra.Command {
 				exporter = export.JSONFiles{Dir: out}
 			case formatCSV:
 				exporter = export.CSVFiles{Dir: out}
+			case formatXLSX:
+				exporter = export.XLSXFiles{Dir: out}
 			}
 
 			// --out is read again for the reason the status is: what the flag
@@ -679,11 +703,12 @@ func newExportCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVar(&runID, "run", "", "id of the run to export")
-	cmd.Flags().StringVar(&format, "format", "", "output format: json or csv")
+	cmd.Flags().StringVar(&format, "format", "", "output format: json, csv or xlsx")
 	cmd.Flags().StringVar(&out, "out", "", "directory the exported files are written to")
 	cmd.Flags().StringVar(&rollup, "rollup", "",
 		"relation type to sum the statements under, member_of or managed_by: "+
-			"one document per meta-project or partner; no rollup when absent")
+			"one document per meta-project or partner; no rollup when absent, "+
+			"except under --format xlsx, which always sums under member_of")
 	_ = cmd.MarkFlagRequired("run")
 	_ = cmd.MarkFlagRequired("format")
 	_ = cmd.MarkFlagRequired("out")
@@ -948,30 +973,23 @@ func runLines(month string, result runs.Result) []string {
 // the month that run bills, and one line per file the format left in the
 // directory. The counts say how much of the month is in those files, so a run
 // that billed nobody says so here rather than in a listing of the directory.
-// The partner settlement, kickbacks.json or kickbacks.csv, is written by both
-// formats, so its line stands under either of them. A run the export summed
+// The partner settlement, kickbacks.json or kickbacks.csv, is written by json
+// and csv, so its line stands under either of them. A run the export summed
 // under a relation type says so on a line of its own, which is what tells an
 // operator whether the meta-projects they asked for were reached at all: a
 // rollup that found no member writes its files and counts nothing.
 func exportLines(month, format, out string, run export.Run) []string {
 	lines := []string{fmt.Sprintf("run %s exported for %s as %s into %s", run.ID, month, format, out)}
 	correction := run.Kind == runs.KindCorrection
-	// What a regular run settles for a partner is a kickback, and what a
-	// correction settles is the difference to the run it corrects.
-	kickbacks := "kickbacks"
+	// What a regular run bills a project is a statement and settles for a partner
+	// is a kickback; a correction hands a credit note and settles the difference.
+	documents, kickbacks := "statements", "kickbacks"
 	if correction {
-		kickbacks = "kickback deltas"
+		documents, kickbacks = "credit notes", "kickback deltas"
 	}
 
 	switch format {
 	case formatJSON:
-		// What a regular run bills a project is a statement, and what a
-		// correction hands it is a credit note, which is what the files are
-		// named after too.
-		documents := "statements"
-		if correction {
-			documents = "credit notes"
-		}
 		lines = append(lines,
 			fmt.Sprintf("wrote run.json and %d %s", len(run.Statements), documents),
 			fmt.Sprintf("wrote kickbacks.json with %d %s", len(run.Kickbacks), kickbacks))
@@ -995,6 +1013,9 @@ func exportLines(month, format, out string, run export.Run) []string {
 			lines = append(lines, fmt.Sprintf("wrote rollup.csv with %d members over %s",
 				members, run.Rollup.RelationType))
 		}
+	case formatXLSX:
+		lines = append(lines, fmt.Sprintf("wrote run.xlsx with %d meta-project sheets and %d %s",
+			len(run.Rollup.Groups), len(run.Statements), documents))
 	}
 	return lines
 }
@@ -1179,8 +1200,17 @@ func validateRunID(value string) (uuid.UUID, error) {
 	return id, nil
 }
 
-// validateFormat checks a --format flag against the two formats the export
-// writes.
+// validateExportFormat checks the --format flag of export against the three
+// formats it writes.
+func validateExportFormat(value string) error {
+	if value != formatJSON && value != formatCSV && value != formatXLSX {
+		return fmt.Errorf("--format: %q must be %s, %s or %s", value, formatJSON, formatCSV, formatXLSX)
+	}
+	return nil
+}
+
+// validateFormat checks the --format flag of kickbacks against the two formats
+// it prints.
 func validateFormat(value string) error {
 	if value != formatJSON && value != formatCSV {
 		return fmt.Errorf("--format: %q must be %s or %s", value, formatJSON, formatCSV)

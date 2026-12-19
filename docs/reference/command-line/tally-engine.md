@@ -39,8 +39,8 @@ How much of it a subcommand needs differs, and each gate refuses a missing value
 before the first query rather than at it.
 
 `migrate`, `migrate-status`, `migrate-down-to`, `ensure-console-role`,
-`ensure-reporting-role`, `periods list`, `finalize`, `pricing import`, `pricing list`, `kickbacks` and an
-`export` without `--rollup` ask for the engine database alone, through
+`ensure-reporting-role`, `periods list`, `finalize`, `pricing import`, `pricing list`, `kickbacks` and
+`export` as json or csv without `--rollup` ask for the engine database alone, through
 `TALLY_ENGINE_DB_URL`. A pool opens on a database carrying an older schema as
 happily as on a migrated one, so every subcommand but the three migration ones
 checks the schema before it works.
@@ -69,10 +69,11 @@ its two roles, and refuses with the same message under their names. Each login
 role is a member of its own reader, so the two steps run on one server without
 refusing each other.
 
-`detect-late` and `export --rollup` ask for both databases: the engine one and
-the reporting one, through `TALLY_ENGINE_REPORTING_DB_URL`. The resources, the
-events and the project relations come from the reporting database, and a rollup
-reads the membership it sums under when the export runs.
+`detect-late`, `export --rollup` and `export --format xlsx` ask for both
+databases: the engine one and the reporting one, through
+`TALLY_ENGINE_REPORTING_DB_URL`. The resources, the events and the project
+relations come from the reporting database, and a rollup or a workbook reads
+the membership it sums under when the export runs.
 
 `run`, `correct` and `tick` ask for both databases and for the counter sources
 file `TALLY_ENGINE_COUNTER_SOURCES` names. The file is read before either
@@ -109,6 +110,9 @@ line per file the format left there. `--format json` writes
 `wrote kickbacks.csv with <n> kickbacks`. A `--rollup` export adds
 `wrote <n> rollup documents over <relation type>` under json and
 `wrote rollup.csv with <n> members over <relation type>` under csv.
+`--format xlsx` writes
+`wrote run.xlsx with <n> meta-project sheets and <n> statements`, with
+`credit notes` in place of `statements` for a correction run.
 
 `detect-late` prints `run <run id> read <period> at <instant>` first, so what
 the events are held against is stated before them. A period nothing arrived for
@@ -371,7 +375,7 @@ Export the project statements of a run
 
 Export the project statements of a run.
 
-json writes run.json and one statement document per project, or one credit note per project for a correction run. csv writes the rated records into rated.csv, and the deltas of a correction into deltas.csv. Both formats write the run's partner settlement beside them, kickbacks.json or kickbacks.csv, empty when the run owes nobody. --rollup member_of or --rollup managed_by writes one rollup document per meta-project or partner beside the statements, `rollup-<key>.json` or rollup.csv, summing the statements of its members; it reads the membership from the reporting database when the export runs, so TALLY_ENGINE_REPORTING_DB_URL has to be set for it. --out has to be empty or absent, so what it holds afterwards is one run's artifacts and nothing an earlier export of another run left there. Exporting a finalized run twice into a clean directory yields the same files, because a finalized run's records no longer change. A --rollup export is the exception: the membership is read from the registry when the export runs, so two exports differ where a relation was created or closed between them.
+json writes run.json and one statement document per project, or one credit note per project for a correction run. csv writes the rated records into rated.csv, and the deltas of a correction into deltas.csv. Both formats write the run's partner settlement beside them, kickbacks.json or kickbacks.csv, empty when the run owes nobody. --rollup member_of or --rollup managed_by writes one rollup document per meta-project or partner beside the statements, `rollup-<key>.json` or rollup.csv, summing the statements of its members; it reads the membership from the reporting database when the export runs, so TALLY_ENGINE_REPORTING_DB_URL has to be set for it. --out has to be empty or absent, so what it holds afterwards is one run's artifacts and nothing an earlier export of another run left there. Exporting a finalized run twice into a clean directory yields the same files, because a finalized run's records no longer change. A --rollup export is the exception: the membership is read from the registry when the export runs, so two exports differ where a relation was created or closed between them. xlsx writes run.xlsx, one workbook with a summary sheet, one sheet per meta-project and one for the projects in none. It reads the membership from the reporting database the way a --rollup export does, so TALLY_ENGINE_REPORTING_DB_URL has to be set for it and two exports differ where a relation was created or closed between them.
 
 ```text
 tally-engine export [flags]
@@ -379,9 +383,9 @@ tally-engine export [flags]
 
 | Flag | Type | Default | Required | Description |
 | --- | --- | --- | --- | --- |
-| `--format` | string | none | yes | output format: json or csv |
+| `--format` | string | none | yes | output format: json, csv or xlsx |
 | `--out` | string | none | yes | directory the exported files are written to |
-| `--rollup` | string | none | no | relation type to sum the statements under, member_of or managed_by: one document per meta-project or partner; no rollup when absent |
+| `--rollup` | string | none | no | relation type to sum the statements under, member_of or managed_by: one document per meta-project or partner; no rollup when absent, except under --format xlsx, which always sums under member_of |
 | `--run` | string | none | yes | id of the run to export |
 
 ### `tally-engine finalize`

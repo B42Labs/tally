@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/shopspring/decimal"
+	"github.com/xuri/excelize/v2"
 
 	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/config"
@@ -958,6 +959,40 @@ func TestDetectLateAndCorrectCLI(t *testing.T) {
 		t.Errorf("stdout of the correction's finalize = %q, want %q", stdout, want)
 	}
 
+	// The finalized correction as a workbook: it says it is a correction, names
+	// the run it corrects, and what its credit note settles is what deltas.csv
+	// of the same run adds up to.
+	workbook := filepath.Join(t.TempDir(), "xlsx")
+	stdout, stderr, err = runCLI(t, "export", "--run", correction.String(), "--format", "xlsx", "--out", workbook)
+	if err != nil {
+		t.Fatalf("exporting the correction as xlsx error = %v, want nil (stderr %q)", err, stderr)
+	}
+	want = fmt.Sprintf("run %s exported for %s as xlsx into %s\n"+
+		"wrote run.xlsx with 0 meta-project sheets and 1 credit notes\n", correction, month, workbook)
+	if stdout != want {
+		t.Errorf("stdout of the correction's export as xlsx = %q, want %q", stdout, want)
+	}
+	tables := filepath.Join(t.TempDir(), "csv")
+	if _, stderr, err := runCLI(t, "export", "--run", correction.String(), "--format", "csv", "--out", tables); err != nil {
+		t.Fatalf("exporting the correction as csv error = %v, want nil (stderr %q)", err, stderr)
+	}
+
+	labels, summary := readWorkbookSheet(t, filepath.Join(workbook, "run.xlsx"), "Summary")
+	if labels["Kind"] != runs.KindCorrection || labels["Corrects run"] != id.String() {
+		t.Errorf("the Summary of the correction reads Kind %q and Corrects run %q, want %q and %s",
+			labels["Kind"], labels["Corrects run"], runs.KindCorrection, id)
+	}
+	_, deltas := readCSVFile(t, filepath.Join(tables, "deltas.csv"))
+	settled := decimal.Zero
+	for _, row := range deltas {
+		settled = settled.Add(decimal.RequireFromString(row["delta"]))
+	}
+	baseDelta := workbookRow(t, summary, "Sheet", "Run total")["Base delta"]
+	if got := decimal.RequireFromString(baseDelta); baseDelta != "-0.96" || !got.Equal(settled) {
+		t.Errorf("the Base delta of the Run total row = %s, want -0.96, the %s deltas.csv adds up to",
+			baseDelta, settled)
+	}
+
 	// The same month again, now against the finalized correction. Nothing
 	// arrived since, so the fresh metering matches it and there is nothing to
 	// book.
@@ -1705,6 +1740,200 @@ func TestExportRollupCLI(t *testing.T) {
 	})
 }
 
+// TestExportWorkbookCLI exports a run as a workbook, over three projects: two
+// are members of one meta-project that gives them its discount, one of them is
+// a member of a second meta-project as well, and the third is a member of
+// none. The workbook reports what a CSV export of the same run reports: its
+// base costs add up to rated.csv, its member rows are the rows of rollup.csv,
+// and its run total counts the shared member once.
+func TestExportWorkbookCLI(t *testing.T) {
+	f := newPipelineFixture(t)
+	// The fixture blanks the environment, so the relation types the adjustments
+	// are resolved through are set after it rather than before it.
+	t.Setenv("TALLY_ENGINE_ADJUSTMENT_RELATION_TYPES", "managed_by,member_of")
+
+	from, _ := billingMonth(-3)
+	month := period.Format(from)
+	const (
+		cloud    = "os-cli-workbook"
+		alpha    = "team-alpha"
+		beta     = "team-beta"
+		outsider = "outsider"
+		alphaID  = "customer-alpha-workbook"
+		betaID   = "customer-beta-workbook"
+	)
+	projects := []string{alpha, beta, outsider}
+	for _, name := range projects {
+		f.seedProject(t, cloud, name)
+		f.seedInstance(t, cloud, "i-"+name, name, from)
+	}
+	alphaMeta := f.seedVirtualProject(t, "meta", alphaID)
+	betaMeta := f.seedVirtualProject(t, "meta", betaID)
+	// Valid from a month before the one that is billed, so every membership
+	// covers the whole of it. team-beta's second membership carries no
+	// metadata, so the discount is given to it once.
+	validFrom := from.AddDate(0, -1, 0)
+	f.seedRelation(t, f.projectIDOf(t, cloud, alpha), alphaMeta, "member_of", groupDiscount, validFrom)
+	f.seedRelation(t, f.projectIDOf(t, cloud, beta), alphaMeta, "member_of", groupDiscount, validFrom)
+	f.seedRelation(t, f.projectIDOf(t, cloud, beta), betaMeta, "member_of", "", validFrom)
+
+	if _, stderr, err := runCLI(t, "run", "--period", month, "--clouds", cloud); err != nil {
+		t.Fatalf("run error = %v, want nil (stderr %q)", err, stderr)
+	}
+	id := f.completedRun(t, from)
+
+	exportWorkbook := func(t *testing.T, out string, extra ...string) {
+		t.Helper()
+
+		args := append([]string{"export", "--run", id.String(), "--format", "xlsx", "--out", out}, extra...)
+		stdout, stderr, err := runCLI(t, args...)
+		if err != nil {
+			t.Fatalf("export as xlsx error = %v, want nil (stderr %q)", err, stderr)
+		}
+		want := fmt.Sprintf("run %s exported for %s as xlsx into %s\n"+
+			"wrote run.xlsx with 2 meta-project sheets and 3 statements\n", id, month, out)
+		if stdout != want {
+			t.Errorf("stdout of export as xlsx = %q, want %q", stdout, want)
+		}
+		entries, err := os.ReadDir(out)
+		if err != nil {
+			t.Fatalf("reading %s: %v", out, err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "run.xlsx" {
+			t.Errorf("%s holds %v, want run.xlsx alone", out, entries)
+		}
+	}
+
+	workbook := filepath.Join(t.TempDir(), "xlsx")
+	exportWorkbook(t, workbook)
+	path := filepath.Join(workbook, "run.xlsx")
+
+	tables := filepath.Join(t.TempDir(), "csv")
+	if _, stderr, err := runCLI(t, "export",
+		"--run", id.String(), "--format", "csv", "--out", tables, "--rollup", "member_of"); err != nil {
+		t.Fatalf("export as csv error = %v, want nil (stderr %q)", err, stderr)
+	}
+
+	// The base cost of the run is what it rated, before any discount.
+	_, summary := readWorkbookSheet(t, path, "Summary")
+	runTotal := workbookRow(t, summary, "Sheet", "Run total")
+	_, rated := readCSVFile(t, filepath.Join(tables, "rated.csv"))
+	amounts := decimal.Zero
+	for _, row := range rated {
+		amounts = amounts.Add(decimal.RequireFromString(row["amount"]))
+	}
+	if got := decimal.RequireFromString(runTotal["Base cost"]); !got.Equal(amounts) {
+		t.Errorf("the Base cost of the Run total row = %s, want %s, the sum of rated.csv", got, amounts)
+	}
+
+	// Every row of rollup.csv is a member row on the sheet of its meta-project,
+	// with the total the table carries for it.
+	_, rollup := readCSVFile(t, filepath.Join(tables, "rollup.csv"))
+	if len(rollup) != 3 {
+		t.Fatalf("rollup.csv holds %d rows, want three members over the two meta-projects", len(rollup))
+	}
+	for _, member := range rollup {
+		_, sheet := readWorkbookSheet(t, path, member["target_project_id"])
+		if !slices.ContainsFunc(sheet, func(row map[string]string) bool {
+			return row["Cloud"] == member["cloud"] && row["Project"] == member["project_id"] &&
+				row["Total"] == member["total"]
+		}) {
+			t.Errorf("the sheet %s lists no row %s/%s with a total of %s, want the row of rollup.csv",
+				member["target_project_id"], member["cloud"], member["project_id"], member["total"])
+		}
+	}
+
+	// The project of no meta-project is the one row of the sheet of none.
+	_, ungrouped := readWorkbookSheet(t, path, "No meta-project")
+	if len(ungrouped) != 2 || ungrouped[0]["Project"] != outsider || ungrouped[1]["Cloud"] != "Total" {
+		t.Errorf("the No meta-project sheet lists %v, want %s and the Total row", ungrouped, outsider)
+	}
+
+	// The run total counts team-beta once, although two sheets list it.
+	stored := decimal.Zero
+	for _, name := range projects {
+		stored = stored.Add(decimal.RequireFromString(f.statementTotalOf(t, id, statements.Key(cloud, name))))
+	}
+	if got := decimal.RequireFromString(runTotal["Total"]); !got.Equal(stored) {
+		t.Errorf("the Total of the Run total row = %s, want %s, the sum of the three statements", got, stored)
+	}
+
+	t.Run("--rollup member_of writes the same workbook", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "member-of")
+		exportWorkbook(t, out, "--rollup", "member_of")
+
+		first, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", path, err)
+		}
+		second, err := os.ReadFile(filepath.Join(out, "run.xlsx"))
+		if err != nil {
+			t.Fatalf("reading the second workbook: %v", err)
+		}
+		if !bytes.Equal(first, second) {
+			t.Errorf("the two exports of run %s wrote %d and %d different bytes, want one workbook",
+				id, len(first), len(second))
+		}
+	})
+
+	// Each refusal is reported before a run is read, so none of them prints a
+	// line or creates --out.
+	refusals := []struct {
+		name string
+		args []string
+		// engineOnly points the CLI at the engine database alone.
+		engineOnly bool
+		want       string
+	}{
+		{
+			name: "refuses --rollup managed_by",
+			args: []string{"--format", "xlsx", "--rollup", "managed_by"},
+			want: `--rollup: "managed_by" is not written as a workbook, and --format xlsx sums under member_of alone`,
+		},
+		{
+			name:       "refuses a workbook without the reporting database",
+			args:       []string{"--format", "xlsx"},
+			engineOnly: true,
+			want:       "TALLY_ENGINE_REPORTING_DB_URL: must be set",
+		},
+		{
+			name: "refuses a format it does not write",
+			args: []string{"--format", "ods"},
+			want: `--format: "ods" must be json, csv or xlsx`,
+		},
+	}
+	for _, c := range refusals {
+		t.Run(c.name, func(t *testing.T) {
+			if c.engineOnly {
+				useDatabase(t, f.engine.URL)
+			}
+			out := filepath.Join(t.TempDir(), "refused")
+			args := append([]string{"export", "--run", id.String(), "--out", out}, c.args...)
+
+			stdout, _, err := runCLI(t, args...)
+			if err == nil {
+				t.Fatalf("export error = nil, want %q", c.want)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("export error = %q, want it to contain %q", err, c.want)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want nothing printed by an export that wrote nothing", stdout)
+			}
+			if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("os.Stat(%s) error = %v, want it to report a directory that was never created", out, err)
+			}
+		})
+	}
+
+	t.Run("kickbacks refuses xlsx", func(t *testing.T) {
+		_, _, err := runCLI(t, "kickbacks", "--period", month, "--format", "xlsx")
+		if want := `--format: "xlsx" must be json or csv`; err == nil || err.Error() != want {
+			t.Errorf("kickbacks error = %v, want %q", err, want)
+		}
+	})
+}
+
 // TestKickbacksCLI reports what a run owes its partners: the month's regular
 // run, the same run named with --run, and the correction that booked a resize
 // afterwards. The correction settles negative numbers because the resize halved
@@ -2207,6 +2436,63 @@ func readCSVFile(t *testing.T, path string) (header []string, rows []map[string]
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	return parseCSV(t, path, body)
+}
+
+// readWorkbookSheet reads one sheet of an exported workbook: the label and
+// value pairs of rows 1 to 7, and one map per row of the table under the header
+// on row 9, keyed by column name, up to the first empty row. An amount reads as
+// the decimal literal its cell holds.
+func readWorkbookSheet(t *testing.T, path, sheet string) (labels map[string]string, table []map[string]string) {
+	t.Helper()
+
+	f, err := excelize.OpenFile(path)
+	if err != nil {
+		t.Fatalf("opening %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	rows, err := f.GetRows(sheet, excelize.Options{RawCellValue: true})
+	if err != nil {
+		t.Fatalf("reading the sheet %s of %s: %v", sheet, path, err)
+	}
+	if len(rows) < 9 {
+		t.Fatalf("the sheet %s of %s holds %d rows, want the labels and a header", sheet, path, len(rows))
+	}
+
+	labels = make(map[string]string, 7)
+	for _, row := range rows[:7] {
+		if len(row) > 1 {
+			labels[row[0]] = row[1]
+		} else if len(row) == 1 {
+			labels[row[0]] = ""
+		}
+	}
+	header := rows[8]
+	for _, row := range rows[9:] {
+		if len(row) == 0 {
+			break
+		}
+		entry := make(map[string]string, len(header))
+		for i, name := range header {
+			if i < len(row) {
+				entry[name] = row[i]
+			}
+		}
+		table = append(table, entry)
+	}
+	return labels, table
+}
+
+// workbookRow is the row of a sheet's table whose column holds value.
+func workbookRow(t *testing.T, table []map[string]string, column, value string) map[string]string {
+	t.Helper()
+
+	for _, row := range table {
+		if row[column] == value {
+			return row
+		}
+	}
+	t.Fatalf("no row of the table holds %q under %s", value, column)
+	return nil
 }
 
 // parseCSV reads one table: its header, and one map per row under it, keyed by
@@ -3051,7 +3337,7 @@ func TestBadCommandLinesAreRefusedWithoutAConfiguration(t *testing.T) {
 		if err == nil {
 			t.Fatal("export error = nil, want the unknown format reported")
 		}
-		for _, want := range []string{"json", "csv"} {
+		for _, want := range []string{"json", "csv", "xlsx"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("export error = %q, want it to name %q", err, want)
 			}
