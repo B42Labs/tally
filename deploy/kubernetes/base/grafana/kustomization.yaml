@@ -26,3 +26,4 @@ configMapGenerator:
       - dashboards/unattached-volumes.json
       - dashboards/instance-usage.json
       - dashboards/network-usage.json
+      - dashboards/instance-load.json
