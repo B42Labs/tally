@@ -320,6 +320,54 @@ The route carries no credential, so the idle floating IPs and routers and the
 traffic per project are readable by whatever can reach `/metrics`, as the
 other gauges are.
 
+### Instance load gauges
+
+The six `tally_instance_load_` gauges sum what the instance load report says of
+the OpenStack instances, per project. A sixth refresher writes them while
+`TALLY_METRICS_ENABLED` is `true` and `TALLY_REPORTING_VM_URL` is set, on the
+interval `TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S` names, 3,600 seconds by
+default. It reads the database and never the metrics store: the values come
+from the day rows the measuring pass wrote, over the window
+`TALLY_REPORTING_INSTANCE_USAGE_DAYS` names and under the settings of the
+deployment. A server that starts ahead of its migration logs
+`instance load waits for the reporting schema` and refreshes once the migration
+has run. Without `TALLY_REPORTING_VM_URL` the gauges carry no series.
+
+- `tally_instance_load_instances` is how many instances of a project are at
+  the limit. `reason` is `cpu`, `memory` or `both`, an instance at the limit of
+  both counts under `both` alone, and a project has all three series, zeros
+  included.
+- `tally_instance_load_disk_bps` and `tally_instance_load_network_bps` are the
+  mean disk and network rate the instances of a project added up to on the
+  newest measured day of its cloud, in bytes per second, read and written or in
+  and out together. A project none of whose instances has a value for that day
+  has no series.
+- `tally_instance_load_counted_days` is how many days of the window of a cloud
+  were measured under the thresholds the deployment has now, 0 where every one
+  was measured under others.
+- `tally_instance_load_threshold` is the settings the instances were counted
+  under. `name` is the member of the report's `thresholds` or the query
+  parameter the value answers to: `cpu_percent`, `memory_percent` or
+  `min_seconds`.
+- `tally_instance_load_projects_dropped` counts the projects the series limit
+  left out.
+
+`platform` is `openstack`. Every project with an instance at the limit or an
+instance on the newest measured day of its cloud has series. They carry at
+most 2,000 projects: above that, the projects with the most instances at the
+limit are kept, ties broken by the higher disk rate, then by cloud and project
+id, and the rest are counted in `tally_instance_load_projects_dropped`. A
+`project_id` longer than 128 characters is summed under `other`. A project
+with no instance at the limit and no instance on the newest measured day loses
+its series on the next refresh.
+
+A refresh that fails is logged as `could not refresh the instance load gauges`
+and leaves every gauge as the last successful refresh wrote it.
+
+The route carries no credential, so how many instances of each project run at
+the limit and how much I/O they cause are readable by whatever can reach
+`/metrics`, as the other gauges are.
+
 ## OpenStack collector
 
 <!-- refdoc:begin collector -->

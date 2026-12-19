@@ -113,7 +113,9 @@ an operator runs by hand for a rollback or a repair.
    thresholds and the mean disk and network rate to `instance_usage_days`, and
    the thresholds a day was counted under to `instance_usage_measured_days`. A
    day measured before the upgrade is not counted by the instance load report
-   until `tally-reporting-admin measure-instance-usage` measures it again.
+   until `tally-reporting-admin measure-instance-usage` measures it again, as
+   [report instances at the limit](/how-to/observability/report-instances-at-the-limit#change-a-threshold)
+   does.
 
 2. Point the engine at its own database and apply the engine chain:
 
