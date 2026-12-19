@@ -15,9 +15,10 @@
 // rule. With metrics enabled, a third one sums the OpenStack volumes that stay
 // unattached into their gauges every TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S
 // seconds, with TALLY_REPORTING_VM_URL set a fourth one the instances that
-// reserve more than they use every TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S
-// seconds, and a fifth one the floating IPs and routers of the clouds that
-// observe their network every TALLY_REPORTING_NETWORK_REFRESH_S seconds.
+// reserve more than they use and a fifth one the instances that run at the
+// limit of their size every TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S seconds,
+// and a sixth one the floating IPs and routers of the clouds that observe their
+// network every TALLY_REPORTING_NETWORK_REFRESH_S seconds.
 //
 // SIGINT and SIGTERM begin a graceful shutdown: the server stops accepting
 // connections, in-flight requests get a bounded budget to finish, and the
@@ -158,6 +159,13 @@ func run(ctx context.Context) error {
 	// metrics store. Without the engine database it prices nothing.
 	var measurer *measure.Measurer
 	var usageReport *instanceusage.Report
+	// The pass counts the time above the thresholds a day is measured under,
+	// and the report counts a day only under the thresholds it was measured
+	// with, so the two read the same values.
+	loadThresholds := instanceusage.LoadThresholds{
+		CPUPercent:    cfg.InstanceLoadCPUPercent,
+		MemoryPercent: cfg.InstanceLoadMemoryPercent,
+	}
 	if cfg.VMURL == "" {
 		logger.Info("instance usage is not measured: TALLY_REPORTING_VM_URL is unset")
 	} else {
@@ -175,7 +183,7 @@ func run(ctx context.Context) error {
 			logger.Warn("the bytes instances send are not measured: the usage queries file has no egress expression",
 				"file", cfg.UsageQueriesPath)
 		}
-		measurer = measure.New(db, vm, usageQueries)
+		measurer = measure.New(db, vm, usageQueries).WithLoad(loadThresholds)
 		usageReport = instanceusage.New(queries, ratedCost)
 	}
 	usageThresholds := instanceusage.Thresholds{
@@ -248,6 +256,8 @@ func run(ctx context.Context) error {
 		InstanceUsage:            usageReport,
 		InstanceUsageDays:        cfg.InstanceUsageDays,
 		InstanceUsageThresholds:  usageThresholds,
+		InstanceLoadThresholds:   loadThresholds,
+		InstanceLoadMinSeconds:   cfg.InstanceLoadMinSeconds,
 		Network:                  networkReport,
 		NetworkIdleDays:          cfg.NetworkIdleDays,
 	})
@@ -313,6 +323,20 @@ func run(ctx context.Context) error {
 		})
 		go func() {
 			if awaitSchema(ctx, db, logger, "instance usage", schemaPollInterval) {
+				refresher.Run(ctx, time.Duration(cfg.InstanceUsageRefreshSeconds)*time.Second)
+			}
+		}()
+	}
+	// The instance load gauges sum the same day rows, and read the columns of
+	// migration 0018, so they wait for the schema as well.
+	if cfg.MetricsEnabled && usageReport != nil {
+		refresher := metrics.NewInstanceLoadRefresher(usageReport, m, logger, metrics.InstanceLoadOptions{
+			Days:       cfg.InstanceUsageDays,
+			MinSeconds: int64(cfg.InstanceLoadMinSeconds),
+			Thresholds: loadThresholds,
+		})
+		go func() {
+			if awaitSchema(ctx, db, logger, "instance load", schemaPollInterval) {
 				refresher.Run(ctx, time.Duration(cfg.InstanceUsageRefreshSeconds)*time.Second)
 			}
 		}()

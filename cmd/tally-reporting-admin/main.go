@@ -27,6 +27,9 @@
 // measure-instance-usage measures what the OpenStack instances of one cloud
 // used on past days, for the days the pass of the server did not reach. It is
 // the one subcommand that reads VictoriaMetrics, through TALLY_REPORTING_VM_URL.
+// It counts the time above the instance load thresholds of its own environment,
+// which have to match the server's for the instance load report to count the
+// days it measures.
 //
 // The normative specification is roadmap/01-phase-1-core-platform-openstack.md,
 // WP 1.4.

@@ -17,6 +17,7 @@ import (
 	"github.com/b42labs/tally/internal/refdoc"
 	"github.com/b42labs/tally/internal/reporting/auth"
 	"github.com/b42labs/tally/internal/reporting/config"
+	"github.com/b42labs/tally/internal/reporting/instanceusage"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
 	"github.com/b42labs/tally/internal/reporting/store/storetest"
 	reportingmigrations "github.com/b42labs/tally/migrations/reporting"
@@ -569,6 +570,78 @@ func TestMeasureInstanceUsage(t *testing.T) {
 			}
 			if got, want := usedVCPUs(t), "2026-07-01 vm-1 "+value+", 2026-07-01 vm-2 -"; got != want {
 				t.Errorf("measured days = %q, want %q", got, want)
+			}
+		}
+	})
+
+	t.Run("counts the time above the thresholds of its environment", func(t *testing.T) {
+		useDatabase(t, db.URL)
+		t.Setenv("TALLY_REPORTING_VM_URL", vm.URL)
+		used = "1"
+
+		// counted is the thresholds of 2026-07-01 and the seconds above of
+		// each instance on it.
+		counted := func(t *testing.T) string {
+			t.Helper()
+			var got string
+			if err := db.Store.Pool().QueryRow(t.Context(),
+				`SELECT m.load_cpu_percent || '/' || m.load_memory_percent || ' ' ||
+				        string_agg(d.resource_id || ' ' || coalesce(d.cpu_seconds_above::text, '-') || ' ' ||
+				                   coalesce(d.memory_seconds_above::text, '-'), ', ' ORDER BY d.resource_id)
+				 FROM instance_usage_measured_days m
+				 JOIN instance_usage_days d ON d.cloud = m.cloud AND d.day = m.day
+				 WHERE m.cloud = 'os-a' AND m.day = '2026-07-01'
+				 GROUP BY m.load_cpu_percent, m.load_memory_percent`).Scan(&got); err != nil {
+				t.Fatalf("reading the counted day: %v", err)
+			}
+			return got
+		}
+
+		// countedDays is how many days the report counts in the one-day window
+		// of os-a under a CPU threshold of cpu and the default memory one.
+		reports := instanceusage.New(sqlcgen.New(db.Store.Pool()), nil)
+		countedDays := func(t *testing.T, cpu float64) int {
+			t.Helper()
+			windows, err := reports.LoadWindows(t.Context(), 1,
+				instanceusage.LoadThresholds{CPUPercent: cpu, MemoryPercent: 90})
+			if err != nil {
+				t.Fatalf("LoadWindows error = %v, want nil", err)
+			}
+			day := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
+			if len(windows) != 1 || windows[0].Cloud != "os-a" || !windows[0].From.Equal(day) {
+				t.Fatalf("windows = %+v, want the one of os-a on %s", windows, day.Format(time.DateOnly))
+			}
+			return windows[0].CountedDays
+		}
+
+		// vm-1 uses one of its two vCPUs, which is above 40 % and below 90 %,
+		// and one of its 4 GB. vm-2 has no sample, so its time is not counted.
+		// The report counts the day under the CPU threshold it was measured
+		// with last and not under the other.
+		for _, tc := range []struct {
+			cpu, want string
+			percent   float64
+		}{
+			{"40", "40/90 vm-1 86400 0, vm-2 - -", 40},
+			{"", "90/90 vm-1 0 0, vm-2 - -", 90},
+		} {
+			t.Setenv("TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT", tc.cpu)
+			if _, stderr, err := runCLI(t, "measure-instance-usage",
+				"--cloud", "os-a", "--from", "2026-07-01", "--to", "2026-07-02"); err != nil {
+				t.Fatalf("measure-instance-usage error = %v, want nil (stderr %q)", err, stderr)
+			}
+			if got := counted(t); got != tc.want {
+				t.Errorf("counted day under %q = %q, want %q", tc.cpu, got, tc.want)
+			}
+			for _, percent := range []float64{40, 90} {
+				want := 0
+				if percent == tc.percent {
+					want = 1
+				}
+				if got := countedDays(t, percent); got != want {
+					t.Errorf("days the report counts under %v %% after measuring under %q = %d, want %d",
+						percent, tc.cpu, got, want)
+				}
 			}
 		}
 	})
