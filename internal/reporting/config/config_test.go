@@ -440,6 +440,7 @@ func TestLoadBoundsTheInstanceUsageSettings(t *testing.T) {
 	outside := map[string]string{
 		"-0.5": "must not be negative", "100.5": "must be at most 100", "NaN": "must be a finite number",
 	}
+	loadPercent := []string{"0", "97.5", "100"}
 	loadOutside := map[string]string{
 		"-1": "must not be negative", "101": "must be at most 100", "NaN": "must be a finite number",
 	}
@@ -491,11 +492,11 @@ func TestLoadBoundsTheInstanceUsageSettings(t *testing.T) {
 		},
 		{
 			prefix + "LOAD_CPU_PERCENT", func(c config.Config) float64 { return c.InstanceLoadCPUPercent },
-			[]string{"0", "97.5", "100"}, loadOutside,
+			loadPercent, loadOutside,
 		},
 		{
 			prefix + "LOAD_MEMORY_PERCENT", func(c config.Config) float64 { return c.InstanceLoadMemoryPercent },
-			[]string{"0", "97.5", "100"}, loadOutside,
+			loadPercent, loadOutside,
 		},
 		{
 			prefix + "LOAD_MIN_S", func(c config.Config) float64 { return float64(c.InstanceLoadMinSeconds) },
