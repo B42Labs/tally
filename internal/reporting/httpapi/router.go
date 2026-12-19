@@ -121,6 +121,13 @@ type Options struct {
 	// come from the TALLY_REPORTING_INSTANCE_* settings.
 	InstanceUsageDays       int
 	InstanceUsageThresholds instanceusage.Thresholds
+	// InstanceLoadThresholds and InstanceLoadMinSeconds are the load thresholds
+	// the instance load operations count a day under, and the duration they
+	// apply where a request names none. They come from the
+	// TALLY_REPORTING_INSTANCE_LOAD_* settings, and the operations answer from
+	// InstanceUsage, with its window.
+	InstanceLoadThresholds instanceusage.LoadThresholds
+	InstanceLoadMinSeconds int
 	// Network is the report the network usage operations answer from. When
 	// nil, NewRouter builds one over Queries and Costs that reads the
 	// measured traffic, the way Unattached defaults.
@@ -209,6 +216,8 @@ func NewRouter(opts Options) (http.Handler, error) {
 		instanceUsage:           opts.InstanceUsage,
 		instanceUsageDays:       opts.InstanceUsageDays,
 		instanceUsageThresholds: opts.InstanceUsageThresholds,
+		instanceLoadThresholds:  opts.InstanceLoadThresholds,
+		instanceLoadMinSeconds:  opts.InstanceLoadMinSeconds,
 
 		network:         networkReport,
 		networkIdleDays: opts.NetworkIdleDays,

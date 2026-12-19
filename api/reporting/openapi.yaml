@@ -2360,6 +2360,226 @@ paths:
         "500":
           $ref: "#/components/responses/Problem"
 
+  /api/v1/reports/instance-load:
+    get:
+      operationId: listInstanceLoad
+      summary: List the instances that run at the limit of their size
+      description: >-
+        Serves the OpenStack instances whose CPU or memory stayed above a share
+        of their size for longer than `min_seconds` within the window, one item
+        per instance. The order is `(cloud, resource_id)` ascending.
+
+        The window of a cloud is the last `days` full UTC days that end with
+        the newest day the cloud is measured for. Every instance that is not
+        deleted is a candidate, in any state. A five-minute step of a day is
+        above when the CPU or the memory of the instance was greater than the
+        threshold times the smallest size the instance had on that day,
+        divided by 100. The seconds above of a day are the steps above times
+        300, at most the seconds the instance was active that day. An instance
+        is at the limit when `cpu_seconds_above` or `memory_seconds_above`, the
+        sums over the counted days, is greater than `min_seconds`. A value
+        equal to a threshold is not above it, and a time equal to
+        `min_seconds` is not longer than it.
+
+        The two thresholds are those of the deployment,
+        `TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT` and
+        `TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT`, and are counted when a
+        day is measured. A counted day is a measured day of the window that was
+        measured under the thresholds the deployment has now. A day measured
+        under other thresholds, or before the deployment counted them, adds
+        nothing and is not in `counted_days` until
+        `tally-reporting-admin measure-instance-usage` measures it again. A
+        cloud without a counted day has no item.
+
+        One call answers one page. `items` carries the instances, and
+        `next_cursor` is what the next call passes as `cursor`; a null
+        `next_cursor` is the end of the walk. The answer names the `days`, the
+        `min_seconds` and the `thresholds` applied.
+
+        A deployment without `TALLY_REPORTING_VM_URL` measures nothing and
+        answers 404. The answer names the projects of every cloud, so this
+        operation takes a `read_all` token and a project token is answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Serve only the instances of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Serve only the instances this project owns today, named the way
+            its cloud names it.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/InstanceUsageDays"
+        - $ref: "#/components/parameters/InstanceLoadMinSeconds"
+        - name: limit
+          in: query
+          description: How many items one page carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: One page of instances.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceLoadList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/reports/instance-load/projects:
+    get:
+      operationId: listInstanceLoadProjects
+      summary: Count the instances at the limit per project
+      description: >-
+        Serves how many instances of `listInstanceLoad` each cloud and project
+        has, each instance counted once: under `both` when its CPU and its
+        memory are both above `min_seconds`, and otherwise under `cpu` or
+        `memory`. A project without an instance at the limit has no item. The
+        order is `(cloud, project_id)` ascending.
+
+        The answer is not paginated, and it sums at most 10,000 instances. A
+        request that more instances match is answered 422
+        (`urn:tally:error:result_too_large`) rather than with a short sum, and
+        naming a cloud or a project is what narrows it.
+
+        The thresholds are those of the deployment, and a day measured under
+        other thresholds is not counted, as `listInstanceLoad` explains. A
+        deployment without `TALLY_REPORTING_VM_URL` answers 404. The operation
+        takes a `read_all` token, as the list does, and a project token is
+        answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          description: Count only the instances of this cloud.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          description: >-
+            Count only the instances this project owns today, named the way
+            its cloud names it.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/InstanceUsageDays"
+        - $ref: "#/components/parameters/InstanceLoadMinSeconds"
+      responses:
+        "200":
+          description: The counts, one item per project.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceLoadProjectList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
+  /api/v1/reports/instance-load/io:
+    get:
+      operationId: listInstanceLoadIO
+      summary: Rank the instances of one project by disk or network I/O
+      description: >-
+        Serves the OpenStack instances of one project ranked by the mean disk
+        rate (`by=disk`) or the mean network rate (`by=network`) over the
+        window, highest first and then by `resource_id`. The window is the
+        last `days` full UTC days that end with the newest day the cloud is
+        measured for.
+
+        A mean is over the measured days of the window that hold a value,
+        whatever thresholds a day was measured under, and the busiest hour of
+        the window stands beside it. An instance without a day that holds the
+        mean the ranking is ordered by has no item, and a project nothing is
+        known of is answered with `items: []`. The answer has no cursor: it
+        carries the first `limit` instances of the ranking.
+
+        A deployment without `TALLY_REPORTING_VM_URL` answers 404. The
+        operation takes a `read_all` token, as the list does, and a project
+        token is answered 403.
+      security:
+        - apiToken: []
+      parameters:
+        - name: cloud
+          in: query
+          required: true
+          description: The cloud the project lives in.
+          schema:
+            type: string
+        - name: project_id
+          in: query
+          required: true
+          description: The project, named the way its cloud names it.
+          schema:
+            type: string
+        - name: by
+          in: query
+          description: The rate the instances are ranked by.
+          schema:
+            type: string
+            enum: [disk, network]
+            default: disk
+        - $ref: "#/components/parameters/InstanceUsageDays"
+        - name: limit
+          in: query
+          description: How many instances the answer carries at most.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        "200":
+          description: The first instances of the ranking.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstanceLoadIOList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/Problem"
+
   /api/v1/reports/network-usage:
     get:
       operationId: listNetworkUsage
@@ -2871,7 +3091,7 @@ components:
         type: string
 
   parameters:
-    # The nine paginated lists declare this parameter verbatim, so it lives
+    # The ten paginated lists declare this parameter verbatim, so it lives
     # here once: the wording a caller reads about the cursor's opacity is the
     # same on every list, and it stays that way.
     Cursor:
@@ -2897,6 +3117,8 @@ components:
 
     # The list and the sums of the instance usage report judge by the same
     # window and the same five thresholds, so each parameter lives here once.
+    # The three operations of the instance load report read the same day rows
+    # over the same window, and share the days.
     InstanceUsageDays:
       name: days
       in: query
@@ -2967,6 +3189,23 @@ components:
         format: double
         minimum: 0
         maximum: 100
+
+    # The list and the sums of the instance load report judge by the same
+    # duration, so the parameter lives here once.
+    InstanceLoadMinSeconds:
+      name: min_seconds
+      in: query
+      description: >-
+        How long, in seconds, the time above one of the two load thresholds has
+        to add up to over the counted days of the window for an instance to
+        be at the limit. A time equal to it is not longer. Leaving it out
+        applies the deployment's `TALLY_REPORTING_INSTANCE_LOAD_MIN_S`, and
+        the answer names the value applied either way.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        maximum: 7776000
 
     # The list and the sums of the network usage report judge by the same
     # window, so the parameter lives here once.
@@ -5134,6 +5373,339 @@ components:
           description: One item per measured day, oldest first.
           items:
             $ref: "#/components/schemas/InstanceUsageTrendDay"
+
+    InstanceLoad:
+      type: object
+      description: >-
+        One instance at the limit and how long it was there over the counted
+        days of the window.
+      required:
+        - cloud
+        - project_id
+        - resource_id
+        - state
+        - flavor
+        - vcpus
+        - ram_gb
+        - window_from
+        - window_to
+        - counted_days
+        - active_seconds
+        - cpu_seconds_above
+        - memory_seconds_above
+        - cpu_share_percent
+        - memory_share_percent
+        - peak_cpu_percent
+        - peak_memory_percent
+      properties:
+        cloud:
+          type: string
+          description: The installation the instance lives in.
+        project_id:
+          type: string
+          description: The project that owns the instance today.
+        resource_id:
+          type: string
+          description: The instance as its cloud names it.
+        state:
+          type: string
+          description: The state the instance is in today.
+        flavor:
+          type: string
+          nullable: true
+          description: >-
+            The `flavor` the instance last reported. It is null when its size
+            carries no string under that member.
+        vcpus:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The `vcpus` the instance last reported. It is null when its size
+            carries no number under that member.
+        ram_gb:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The `ram_gb` the instance last reported. It is null when its size
+            carries no number under that member.
+        window_from:
+          type: string
+          format: date-time
+          description: The midnight UTC the window starts at.
+        window_to:
+          type: string
+          format: date-time
+          description: >-
+            The midnight UTC the window ends at, exclusive. It is the end of the
+            newest day the cloud is measured for.
+        counted_days:
+          type: integer
+          description: >-
+            How many days of the window were measured under the thresholds of
+            the deployment. The other days of the window add nothing.
+        active_seconds:
+          type: integer
+          format: int64
+          description: >-
+            How long the instance was active on the counted days, in seconds.
+        cpu_seconds_above:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            How long the CPU of the instance was above the CPU threshold over
+            the counted days, in seconds. It is null when no counted day holds
+            a value: the metrics store held none, or the size of the day named
+            no vCPUs.
+        memory_seconds_above:
+          type: integer
+          format: int64
+          nullable: true
+          description: >-
+            How long the memory of the instance was above the memory threshold
+            over the counted days, in seconds, null when no counted day holds a
+            value.
+        cpu_share_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            `cpu_seconds_above` times 100, divided by `counted_days` times
+            86400. It is null with `cpu_seconds_above`.
+        memory_share_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            `memory_seconds_above` times 100, divided by `counted_days` times
+            86400. It is null with `memory_seconds_above`.
+        peak_cpu_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The busiest hour over the counted days as a percentage of `vcpus`.
+            It is null when no day holds a value or the size names no vCPUs.
+        peak_memory_percent:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The busiest hour over the counted days as a percentage of `ram_gb`.
+            It is null when no day holds a value or the size names no memory.
+
+    InstanceLoadList:
+      type: object
+      description: One page of instances at the limit.
+      required: [items, next_cursor, days, min_seconds, thresholds]
+      properties:
+        items:
+          type: array
+          description: The instances of this page, ordered by cloud and resource id.
+          items:
+            $ref: "#/components/schemas/InstanceLoad"
+        next_cursor:
+          type: string
+          nullable: true
+          description: >-
+            Where the next page starts, passed back as `cursor`. It is null on
+            the last page.
+        days:
+          type: integer
+          description: >-
+            The length of the window applied: the request's `days`, or the
+            deployment's setting when the request names none.
+        min_seconds:
+          type: integer
+          format: int64
+          description: >-
+            The duration applied: the request's `min_seconds`, or the
+            deployment's setting when the request names none.
+        thresholds:
+          $ref: "#/components/schemas/InstanceLoadThresholds"
+
+    InstanceLoadThresholds:
+      type: object
+      description: >-
+        The two load thresholds of the deployment, which a day counts under
+        only when it was measured with them.
+      required: [cpu_percent, memory_percent]
+      properties:
+        cpu_percent:
+          type: number
+          format: double
+          description: The percentage of its vCPUs the CPU of an instance is above.
+        memory_percent:
+          type: number
+          format: double
+          description: The percentage of its memory the memory of an instance is above.
+
+    InstanceLoadProject:
+      type: object
+      description: >-
+        How many instances of one project are at the limit, each counted once.
+      required: [cloud, project_id, cpu, memory, both]
+      properties:
+        cloud:
+          type: string
+          description: The installation the project lives in.
+        project_id:
+          type: string
+          description: The project that owns the instances today.
+        cpu:
+          type: integer
+          description: How many instances are at the limit of their CPU alone.
+        memory:
+          type: integer
+          description: How many instances are at the limit of their memory alone.
+        both:
+          type: integer
+          description: How many instances are at the limit of both.
+
+    InstanceLoadProjectList:
+      type: object
+      description: The instances at the limit counted per project.
+      required: [items, days, min_seconds, thresholds]
+      properties:
+        items:
+          type: array
+          description: The counts, ordered by cloud and project id.
+          items:
+            $ref: "#/components/schemas/InstanceLoadProject"
+        days:
+          type: integer
+          description: >-
+            The length of the window applied: the request's `days`, or the
+            deployment's setting when the request names none.
+        min_seconds:
+          type: integer
+          format: int64
+          description: >-
+            The duration applied: the request's `min_seconds`, or the
+            deployment's setting when the request names none.
+        thresholds:
+          $ref: "#/components/schemas/InstanceLoadThresholds"
+
+    InstanceLoadIO:
+      type: object
+      description: One instance of the I/O ranking and its rates over the window.
+      required:
+        - cloud
+        - project_id
+        - resource_id
+        - state
+        - flavor
+        - window_from
+        - window_to
+        - measured_days
+        - mean_disk_bps
+        - peak_disk_bps
+        - mean_network_bps
+        - peak_network_bps
+      properties:
+        cloud:
+          type: string
+          description: The installation the instance lives in.
+        project_id:
+          type: string
+          description: The project that owns the instance today.
+        resource_id:
+          type: string
+          description: The instance as its cloud names it.
+        state:
+          type: string
+          description: The state the instance is in today.
+        flavor:
+          type: string
+          nullable: true
+          description: >-
+            The `flavor` the instance last reported. It is null when its size
+            carries no string under that member.
+        window_from:
+          type: string
+          format: date-time
+          description: The midnight UTC the window starts at.
+        window_to:
+          type: string
+          format: date-time
+          description: >-
+            The midnight UTC the window ends at, exclusive. It is the end of the
+            newest day the cloud is measured for.
+        measured_days:
+          type: integer
+          description: >-
+            How many days of the window hold the mean the ranking is ordered by.
+        mean_disk_bps:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The bytes per second read and written together, the mean over the
+            measured days that hold a value. It is null when no day does.
+        peak_disk_bps:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The bytes per second read and written together in the busiest hour
+            of the window, null when no day holds a value.
+        mean_network_bps:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The bytes per second in and out together, the mean over the
+            measured days that hold a value. It is null when no day does.
+        peak_network_bps:
+          type: number
+          nullable: true
+          x-go-type: money.Quantity
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            The bytes per second in and out together in the busiest hour of the
+            window, null when no day holds a value.
+
+    InstanceLoadIOList:
+      type: object
+      description: The first instances of the I/O ranking of one project.
+      required: [items, by, days]
+      properties:
+        items:
+          type: array
+          description: >-
+            The instances, highest mean first and then by resource id.
+          items:
+            $ref: "#/components/schemas/InstanceLoadIO"
+        by:
+          type: string
+          enum: [disk, network]
+          description: The rate the instances are ranked by.
+        days:
+          type: integer
+          description: >-
+            The length of the window applied: the request's `days`, or the
+            deployment's setting when the request names none.
 
     NetworkUsage:
       type: object

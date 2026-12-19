@@ -321,6 +321,103 @@ What one ingest call did with the batch it was given.
 | `duplicates` | integer | yes | How many items the database already held. |
 | `rejected` | array of [RejectedEvent](#rejectedevent) | yes | The items the call refused, one entry each. |
 
+### `InstanceLoad`
+
+One instance at the limit and how long it was there over the counted days of the window.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `active_seconds` | integer, `int64` | yes | How long the instance was active on the counted days, in seconds. |
+| `cloud` | string | yes | The installation the instance lives in. |
+| `counted_days` | integer | yes | How many days of the window were measured under the thresholds of the deployment. The other days of the window add nothing. |
+| `cpu_seconds_above` | integer or null, `int64` | yes | How long the CPU of the instance was above the CPU threshold over the counted days, in seconds. It is null when no counted day holds a value: the metrics store held none, or the size of the day named no vCPUs. |
+| `cpu_share_percent` | number or null | yes | `cpu_seconds_above` times 100, divided by `counted_days` times 86400. It is null with `cpu_seconds_above`. |
+| `flavor` | string or null | yes | The `flavor` the instance last reported. It is null when its size carries no string under that member. |
+| `memory_seconds_above` | integer or null, `int64` | yes | How long the memory of the instance was above the memory threshold over the counted days, in seconds, null when no counted day holds a value. |
+| `memory_share_percent` | number or null | yes | `memory_seconds_above` times 100, divided by `counted_days` times 86400. It is null with `memory_seconds_above`. |
+| `peak_cpu_percent` | number or null | yes | The busiest hour over the counted days as a percentage of `vcpus`. It is null when no day holds a value or the size names no vCPUs. |
+| `peak_memory_percent` | number or null | yes | The busiest hour over the counted days as a percentage of `ram_gb`. It is null when no day holds a value or the size names no memory. |
+| `project_id` | string | yes | The project that owns the instance today. |
+| `ram_gb` | number or null | yes | The `ram_gb` the instance last reported. It is null when its size carries no number under that member. |
+| `resource_id` | string | yes | The instance as its cloud names it. |
+| `state` | string | yes | The state the instance is in today. |
+| `vcpus` | number or null | yes | The `vcpus` the instance last reported. It is null when its size carries no number under that member. |
+| `window_from` | string, `date-time` | yes | The midnight UTC the window starts at. |
+| `window_to` | string, `date-time` | yes | The midnight UTC the window ends at, exclusive. It is the end of the newest day the cloud is measured for. |
+
+### `InstanceLoadIO`
+
+One instance of the I/O ranking and its rates over the window.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cloud` | string | yes | The installation the instance lives in. |
+| `flavor` | string or null | yes | The `flavor` the instance last reported. It is null when its size carries no string under that member. |
+| `mean_disk_bps` | number or null | yes | The bytes per second read and written together, the mean over the measured days that hold a value. It is null when no day does. |
+| `mean_network_bps` | number or null | yes | The bytes per second in and out together, the mean over the measured days that hold a value. It is null when no day does. |
+| `measured_days` | integer | yes | How many days of the window hold the mean the ranking is ordered by. |
+| `peak_disk_bps` | number or null | yes | The bytes per second read and written together in the busiest hour of the window, null when no day holds a value. |
+| `peak_network_bps` | number or null | yes | The bytes per second in and out together in the busiest hour of the window, null when no day holds a value. |
+| `project_id` | string | yes | The project that owns the instance today. |
+| `resource_id` | string | yes | The instance as its cloud names it. |
+| `state` | string | yes | The state the instance is in today. |
+| `window_from` | string, `date-time` | yes | The midnight UTC the window starts at. |
+| `window_to` | string, `date-time` | yes | The midnight UTC the window ends at, exclusive. It is the end of the newest day the cloud is measured for. |
+
+### `InstanceLoadIOList`
+
+The first instances of the I/O ranking of one project.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `by` | `disk`, `network` | yes | The rate the instances are ranked by. |
+| `days` | integer | yes | The length of the window applied: the request's `days`, or the deployment's setting when the request names none. |
+| `items` | array of [InstanceLoadIO](#instanceloadio) | yes | The instances, highest mean first and then by resource id. |
+
+### `InstanceLoadList`
+
+One page of instances at the limit.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `days` | integer | yes | The length of the window applied: the request's `days`, or the deployment's setting when the request names none. |
+| `items` | array of [InstanceLoad](#instanceload) | yes | The instances of this page, ordered by cloud and resource id. |
+| `min_seconds` | integer, `int64` | yes | The duration applied: the request's `min_seconds`, or the deployment's setting when the request names none. |
+| `next_cursor` | string or null | yes | Where the next page starts, passed back as `cursor`. It is null on the last page. |
+| `thresholds` | [InstanceLoadThresholds](#instanceloadthresholds) | yes | The two load thresholds of the deployment, which a day counts under only when it was measured with them. |
+
+### `InstanceLoadProject`
+
+How many instances of one project are at the limit, each counted once.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `both` | integer | yes | How many instances are at the limit of both. |
+| `cloud` | string | yes | The installation the project lives in. |
+| `cpu` | integer | yes | How many instances are at the limit of their CPU alone. |
+| `memory` | integer | yes | How many instances are at the limit of their memory alone. |
+| `project_id` | string | yes | The project that owns the instances today. |
+
+### `InstanceLoadProjectList`
+
+The instances at the limit counted per project.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `days` | integer | yes | The length of the window applied: the request's `days`, or the deployment's setting when the request names none. |
+| `items` | array of [InstanceLoadProject](#instanceloadproject) | yes | The counts, ordered by cloud and project id. |
+| `min_seconds` | integer, `int64` | yes | The duration applied: the request's `min_seconds`, or the deployment's setting when the request names none. |
+| `thresholds` | [InstanceLoadThresholds](#instanceloadthresholds) | yes | The two load thresholds of the deployment, which a day counts under only when it was measured with them. |
+
+### `InstanceLoadThresholds`
+
+The two load thresholds of the deployment, which a day counts under only when it was measured with them.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cpu_percent` | number, `double` | yes | The percentage of its vCPUs the CPU of an instance is above. |
+| `memory_percent` | number, `double` | yes | The percentage of its memory the memory of an instance is above. |
+
 ### `InstanceUsage`
 
 One instance and what it used over the window it was judged over, with what the engine rated of it in that window.

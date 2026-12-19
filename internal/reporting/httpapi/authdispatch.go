@@ -72,6 +72,15 @@ const (
 	instanceUsageTrendRoute    = instanceUsageRoute + "/trend"
 )
 
+// The chi patterns the instance load report is mounted under. The sums and the
+// I/O ranking hang off the list, and each has to be the pattern the generated
+// wiring registers, letter for letter.
+const (
+	instanceLoadRoute         = "/api/v1/reports/instance-load"
+	instanceLoadProjectsRoute = instanceLoadRoute + "/projects"
+	instanceLoadIORoute       = instanceLoadRoute + "/io"
+)
+
 // The chi patterns the network usage report is mounted under. The sums and the
 // traffic hang off the list, and each has to be the pattern the generated
 // wiring registers, letter for letter.
@@ -176,6 +185,13 @@ func newAuthDispatch(opts Options) MiddlewareFunc {
 		http.MethodGet + " " + instanceUsageRoute:         auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + instanceUsageProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 		http.MethodGet + " " + instanceUsageTrendRoute:    auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+
+		// The instance load report names the projects of every cloud, as the
+		// network usage report does, and carries no cost. Its three routes take
+		// read_all.
+		http.MethodGet + " " + instanceLoadRoute:         auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + instanceLoadProjectsRoute: auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
+		http.MethodGet + " " + instanceLoadIORoute:       auth.Query(opts.Authenticator, auth.RoleReadAll, opts.AuthMode, Logger),
 
 		// The network usage report names the projects of every cloud and what
 		// they hold, and has no project-scoped view, so its three routes take

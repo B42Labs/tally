@@ -540,6 +540,98 @@ Security: `apiToken`
 | `404` | The request failed. The body says how. | `application/problem+json` | none |
 | `500` | The request failed. The body says how. | `application/problem+json` | none |
 
+### `GET /api/v1/reports/instance-load/projects`
+
+Count the instances at the limit per project
+
+Serves how many instances of `listInstanceLoad` each cloud and project has, each instance counted once: under `both` when its CPU and its memory are both above `min_seconds`, and otherwise under `cpu` or `memory`. A project without an instance at the limit has no item. The order is `(cloud, project_id)` ascending.
+
+The answer is not paginated, and it sums at most 10,000 instances. A request that more instances match is answered 422 (`urn:tally:error:result_too_large`) rather than with a short sum, and naming a cloud or a project is what narrows it.
+
+The thresholds are those of the deployment, and a day measured under other thresholds is not counted, as `listInstanceLoad` explains. A deployment without `TALLY_REPORTING_VM_URL` answers 404. The operation takes a `read_all` token, as the list does, and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Count only the instances of this cloud. |
+| `project_id` | `query` | no | string | Count only the instances this project owns today, named the way its cloud names it. |
+| `days` | `query` | no | integer, 1 to 90 | How many full UTC days an instance is judged over. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_USAGE_DAYS`, and the answer names the value applied either way. |
+| `min_seconds` | `query` | no | integer, `int64`, 0 to 7776000 | How long, in seconds, the time above one of the two load thresholds has to add up to over the counted days of the window for an instance to be at the limit. A time equal to it is not longer. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_LOAD_MIN_S`, and the answer names the value applied either way. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The counts, one item per project. | [InstanceLoadProjectList](/reference/api/reporting-api-schemas#instanceloadprojectlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `422` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/reports/instance-load/io`
+
+Rank the instances of one project by disk or network I/O
+
+Serves the OpenStack instances of one project ranked by the mean disk rate (`by=disk`) or the mean network rate (`by=network`) over the window, highest first and then by `resource_id`. The window is the last `days` full UTC days that end with the newest day the cloud is measured for.
+
+A mean is over the measured days of the window that hold a value, whatever thresholds a day was measured under, and the busiest hour of the window stands beside it. An instance without a day that holds the mean the ranking is ordered by has no item, and a project nothing is known of is answered with `items: []`. The answer has no cursor: it carries the first `limit` instances of the ranking.
+
+A deployment without `TALLY_REPORTING_VM_URL` answers 404. The operation takes a `read_all` token, as the list does, and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | yes | string | The cloud the project lives in. |
+| `project_id` | `query` | yes | string | The project, named the way its cloud names it. |
+| `by` | `query` | no | `disk`, `network`, default `disk` | The rate the instances are ranked by. |
+| `days` | `query` | no | integer, 1 to 90 | How many full UTC days an instance is judged over. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_USAGE_DAYS`, and the answer names the value applied either way. |
+| `limit` | `query` | no | integer, 1 to 1000, default `100` | How many instances the answer carries at most. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | The first instances of the ranking. | [InstanceLoadIOList](/reference/api/reporting-api-schemas#instanceloadiolist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
+### `GET /api/v1/reports/instance-load`
+
+List the instances that run at the limit of their size
+
+Serves the OpenStack instances whose CPU or memory stayed above a share of their size for longer than `min_seconds` within the window, one item per instance. The order is `(cloud, resource_id)` ascending.
+
+The window of a cloud is the last `days` full UTC days that end with the newest day the cloud is measured for. Every instance that is not deleted is a candidate, in any state. A five-minute step of a day is above when the CPU or the memory of the instance was greater than the threshold times the smallest size the instance had on that day, divided by 100. The seconds above of a day are the steps above times 300, at most the seconds the instance was active that day. An instance is at the limit when `cpu_seconds_above` or `memory_seconds_above`, the sums over the counted days, is greater than `min_seconds`. A value equal to a threshold is not above it, and a time equal to `min_seconds` is not longer than it.
+
+The two thresholds are those of the deployment, `TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT` and `TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT`, and are counted when a day is measured. A counted day is a measured day of the window that was measured under the thresholds the deployment has now. A day measured under other thresholds, or before the deployment counted them, adds nothing and is not in `counted_days` until `tally-reporting-admin measure-instance-usage` measures it again. A cloud without a counted day has no item.
+
+One call answers one page. `items` carries the instances, and `next_cursor` is what the next call passes as `cursor`; a null `next_cursor` is the end of the walk. The answer names the `days`, the `min_seconds` and the `thresholds` applied.
+
+A deployment without `TALLY_REPORTING_VM_URL` measures nothing and answers 404. The answer names the projects of every cloud, so this operation takes a `read_all` token and a project token is answered 403.
+
+Security: `apiToken`
+
+| Name | In | Required | Type | Description |
+| --- | --- | --- | --- | --- |
+| `cloud` | `query` | no | string | Serve only the instances of this cloud. |
+| `project_id` | `query` | no | string | Serve only the instances this project owns today, named the way its cloud names it. |
+| `days` | `query` | no | integer, 1 to 90 | How many full UTC days an instance is judged over. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_USAGE_DAYS`, and the answer names the value applied either way. |
+| `min_seconds` | `query` | no | integer, `int64`, 0 to 7776000 | How long, in seconds, the time above one of the two load thresholds has to add up to over the counted days of the window for an instance to be at the limit. A time equal to it is not longer. Leaving it out applies the deployment's `TALLY_REPORTING_INSTANCE_LOAD_MIN_S`, and the answer names the value applied either way. |
+| `limit` | `query` | no | integer, 1 to 1000, default `100` | How many items one page carries at most. |
+| `cursor` | `query` | no | string | The `next_cursor` of the page before this one. It is opaque: a client passes it back as it received it and reads nothing out of it. |
+
+| Status | Description | Body | Headers |
+| --- | --- | --- | --- |
+| `200` | One page of instances. | [InstanceLoadList](/reference/api/reporting-api-schemas#instanceloadlist) | none |
+| `400` | The request failed. The body says how. | `application/problem+json` | none |
+| `401` | The request failed. The body says how. | `application/problem+json` | none |
+| `403` | The request failed. The body says how. | `application/problem+json` | none |
+| `404` | The request failed. The body says how. | `application/problem+json` | none |
+| `500` | The request failed. The body says how. | `application/problem+json` | none |
+
 ### `GET /api/v1/rejected-events`
 
 List the dead-lettered events

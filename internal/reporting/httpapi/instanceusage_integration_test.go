@@ -81,6 +81,8 @@ func newUsageAPI(t *testing.T, s *store.Store, report *instanceusage.Report, log
 		InstanceUsage:           report,
 		InstanceUsageDays:       usageDefaultDays,
 		InstanceUsageThresholds: usageDefaults,
+		InstanceLoadThresholds:  loadDefaults,
+		InstanceLoadMinSeconds:  loadDefaultMinSeconds,
 	})
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v, want nil", err)
