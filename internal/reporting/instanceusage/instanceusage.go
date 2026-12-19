@@ -8,6 +8,11 @@
 // one place that knows the platform, the resource type and the two states the
 // report is built on.
 //
+// The same rows carry a second report, the instances at the limit of their
+// size: the ones whose CPU or memory stayed above the load thresholds of the
+// deployment for longer than a duration within the window, and the instances of
+// a project ranked by their disk and network rate. It reads no cost.
+//
 // The report reads and does not act. Stopping or resizing an instance stays
 // with the project that owns it.
 package instanceusage

@@ -1742,6 +1742,367 @@ func (q *Queries) ListImageDescriptions(ctx context.Context, arg ListImageDescri
 	return items, nil
 }
 
+const listInstanceLoad = `-- name: ListInstanceLoad :many
+WITH windows AS (
+    SELECT n.cloud, n.newest - $3::int + 1 AS from_day, n.newest AS to_day,
+           count(*) FILTER (WHERE m.load_cpu_percent = $4::numeric
+                              AND m.load_memory_percent = $5::numeric) AS counted_days
+    FROM (SELECT cloud, max(day) AS newest
+          FROM instance_usage_measured_days
+          WHERE $6::text IS NULL OR cloud = $6
+          GROUP BY cloud) n
+    JOIN instance_usage_measured_days m
+      ON m.cloud = n.cloud AND m.day > n.newest - $3::int AND m.day <= n.newest
+    GROUP BY n.cloud, n.newest
+), candidates AS (
+    SELECT r.cloud, r.project_id, r.resource_id, r.state, r.size,
+           (CASE WHEN jsonb_typeof(r.size->'vcpus') = 'number' THEN r.size->'vcpus' END)::numeric AS vcpus,
+           (CASE WHEN jsonb_typeof(r.size->'ram_gb') = 'number' THEN r.size->'ram_gb' END)::numeric AS ram_gb,
+           w.from_day, w.to_day, w.counted_days
+    FROM windows w
+    JOIN current_resources r ON r.cloud = w.cloud
+    WHERE w.counted_days > 0
+      AND r.platform = $7
+      AND r.resource_type = $8
+      AND r.deleted_at IS NULL
+      AND ($9::text IS NULL OR r.project_id = $9)
+      AND ($10::text IS NULL
+           OR (r.cloud, r.resource_type, r.resource_id) > ($10::text,
+                                                           $8::text,
+                                                           $11::text))
+), load AS (
+    SELECT c.cloud, c.project_id, c.resource_id, c.state, c.size, c.vcpus, c.ram_gb, c.from_day, c.to_day, c.counted_days, u.active_seconds, u.cpu_seconds_above, u.memory_seconds_above, u.peak_vcpus, u.peak_ram_gb
+    FROM candidates c
+    CROSS JOIN LATERAL (
+        SELECT coalesce(sum(d.active_seconds), 0) AS active_seconds,
+               sum(d.cpu_seconds_above) AS cpu_seconds_above,
+               sum(d.memory_seconds_above) AS memory_seconds_above,
+               max(d.peak_vcpus) AS peak_vcpus, max(d.peak_ram_gb) AS peak_ram_gb
+        FROM instance_usage_measured_days m
+        JOIN instance_usage_days d
+          ON d.cloud = m.cloud AND d.day = m.day AND d.resource_id = c.resource_id
+        WHERE m.cloud = c.cloud AND m.day >= c.from_day AND m.day <= c.to_day
+          AND m.load_cpu_percent = $4::numeric
+          AND m.load_memory_percent = $5::numeric
+    ) u
+)
+SELECT cloud, project_id, resource_id, state, size, vcpus, ram_gb,
+       from_day::date AS from_day, to_day::date AS to_day, counted_days::int AS counted_days,
+       active_seconds::bigint AS active_seconds,
+       cpu_seconds_above::numeric AS cpu_seconds_above, memory_seconds_above::numeric AS memory_seconds_above,
+       peak_vcpus::numeric AS peak_vcpus, peak_ram_gb::numeric AS peak_ram_gb
+FROM load
+WHERE cpu_seconds_above > $1::bigint
+   OR memory_seconds_above > $1::bigint
+ORDER BY cloud, resource_id
+LIMIT $2::int
+`
+
+type ListInstanceLoadParams struct {
+	MinSeconds        int64
+	PageSize          pgtype.Int4
+	Days              int32
+	LoadCpuPercent    pgtype.Numeric
+	LoadMemoryPercent pgtype.Numeric
+	Cloud             pgtype.Text
+	Platform          string
+	ResourceType      string
+	ProjectID         pgtype.Text
+	CursorCloud       pgtype.Text
+	CursorResourceID  pgtype.Text
+}
+
+type ListInstanceLoadRow struct {
+	Cloud              string
+	ProjectID          string
+	ResourceID         string
+	State              string
+	Size               []byte
+	Vcpus              pgtype.Numeric
+	RamGb              pgtype.Numeric
+	FromDay            pgtype.Date
+	ToDay              pgtype.Date
+	CountedDays        int32
+	ActiveSeconds      int64
+	CpuSecondsAbove    pgtype.Numeric
+	MemorySecondsAbove pgtype.Numeric
+	PeakVcpus          pgtype.Numeric
+	PeakRamGb          pgtype.Numeric
+}
+
+// The instances the load report lists, a page at a time: the ones whose time
+// above the load thresholds adds up to more than min_seconds over the window.
+// The platform and the resource type come from
+// internal/reporting/instanceusage, and the thresholds and the duration from the
+// caller.
+//
+// The window of a cloud ends with its newest measured day and reaches days days
+// back, as the one of ListInstanceUsageFindings. A counted day is a measured day
+// of the window whose two load thresholds equal the ones of the caller, so a day
+// measured under other thresholds, or without them, adds nothing. A cloud
+// without a counted day lists nothing. A candidate is an instance that is not
+// deleted, in any state.
+//
+// The seconds above are summed over the counted days that hold a value, and are
+// NULL where none does, which is not above anything. The peaks are the busiest
+// hour over the counted days.
+//
+// The day rows are read per candidate, each by its whole primary key, for the
+// reason ListInstanceUsageFindings gives. The cursor is the row comparison
+// ListUnattachedVolumes explains. A NULL page_size reads all.
+func (q *Queries) ListInstanceLoad(ctx context.Context, arg ListInstanceLoadParams) ([]ListInstanceLoadRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceLoad,
+		arg.MinSeconds,
+		arg.PageSize,
+		arg.Days,
+		arg.LoadCpuPercent,
+		arg.LoadMemoryPercent,
+		arg.Cloud,
+		arg.Platform,
+		arg.ResourceType,
+		arg.ProjectID,
+		arg.CursorCloud,
+		arg.CursorResourceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceLoadRow
+	for rows.Next() {
+		var i ListInstanceLoadRow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.ProjectID,
+			&i.ResourceID,
+			&i.State,
+			&i.Size,
+			&i.Vcpus,
+			&i.RamGb,
+			&i.FromDay,
+			&i.ToDay,
+			&i.CountedDays,
+			&i.ActiveSeconds,
+			&i.CpuSecondsAbove,
+			&i.MemorySecondsAbove,
+			&i.PeakVcpus,
+			&i.PeakRamGb,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstanceLoadIO = `-- name: ListInstanceLoadIO :many
+WITH window_of AS (
+    SELECT max(n.day) - $2::int + 1 AS from_day, max(n.day) AS to_day
+    FROM instance_usage_measured_days n
+    WHERE n.cloud = $3
+), ranked AS (
+    SELECT r.cloud, r.project_id, r.resource_id, r.state, r.size, w.from_day, w.to_day, u.mean_disk_bps, u.peak_disk_bps, u.disk_days, u.mean_network_bps, u.peak_network_bps, u.network_days,
+           CASE WHEN $4::text = 'network' THEN u.network_days ELSE u.disk_days END AS measured_days,
+           CASE WHEN $4::text = 'network' THEN u.mean_network_bps ELSE u.mean_disk_bps END AS ranked_by
+    FROM window_of w
+    JOIN current_resources r ON r.cloud = $3
+    CROSS JOIN LATERAL (
+        SELECT avg(d.used_disk_bps) AS mean_disk_bps,
+               max(d.peak_disk_bps) AS peak_disk_bps, count(d.used_disk_bps) AS disk_days,
+               avg(d.used_network_bps) AS mean_network_bps,
+               max(d.peak_network_bps) AS peak_network_bps, count(d.used_network_bps) AS network_days
+        FROM instance_usage_measured_days m
+        JOIN instance_usage_days d
+          ON d.cloud = m.cloud AND d.day = m.day AND d.resource_id = r.resource_id
+        WHERE m.cloud = r.cloud AND m.day >= w.from_day AND m.day <= w.to_day
+    ) u
+    WHERE r.platform = $5
+      AND r.resource_type = $6
+      AND r.project_id = $7
+      AND r.deleted_at IS NULL
+)
+SELECT cloud, project_id, resource_id, state, size,
+       from_day::date AS from_day, to_day::date AS to_day, measured_days::int AS measured_days,
+       mean_disk_bps::numeric AS mean_disk_bps, peak_disk_bps::numeric AS peak_disk_bps,
+       mean_network_bps::numeric AS mean_network_bps, peak_network_bps::numeric AS peak_network_bps
+FROM ranked
+WHERE measured_days > 0
+ORDER BY ranked_by DESC, resource_id
+LIMIT $1::int
+`
+
+type ListInstanceLoadIOParams struct {
+	PageSize     int32
+	Days         int32
+	Cloud        string
+	By           string
+	Platform     string
+	ResourceType string
+	ProjectID    string
+}
+
+type ListInstanceLoadIORow struct {
+	Cloud          string
+	ProjectID      string
+	ResourceID     string
+	State          string
+	Size           []byte
+	FromDay        pgtype.Date
+	ToDay          pgtype.Date
+	MeasuredDays   int32
+	MeanDiskBps    pgtype.Numeric
+	PeakDiskBps    pgtype.Numeric
+	MeanNetworkBps pgtype.Numeric
+	PeakNetworkBps pgtype.Numeric
+}
+
+// The instances of one project ranked by the mean disk or network rate over
+// the window of its cloud, busiest first and then by resource id. Every
+// measured day of the window counts, whatever thresholds it carries. A mean is
+// over the days that hold a value, and an instance without such a day for the
+// rate it is ranked by is left out. The busiest hour of each rate stands beside
+// its mean. The day rows are read per candidate by the primary key.
+func (q *Queries) ListInstanceLoadIO(ctx context.Context, arg ListInstanceLoadIOParams) ([]ListInstanceLoadIORow, error) {
+	rows, err := q.db.Query(ctx, listInstanceLoadIO,
+		arg.PageSize,
+		arg.Days,
+		arg.Cloud,
+		arg.By,
+		arg.Platform,
+		arg.ResourceType,
+		arg.ProjectID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceLoadIORow
+	for rows.Next() {
+		var i ListInstanceLoadIORow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.ProjectID,
+			&i.ResourceID,
+			&i.State,
+			&i.Size,
+			&i.FromDay,
+			&i.ToDay,
+			&i.MeasuredDays,
+			&i.MeanDiskBps,
+			&i.PeakDiskBps,
+			&i.MeanNetworkBps,
+			&i.PeakNetworkBps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstanceLoadNewestDays = `-- name: ListInstanceLoadNewestDays :many
+SELECT d.cloud, d.project_id,
+       sum(d.used_disk_bps)::numeric AS disk_bps, sum(d.used_network_bps)::numeric AS network_bps
+FROM (SELECT cloud, max(day) AS day FROM instance_usage_measured_days GROUP BY cloud) n
+JOIN instance_usage_days d ON d.cloud = n.cloud AND d.day = n.day
+GROUP BY d.cloud, d.project_id
+ORDER BY d.cloud, d.project_id
+`
+
+type ListInstanceLoadNewestDaysRow struct {
+	Cloud      string
+	ProjectID  string
+	DiskBps    pgtype.Numeric
+	NetworkBps pgtype.Numeric
+}
+
+// The mean disk and network rate the instances of each project added up to on
+// the newest measured day of their cloud. A sum adds the instances that have a
+// value, and is NULL where none has. A cloud without an instance on that day
+// has no row.
+func (q *Queries) ListInstanceLoadNewestDays(ctx context.Context) ([]ListInstanceLoadNewestDaysRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceLoadNewestDays)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceLoadNewestDaysRow
+	for rows.Next() {
+		var i ListInstanceLoadNewestDaysRow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.ProjectID,
+			&i.DiskBps,
+			&i.NetworkBps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstanceLoadWindows = `-- name: ListInstanceLoadWindows :many
+SELECT n.cloud, (n.newest - $1::int + 1)::date AS from_day, n.newest::date AS to_day,
+       (count(*) FILTER (WHERE m.load_cpu_percent = $2::numeric
+                           AND m.load_memory_percent = $3::numeric))::int AS counted_days
+FROM (SELECT cloud, max(day) AS newest FROM instance_usage_measured_days GROUP BY cloud) n
+JOIN instance_usage_measured_days m
+  ON m.cloud = n.cloud AND m.day > n.newest - $1::int AND m.day <= n.newest
+GROUP BY n.cloud, n.newest
+ORDER BY n.cloud
+`
+
+type ListInstanceLoadWindowsParams struct {
+	Days              int32
+	LoadCpuPercent    pgtype.Numeric
+	LoadMemoryPercent pgtype.Numeric
+}
+
+type ListInstanceLoadWindowsRow struct {
+	Cloud       string
+	FromDay     pgtype.Date
+	ToDay       pgtype.Date
+	CountedDays int32
+}
+
+// The window of every cloud that has a measured day, as ListInstanceLoad sets
+// it, with the number of its counted days, 0 where no day was measured under
+// the thresholds of the caller.
+func (q *Queries) ListInstanceLoadWindows(ctx context.Context, arg ListInstanceLoadWindowsParams) ([]ListInstanceLoadWindowsRow, error) {
+	rows, err := q.db.Query(ctx, listInstanceLoadWindows, arg.Days, arg.LoadCpuPercent, arg.LoadMemoryPercent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListInstanceLoadWindowsRow
+	for rows.Next() {
+		var i ListInstanceLoadWindowsRow
+		if err := rows.Scan(
+			&i.Cloud,
+			&i.FromDay,
+			&i.ToDay,
+			&i.CountedDays,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listInstanceUsageDueDays = `-- name: ListInstanceUsageDueDays :many
 WITH begun AS (
     SELECT greatest((first_event_at AT TIME ZONE 'UTC')::date, $3::date) AS day,
