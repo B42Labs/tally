@@ -4,8 +4,9 @@
 // expressions read, the quota gauges' reading of an unlimited quota, the
 // deleted filter of the two Fleet Overview count panels, the drift note, the
 // links of the two Unattached Volumes tables, the project list, the pairs of
-// reserved and used capacity and the link of Instance Usage, and the idle
-// filter and the link of Network Usage. Grafana loads
+// reserved and used capacity and the link of Instance Usage, the idle filter
+// and the link of Network Usage, and the limit filters, the project list and
+// the three links of Instance Load. Grafana loads
 // these files at startup and reports a broken one only in its own log, so without this test a
 // truncated file or a renamed datasource reaches a cluster before anyone sees
 // it. The test reads the files from disk and needs no Grafana and no cluster.
@@ -48,6 +49,7 @@ var dashboards = map[string]struct {
 	"unattached-volumes.json":   {uid: "tally-unattached-volumes", variables: []string{"api_base"}},
 	"instance-usage.json":       {uid: "tally-instance-usage", variables: []string{"project_id", "api_base"}},
 	"network-usage.json":        {uid: "tally-network-usage", variables: []string{"project_id", "api_base"}},
+	"instance-load.json":        {uid: "tally-instance-load", variables: []string{"project_id", "api_base"}},
 }
 
 // dashboard is the part of the Grafana model this test asserts over. Every
@@ -488,6 +490,67 @@ func TestNetworkUsage(t *testing.T) {
 			for _, tgt := range targets {
 				if !strings.Contains(tgt.Expr, idle) {
 					t.Errorf("%s target %q carries no %s:\n%s", title, tgt.RefID, idle, tgt.Expr)
+				}
+			}
+		}
+	})
+}
+
+func TestInstanceLoad(t *testing.T) {
+	d := load(t, "instance-load.json")
+	panels := flatten(d.Panels)
+	find := func(t *testing.T, title string) panel {
+		t.Helper()
+
+		i := slices.IndexFunc(panels, func(p panel) bool { return p.Title == title })
+		if i < 0 {
+			t.Fatalf("instance-load.json carries no %s panel", title)
+		}
+		return panels[i]
+	}
+
+	t.Run("links each project table to the instances behind the row", func(t *testing.T) {
+		// The gauges carry sums per project alone, so the link is the way from
+		// a row to the instances behind it. The two I/O tables link to the
+		// ranking by the rate they sum.
+		const project = "?cloud=${__data.fields.cloud}&project_id=${__data.fields.project_id}"
+		for title, link := range map[string]string{
+			"Projects by instances at the limit": "${api_base}/api/v1/reports/instance-load" + project,
+			"Projects by disk I/O":               "${api_base}/api/v1/reports/instance-load/io" + project + "&by=disk",
+			"Projects by network I/O":            "${api_base}/api/v1/reports/instance-load/io" + project + "&by=network",
+		} {
+			links := find(t, title).FieldConfig.Defaults.Links
+			if !slices.ContainsFunc(links, func(l dataLink) bool { return l.URL == link }) {
+				t.Errorf("%s links to %v, want %s", title, links, link)
+			}
+		}
+	})
+
+	t.Run("offers several projects, read off the gauges themselves", func(t *testing.T) {
+		i := slices.IndexFunc(d.Templating.List, func(v templateVar) bool { return v.Name == "project_id" })
+		if i < 0 {
+			t.Fatal("instance-load.json carries no project_id variable")
+		}
+		const query = "label_values(tally_instance_load_instances, project_id)"
+		if v := d.Templating.List[i]; !v.Multi || v.Query != query {
+			t.Errorf("project_id has multi %t and the query %q, want true and %q", v.Multi, v.Query, query)
+		}
+	})
+
+	t.Run("counts an instance at the limit of both under each limit", func(t *testing.T) {
+		// The gauge counts such an instance under both alone, so a panel that
+		// read cpu or memory by itself would miss it.
+		for title, filter := range map[string]string{
+			"At the CPU limit":    `reason=~"cpu|both"`,
+			"At the memory limit": `reason=~"memory|both"`,
+		} {
+			targets := find(t, title).Targets
+			if len(targets) == 0 {
+				t.Errorf("%s carries no query target, so nothing pins its %s filter", title, filter)
+			}
+			for _, tgt := range targets {
+				if !strings.Contains(tgt.Expr, filter) {
+					t.Errorf("%s target %q carries no %s:\n%s", title, tgt.RefID, filter, tgt.Expr)
 				}
 			}
 		}

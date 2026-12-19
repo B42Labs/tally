@@ -11,7 +11,7 @@ import (
 // of files a page states.
 const (
 	realDashboards      = "../../deploy/kubernetes/base/grafana/dashboards"
-	realDashboardsCount = 7
+	realDashboardsCount = 8
 )
 
 // readDashboards returns every provisioned dashboard, keyed by file name, which
