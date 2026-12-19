@@ -1,15 +1,15 @@
 ---
 title: Watch the month in Grafana
-description: Open the dev cluster's Grafana as an anonymous viewer, measure what the instances used, point its seven dashboards at the simulated cloud and the simulated month, and find the one alert the dev stack fires by design.
+description: Open the dev cluster's Grafana as an anonymous viewer, measure what the instances used, point its eight dashboards at the simulated cloud and the simulated month, and find the one alert the dev stack fires by design.
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-16 from commit b1cf1ab with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-16 from commit b1cf1ab with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. The dashboard list, the measured days and the Instance Load step captured on 2026-12-19 from commit b4a3ec8 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Watch the month in Grafana
 
 In this lesson you measure what the simulated instances used of their size,
-open the Grafana the cluster runs, point its seven dashboards at the simulated
+open the Grafana the cluster runs, point its eight dashboards at the simulated
 cloud and at the simulated month, read what each of them shows, and find the
 one alert the dev stack fires by design in vmalert and in Alertmanager.
 
@@ -43,11 +43,11 @@ This lesson takes about 10 minutes.
   ```
 
 - Four of the dashboards read only what lesson 2 wrote, the events and the
-  pushed series. The other three, `Tally / Instance Usage`,
-  `Tally / Network Usage` and `Tally / Unattached Volumes`, read sums the
-  Reporting API takes at its start and then on an interval, two of them priced
-  from the engine's run of lesson 3. The first section below has it take them
-  again.
+  pushed series. The other four, `Tally / Instance Load`,
+  `Tally / Instance Usage`, `Tally / Network Usage` and
+  `Tally / Unattached Volumes`, read sums the Reporting API takes at its start
+  and then on an interval, two of them priced from the engine's run of lesson 3.
+  The first section below has it take them again.
 
 ## Measure what the instances used
 
@@ -69,7 +69,8 @@ This lesson takes about 10 minutes.
    31 lines have to come, one per day, and the counts have to match. A day
    counts every instance that lived on it, so a weekday with many CI runners
    stands above a weekend. For each day the command reads the CPU, memory,
-   network and disk samples and the bytes sent from VictoriaMetrics and stores
+   network and disk samples and the bytes sent from VictoriaMetrics, counts how
+   long each instance was above 90 % of its vCPUs and of its memory, and stores
    one row per instance. `skipped 2026-07-01: too few CPU samples` instead means that the
    store lacks samples of that day, so lesson 2 did not finish.
 
@@ -122,15 +123,15 @@ This lesson takes about 10 minutes.
    [install the Grafana dashboards](/how-to/observability/install-the-grafana-dashboards)
    covers a deployment with logins.
 
-   Go to the folder `Tally`. It carries seven dashboards, `Tally / Fleet
-   Overview`, `Tally / Ingestion Health`, `Tally / Instance Usage`,
-   `Tally / Network Usage`, `Tally / Project Drilldown`,
-   `Tally / Reconciliation Drift` and `Tally / Unattached Volumes`, in the
-   order the folder lists them, and
+   Go to the folder `Tally`. It carries eight dashboards, `Tally / Fleet
+   Overview`, `Tally / Ingestion Health`, `Tally / Instance Load`,
+   `Tally / Instance Usage`, `Tally / Network Usage`,
+   `Tally / Project Drilldown`, `Tally / Reconciliation Drift` and
+   `Tally / Unattached Volumes`, in the order the folder lists them, and
    [Grafana dashboards](/reference/observability/dashboards) names every panel
    and the expression it reads.
 
-3. Read the same seven through the API:
+3. Read the same eight through the API:
 
    ```sh
    curl --cacert tally-ca.crt 'https://grafana.tally.127-0-0-1.nip.io:8443/api/search?type=dash-db' | jq '.[] | {folderTitle, title, uid}'
@@ -139,6 +140,7 @@ This lesson takes about 10 minutes.
    ```json
    {"folderTitle":"Tally","title":"Tally / Fleet Overview","uid":"tally-fleet-overview"}
    {"folderTitle":"Tally","title":"Tally / Ingestion Health","uid":"tally-ingestion-health"}
+   {"folderTitle":"Tally","title":"Tally / Instance Load","uid":"tally-instance-load"}
    {"folderTitle":"Tally","title":"Tally / Instance Usage","uid":"tally-instance-usage"}
    {"folderTitle":"Tally","title":"Tally / Network Usage","uid":"tally-network-usage"}
    {"folderTitle":"Tally","title":"Tally / Project Drilldown","uid":"tally-project-drilldown"}
@@ -147,7 +149,7 @@ This lesson takes about 10 minutes.
    ```
 
    The call carries no credential, so this is the anonymous viewer again. The
-   seven titles and the seven uids have to match. A 401 page in the browser or
+   eight titles and the eight uids have to match. A 401 page in the browser or
    here means anonymous access is off, which is not the dev overlay.
 
 ## Set the cloud and the month
@@ -175,9 +177,9 @@ This lesson takes about 10 minutes.
    Every dashboard file carries `"timezone": "utc"`, so both ranges are read in
    UTC and no time zone setting is needed.
 
-## Read the seven dashboards
+## Read the eight dashboards
 
-The seven read one store from seven angles, and each of them narrows to what the
+The eight read one store from eight angles, and each of them narrows to what the
 `cloud` variable is set to. What you see on them:
 
 - `Tally / Fleet Overview`, the fleet the events built. It counts the resources
@@ -189,6 +191,12 @@ The seven read one store from seven angles, and each of them narrows to what the
   cloud and source, the duplicates dropped and the items rejected, the
   collector's buffer and its oldest buffered event, the projection replays, and
   whether each scrape target answers.
+- `Tally / Instance Load`, the instances that use everything they reserve. It
+  counts the instances above 90 % of their vCPUs or their memory for more than
+  a day of the window, those at each of the two limits, and the days of the
+  window counted, and lists the projects with the most of those instances and
+  the projects whose instances read and write, or send and receive, the most
+  bytes per second.
 - `Tally / Instance Usage`, the instances that use less than they reserve. It
   counts the instances that were idle, that are larger than what they used, and
   that could not be judged, sums what the engine rated of the first two, lists
@@ -213,7 +221,7 @@ The seven read one store from seven angles, and each of them narrows to what the
   time.
 
 Which panels carry a value in this lesson and which stay empty is what the
-seven steps below say, and each of them names the time range its panels need.
+eight steps below say, and each of them names the time range its panels need.
 
 1. `Tally / Fleet Overview`. With `Last 3 hours`, `Resources by type and state`
    shows 36 instances `active`, 15 volumes `available` and 17 `in-use`,
@@ -252,11 +260,40 @@ seven steps below say, and each of them names the time range its panels need.
    simulator still serves its inventory, which that job scrapes over the
    `kind` network. Between simulator runs it and `openstack-collector` read 0.
 
-3. `Tally / Instance Usage`. Set the `Reporting API` textbox to
+3. `Tally / Instance Load`. Set the `Reporting API` textbox to
    `https://api.tally.127-0-0-1.nip.io:8443`, the hostname and port the dev
    overlay publishes the API under. The dashboard ships with the base's
    placeholder `https://api.tally.example.com`, a host that answers nothing.
    Leave `project_id` on All.
+
+   With `Last 3 hours`, `Instances at the limit` is 1, and so are `At the CPU
+   limit` and `At the memory limit`: the one instance is at both. `Counted
+   days` reads 14 for `os-sim`, the whole window, because the days were
+   measured above under the thresholds the Reporting API has. `Newest measured
+   day` shows `2026-08-01 00:00:00`, and `Projects left out` is 0.
+
+   That instance is the one the simulator saturates, an `m1.small` that uses
+   97 % of its vCPU and 95 % of its memory around the clock, so both of its
+   sums are the 14 days whole. `Projects by instances at the limit` lists its
+   project, `34e991db9fc6466f8ca69b43f70fce65`, with 1. The same project
+   leads `Projects by disk I/O` at about 18 MB/s, ahead of
+   `005be5adeef3d87e280d03d9d57c38b4` at about 8.4 MB/s, because the
+   saturated instance reads and writes 8 MiB/s each way. `Projects by network
+   I/O` is led by `005be5adeef3d87e280d03d9d57c38b4` at about 13.8 MB/s: the
+   saturated instance sends no more than the others.
+
+   A row of `Projects by instances at the limit` links to
+   `https://api.tally.127-0-0-1.nip.io:8443/api/v1/reports/instance-load?cloud=os-sim&project_id=34e991db9fc6466f8ca69b43f70fce65`
+   for its project, and the API answers it with the 401 problem document of
+   lesson 1, because a link carries no bearer token. `curl` with the token of
+   lesson 1 lists the saturated instance from the same URL, with
+   `cpu_seconds_above` and `memory_seconds_above` at 1209600. The link of a
+   row of `Projects by disk I/O` ranks the instances of its project by disk,
+   the saturated one first at 16777216 bytes per second.
+
+4. `Tally / Instance Usage`. Set its `Reporting API` textbox to
+   `https://api.tally.127-0-0-1.nip.io:8443`, as on Instance Load. Leave
+   `project_id` on All.
 
    With `Last 3 hours`, `Idle instances` is 3, `Oversized instances` 3 and
    `Unmeasured instances` 15. `Rated cost of idle and oversized instances`
@@ -284,12 +321,11 @@ seven steps below say, and each of them names the time range its panels need.
 
    A row of the table links to
    `https://api.tally.127-0-0-1.nip.io:8443/api/v1/reports/instance-usage?cloud=os-sim&project_id=d5a8024946ddf673277b9e2490643a2c`
-   for its project, and the API answers it with the 401 problem document of
-   lesson 1, because a link carries no bearer token. `curl` with the token of
-   lesson 1 lists the one idle and the two oversized instances of that project
-   from the same URL.
+   for its project, which answers 401 for the reason the link of Instance Load
+   does. `curl` with the token of lesson 1 lists the one idle and the two
+   oversized instances of that project from the same URL.
 
-4. `Tally / Network Usage`. With `Last 3 hours`, `Sent bytes per project` and
+5. `Tally / Network Usage`. With `Last 3 hours`, `Sent bytes per project` and
    `Sent bytes per cloud` draw what the instances sent on the 31st of July, and
    `Newest measured day` shows `2026-08-01 00:00:00`, as on Instance Usage.
    Only these three carry what the month did. `Floating IPs`, `Routers`,
@@ -301,7 +337,7 @@ seven steps below say, and each of them names the time range its panels need.
    [Report network usage](/how-to/observability/report-network-usage) runs one
    against a simulated month.
 
-5. `Tally / Project Drilldown`. Set its `Reporting API` textbox to
+6. `Tally / Project Drilldown`. Set its `Reporting API` textbox to
    `https://api.tally.127-0-0-1.nip.io:8443`, as on Instance Usage.
    Pick `005be5adeef3d87e280d03d9d57c38b4` in the `project_id` variable, one of
    the six ids and the Gardener tenant with the largest statement of lesson 3.
@@ -313,17 +349,17 @@ seven steps below say, and each of them names the time range its panels need.
    With `Last 3 hours`, `Recent lifecycle activity` shows the ingest spike
    split by event type. Its link `Event content (Reporting API)` opens
    `https://api.tally.127-0-0-1.nip.io:8443/api/v1/events?project_id=005be5adeef3d87e280d03d9d57c38b4`
-   in a new tab, which answers 401 for the reason the link of Instance Usage
+   in a new tab, which answers 401 for the reason the link of Instance Load
    does. `curl` with the token of lesson 1 reads the project's events from the
    same URL.
 
-6. `Tally / Reconciliation Drift`. Every query panel is empty (`No data`),
+7. `Tally / Reconciliation Drift`. Every query panel is empty (`No data`),
    because no sync ran in this track, and the `Drift interpretation` text panel
    says how to read them once one does.
    [Reconcile the simulated cloud](/how-to/simulator/reconcile-the-simulated-cloud)
    runs that loop against this same stack.
 
-7. `Tally / Unattached Volumes`. Set its `Reporting API` textbox to
+8. `Tally / Unattached Volumes`. Set its `Reporting API` textbox to
    `https://api.tally.127-0-0-1.nip.io:8443`, as on Instance Usage.
 
    With `Last 3 hours`, `Unattached volumes` is 15, the 15 volumes `available`
@@ -340,7 +376,7 @@ seven steps below say, and each of them names the time range its panels need.
    stops there. A row of either table links to
    `https://api.tally.127-0-0-1.nip.io:8443/api/v1/reports/unattached-volumes?cloud=os-sim&project_id=005be5adeef3d87e280d03d9d57c38b4`
    for its project, which answers 401 for the reason the link of Instance
-   Usage does. `curl` with the token of lesson 1 lists the 12 volumes of
+   Load does. `curl` with the token of lesson 1 lists the 12 volumes of
    that tenant from the same URL, each with `cost_through`
    `2026-08-01T00:00:00Z`.
 
