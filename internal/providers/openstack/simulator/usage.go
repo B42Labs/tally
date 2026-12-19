@@ -41,27 +41,32 @@ type usageProfile struct {
 	steady        bool
 }
 
-// The three profiles. They are told apart by the default CPU, memory and disk
+// The four profiles. They are told apart by the default CPU, memory and disk
 // thresholds of the instance usage report: idle lies below the idle ones,
 // oversized below the oversized ones with a disk that is busy, and normal above
-// them all. The network of TrafficOf is the same for the three.
+// them all. saturated lies above the default load thresholds of the instance
+// load report around the clock, and its disk is the busiest. The network of
+// TrafficOf is the same for the four.
 var (
 	idleUsage      = usageProfile{cpuPercent: 2, memoryPercent: 20, diskBPS: 1 << 10, steady: true}
 	oversizedUsage = usageProfile{cpuPercent: 15, memoryPercent: 30, diskBPS: 1 << 20}
 	normalUsage    = usageProfile{cpuPercent: 75, memoryPercent: 70, diskBPS: 1 << 20}
+	saturatedUsage = usageProfile{cpuPercent: 97, memoryPercent: 95, diskBPS: 8 << 20, steady: true}
 )
 
 // usageProfiles is the order the classic instances that live to the end of the
-// month take the profiles in.
-var usageProfiles = []usageProfile{idleUsage, oversizedUsage, normalUsage}
+// month take the profiles in. The turn is six long, so every instance that is
+// idle or oversized in a turn of the first three stays so, and every second one
+// that would be normal is saturated.
+var usageProfiles = []usageProfile{idleUsage, oversizedUsage, normalUsage, idleUsage, oversizedUsage, saturatedUsage}
 
 // UsageOf places the CPU, memory and disk samples of a month on the grid
 // TrafficOf places its counters on, ordered the same way: by instant, then by
 // name and resource id.
 //
-// The classic instances that live to the end of the month take the three
-// profiles in turn, in the order of the oracle, and every other instance is
-// normal. No random stream is drawn, so a month whose usage was placed renders
+// The classic instances that live to the end of the month take the profiles of
+// usageProfiles in turn, in the order of the oracle, and every other instance
+// is normal. No random stream is drawn, so a month whose usage was placed renders
 // the notifications, the oracle and the traffic of one whose usage was not.
 //
 // The counters accrue only while the instance is active and stay flat through
