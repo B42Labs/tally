@@ -148,6 +148,10 @@ func TestLoadAppliesDefaults(t *testing.T) {
 		t.Errorf("the oversized thresholds = %g, %g, want 30, 50",
 			cfg.InstanceOversizedCPUPercent, cfg.InstanceOversizedMemoryPercent)
 	}
+	if cfg.InstanceLoadCPUPercent != 90 || cfg.InstanceLoadMemoryPercent != 90 || cfg.InstanceLoadMinSeconds != 86400 {
+		t.Errorf("the load settings = %g, %g, %d, want 90, 90, 86400",
+			cfg.InstanceLoadCPUPercent, cfg.InstanceLoadMemoryPercent, cfg.InstanceLoadMinSeconds)
+	}
 	if err := cfg.ValidateServer(); err != nil {
 		t.Errorf("ValidateServer() error = %v, want nil", err)
 	}
@@ -436,6 +440,9 @@ func TestLoadBoundsTheInstanceUsageSettings(t *testing.T) {
 	outside := map[string]string{
 		"-0.5": "must not be negative", "100.5": "must be at most 100", "NaN": "must be a finite number",
 	}
+	loadOutside := map[string]string{
+		"-1": "must not be negative", "101": "must be at most 100", "NaN": "must be a finite number",
+	}
 	rates := []string{"0", "2097152", "1e12"}
 	outsideRate := map[string]string{
 		"-1": "must not be negative", "NaN": "must be a finite number", "Inf": "must be a finite number",
@@ -481,6 +488,19 @@ func TestLoadBoundsTheInstanceUsageSettings(t *testing.T) {
 		{
 			prefix + "OVERSIZED_MEMORY_PERCENT", func(c config.Config) float64 { return c.InstanceOversizedMemoryPercent },
 			percent, outside,
+		},
+		{
+			prefix + "LOAD_CPU_PERCENT", func(c config.Config) float64 { return c.InstanceLoadCPUPercent },
+			[]string{"0", "97.5", "100"}, loadOutside,
+		},
+		{
+			prefix + "LOAD_MEMORY_PERCENT", func(c config.Config) float64 { return c.InstanceLoadMemoryPercent },
+			[]string{"0", "97.5", "100"}, loadOutside,
+		},
+		{
+			prefix + "LOAD_MIN_S", func(c config.Config) float64 { return float64(c.InstanceLoadMinSeconds) },
+			[]string{"0", "7776000"},
+			map[string]string{"-1": "must not be negative", "7776001": "must be at most 7776000"},
 		},
 	} {
 		for _, value := range tc.loads {

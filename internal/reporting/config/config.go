@@ -60,6 +60,9 @@ const (
 	envIdleDisk           = "TALLY_REPORTING_INSTANCE_IDLE_DISK_BPS"
 	envOversizedCPU       = "TALLY_REPORTING_INSTANCE_OVERSIZED_CPU_PERCENT"
 	envOversizedMemory    = "TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT"
+	envLoadCPU            = "TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT"
+	envLoadMemory         = "TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT"
+	envLoadMinSeconds     = "TALLY_REPORTING_INSTANCE_LOAD_MIN_S"
 	envNetworkIdleDays    = "TALLY_REPORTING_NETWORK_IDLE_DAYS"
 	envNetworkRefresh     = "TALLY_REPORTING_NETWORK_REFRESH_S"
 )
@@ -104,6 +107,9 @@ var EnvNames = []string{
 	envIdleDisk,
 	envOversizedCPU,
 	envOversizedMemory,
+	envLoadCPU,
+	envLoadMemory,
+	envLoadMinSeconds,
 	envNetworkIdleDays,
 	envNetworkRefresh,
 }
@@ -140,6 +146,10 @@ const (
 	minInstanceUsageRetentionDays = 90
 	maxInstanceUsageRetentionDays = 3650
 )
+
+// maxInstanceLoadSeconds caps TALLY_REPORTING_INSTANCE_LOAD_MIN_S at the
+// longest window, in seconds: no instance spends more time above a threshold.
+const maxInstanceLoadSeconds = maxInstanceUsageDays * 86400
 
 // logLevels maps the accepted values of TALLY_LOG_LEVEL to their slog level.
 // The match is exact: a lower-case "info" is a typo, and silently accepting it
@@ -327,6 +337,26 @@ type Config struct {
 	// is not idle has to stay below in its busiest hour to be oversized. It must
 	// be between 0 and 100.
 	InstanceOversizedMemoryPercent float64 `env:"TALLY_REPORTING_INSTANCE_OVERSIZED_MEMORY_PERCENT" envDefault:"50"`
+	// InstanceLoadCPUPercent is the share of its vCPUs an instance's CPU has to
+	// be above at a five-minute step for the step to count as time at the
+	// limit, against the smallest size it had on the day. It is counted when a
+	// day is measured and stored with the day, and the instance load report
+	// counts only the days measured under the value it has now. After a change,
+	// tally-reporting-admin measure-instance-usage counts the earlier days
+	// again. It must be between 0 and 100.
+	InstanceLoadCPUPercent float64 `env:"TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT" envDefault:"90"`
+	// InstanceLoadMemoryPercent is the share of its memory an instance's memory
+	// has to be above at a five-minute step for the step to count as time at the
+	// limit, counted and stored as InstanceLoadCPUPercent is. It must be between
+	// 0 and 100.
+	InstanceLoadMemoryPercent float64 `env:"TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT" envDefault:"90"`
+	// InstanceLoadMinSeconds is how long, in seconds, an instance's time above
+	// one of the two load thresholds has to add up to over the counted days of
+	// the window for the instance load report to list it. The list and the
+	// project sums of the report apply it to a request that names no
+	// min_seconds, and the instance load gauges count under it. It must be
+	// between 0 and 7776000, the longest window.
+	InstanceLoadMinSeconds int `env:"TALLY_REPORTING_INSTANCE_LOAD_MIN_S" envDefault:"86400"`
 	// NetworkIdleDays is how many days a floating IP or router has to be
 	// unbound, or bound without traffic, before the network usage report
 	// calls it idle. The three report operations apply it to a request that
@@ -486,6 +516,8 @@ func (c Config) checkInstanceUsage() error {
 		{envIdleDisk, c.InstanceIdleDiskBPS, false},
 		{envOversizedCPU, c.InstanceOversizedCPUPercent, true},
 		{envOversizedMemory, c.InstanceOversizedMemoryPercent, true},
+		{envLoadCPU, c.InstanceLoadCPUPercent, true},
+		{envLoadMemory, c.InstanceLoadMemoryPercent, true},
 	} {
 		if math.IsNaN(threshold.value) || math.IsInf(threshold.value, 0) {
 			return fmt.Errorf("%s: %g must be a finite number", threshold.name, threshold.value)
@@ -496,6 +528,13 @@ func (c Config) checkInstanceUsage() error {
 		if threshold.percent && threshold.value > 100 {
 			return fmt.Errorf("%s: %g must be at most 100", threshold.name, threshold.value)
 		}
+	}
+	if c.InstanceLoadMinSeconds < 0 {
+		return fmt.Errorf("%s: %d must not be negative", envLoadMinSeconds, c.InstanceLoadMinSeconds)
+	}
+	if c.InstanceLoadMinSeconds > maxInstanceLoadSeconds {
+		return fmt.Errorf("%s: %d must be at most %d", envLoadMinSeconds, c.InstanceLoadMinSeconds,
+			maxInstanceLoadSeconds)
 	}
 	return nil
 }
