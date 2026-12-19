@@ -67,13 +67,17 @@ it, because its placeholders take identities from ingested event data.
 
 ## What the expressions are wrapped in
 
-The measurement of a day that ends at the instant E runs eight instant queries
-at E, seven for a file without `egress`. `Q` stands for one of the expressions:
+The measurement of a day that ends at the instant E runs twelve instant
+queries at E, eleven for a file without `egress`, and one more for every
+distinct size of the day that has an instance above its load bound. `Q` stands
+for one of the expressions and `B` for a bound:
 
 | Value | Query |
 | --- | --- |
-| mean of `cpu`, `memory` and `egress` over the day | `sum_over_time((Q)[1d:5m]) / 288` |
+| mean of `cpu`, `memory`, `network`, `disk` and `egress` over the day | `sum_over_time((Q)[1d:5m]) / 288` |
 | busiest hour of `cpu`, `memory`, `network` and `disk` | `max_over_time(avg_over_time((Q)[1h:5m])[23h30m:1h])` |
+| highest step of `cpu` and `memory` | `max_over_time((Q)[1d:5m])` |
+| steps of `cpu` or `memory` above a bound | `count_over_time(((Q) > B)[1d:5m])` |
 | samples of `cpu` | `count_over_time((Q)[1d:5m])` |
 
 `288` is the number of five-minute steps in a day, so a step without a sample
@@ -81,6 +85,17 @@ counts as zero in the mean. `[23h30m:1h]` selects the 24 hours that end inside
 the day, and not the one that ends at its start. The sent bytes of a day are the
 mean of `egress` times 86400, rounded to whole bytes, and 0 for an instance that
 was never active that day.
+
+The bound of an instance is the smallest size it had on the day, in vCPUs or in
+GiB, times `TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT` or
+`TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT` divided by 100. The size is in
+the history of the instance and not in the metrics store, so the highest step
+tells which instances went above their bound, and the steps above are counted
+once per distinct size among them, the smallest first. A value equal to the
+bound is not above it. The steps above times 300, at most the active seconds of
+the day, are the time the instance ran at the limit of its size that day. The
+`cpu` expression of the embedded file is a 15-minute rate, so a burst shorter
+than that reads lower than it was.
 
 ## The embedded file
 

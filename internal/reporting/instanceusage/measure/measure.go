@@ -1,7 +1,9 @@
 // Package measure stores what each OpenStack instance reserved and used on one
 // UTC day. The seconds and the reserved capacity come from the folded history
 // of the instance, the used capacity from VictoriaMetrics, through the
-// expressions package instanceusage loads.
+// expressions package instanceusage loads. A Measurer given load thresholds
+// also counts how long the CPU and the memory of each instance were above a
+// share of the smallest size it had on the day.
 //
 // It is a package of its own because it imports projection, and projection
 // imports metrics, whose gauges read package instanceusage.
@@ -12,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -82,14 +85,42 @@ type Measurer struct {
 	store   *store.Store
 	vm      Vectors
 	queries instanceusage.Queries
+	// load is the two thresholds the time above them is counted under, nil for
+	// a Measurer that counts nothing. loadErr says that WithLoad was given one
+	// that is no number.
+	load    *loadPercents
+	loadErr error
 	// last is the cloud the previous pass ended on.
 	last string
 }
+
+// loadPercents are the load thresholds as decimals.
+type loadPercents struct{ cpu, memory decimal.Decimal }
 
 // New builds a Measurer that reads the instances and their history from s, runs
 // q against vm, and writes the days to s.
 func New(s *store.Store, vm Vectors, q instanceusage.Queries) *Measurer {
 	return &Measurer{store: s, vm: vm, queries: q}
+}
+
+// WithLoad has the Measurer count, per instance and day, the seconds on which
+// its CPU and its memory were above the thresholds, and store the thresholds
+// with each day it records. A threshold that is no finite number fails every
+// later call before it sends a query.
+func (m *Measurer) WithLoad(t instanceusage.LoadThresholds) *Measurer {
+	var percents [2]decimal.Decimal
+	for i, p := range []float64{t.CPUPercent, t.MemoryPercent} {
+		// The shortest text that reads back as the float is what the operator
+		// wrote, so the stored threshold compares equal to the one of a request.
+		percent, err := decimal.NewFromString(strconv.FormatFloat(p, 'f', -1, 64))
+		if err != nil {
+			m.loadErr = fmt.Errorf("reading the load thresholds: %w", err)
+			return m
+		}
+		percents[i] = percent
+	}
+	m.load = &loadPercents{cpu: percents[0], memory: percents[1]}
+	return m
 }
 
 // Days measures every UTC day of [from, to) for one cloud, oldest first. from
@@ -119,6 +150,9 @@ func (m *Measurer) Days(ctx context.Context, cloud string, from, to time.Time, r
 func (m *Measurer) days(
 	ctx context.Context, cloud string, from, to time.Time, replace bool, deadline time.Time,
 ) ([]Day, error) {
+	if m.loadErr != nil {
+		return nil, m.loadErr
+	}
 	exprs, err := render(m.queries, cloud)
 	if err != nil {
 		return nil, err
@@ -249,12 +283,13 @@ func (m *Measurer) chunk(
 		result := Day{Cloud: cloud, Day: day, Instances: len(alive[i].instances)}
 		var used usedCapacity
 		if len(samples[i]) > 0 {
-			if used, err = m.used(ctx, exprs, day); err != nil {
+			if used, err = m.used(ctx, exprs, day, alive[i].instances); err != nil {
 				return done, err
 			}
 			used.samples = samples[i]
 		}
 		used.measuresEgress = exprs.Egress != ""
+		used.countsLoad = m.load != nil
 
 		if result.Measured, err = m.write(ctx, cloud, due[i], alive[i].instances, used, replace); err != nil {
 			return done, err
@@ -269,17 +304,24 @@ func (m *Measurer) chunk(
 // usedCapacity is what the metrics store answered for one day: per value the
 // text of each instance's sample, by instance id.
 type usedCapacity struct {
-	samples                                   map[string]string
-	meanVCPUs, meanRAM, meanEgress            map[string]string
-	peakVCPUs, peakRAM, peakNetwork, peakDisk map[string]string
-	// measuresEgress says that the deployment has an egress expression. It is set
-	// for a day without a sample as well.
-	measuresEgress bool
+	samples                                               map[string]string
+	meanVCPUs, meanRAM, meanNetwork, meanDisk, meanEgress map[string]string
+	peakVCPUs, peakRAM, peakNetwork, peakDisk             map[string]string
+	// cpuAbove and memoryAbove are the seconds above the load thresholds of the
+	// instances that have a value.
+	cpuAbove, memoryAbove map[string]int64
+	// measuresEgress says that the deployment has an egress expression, and
+	// countsLoad that the Measurer has load thresholds. Both are set for a day
+	// without a sample as well.
+	measuresEgress, countsLoad bool
 }
 
 // used reads the vectors of one day beside the sample count. The egress is read
-// only where the deployment has an expression for it.
-func (m *Measurer) used(ctx context.Context, exprs instanceusage.Queries, day time.Time) (usedCapacity, error) {
+// only where the deployment has an expression for it, and the time above the
+// load thresholds only where the Measurer has them.
+func (m *Measurer) used(
+	ctx context.Context, exprs instanceusage.Queries, day time.Time, instances []instanceDay,
+) (usedCapacity, error) {
 	var used usedCapacity
 	type query struct {
 		key, expr string
@@ -288,6 +330,8 @@ func (m *Measurer) used(ctx context.Context, exprs instanceusage.Queries, day ti
 	queries := []query{
 		{"cpu", meanOver(exprs.CPU), &used.meanVCPUs},
 		{"memory", meanOver(exprs.Memory), &used.meanRAM},
+		{"network", meanOver(exprs.Network), &used.meanNetwork},
+		{"disk", meanOver(exprs.Disk), &used.meanDisk},
 		{"cpu", busiestHour(exprs.CPU), &used.peakVCPUs},
 		{"memory", busiestHour(exprs.Memory), &used.peakRAM},
 		{"network", busiestHour(exprs.Network), &used.peakNetwork},
@@ -303,7 +347,87 @@ func (m *Measurer) used(ctx context.Context, exprs instanceusage.Queries, day ti
 		}
 		*query.values = values
 	}
+	if m.load == nil {
+		return used, nil
+	}
+	var err error
+	if used.cpuAbove, err = m.secondsAbove(ctx, "cpu", exprs.CPU, day, instances,
+		func(d instanceDay) decimal.Decimal { return d.smallestVCPUs }, m.load.cpu); err != nil {
+		return usedCapacity{}, err
+	}
+	if used.memoryAbove, err = m.secondsAbove(ctx, "memory", exprs.Memory, day, instances,
+		func(d instanceDay) decimal.Decimal { return d.smallestRAMGB }, m.load.memory); err != nil {
+		return usedCapacity{}, err
+	}
 	return used, nil
+}
+
+// secondsAbove counts, per instance that was active on the day, the seconds on
+// which the expression was above percent of its size of the day, which size
+// reads. The size is in the history and not in the metrics store, so no single
+// query compares each instance with its own bound. One query reads the highest
+// step of every instance, and an instance that never went above its bound
+// spent no time above it. The others are counted by one query per distinct
+// size, smallest first.
+//
+// An instance that was never active is left out, and so is one without a size
+// of the day or without a highest step that is a number: the first spent no
+// time above, and the time of the others is not known.
+func (m *Measurer) secondsAbove(
+	ctx context.Context, key, expr string, day time.Time, instances []instanceDay,
+	size func(instanceDay) decimal.Decimal, percent decimal.Decimal,
+) (map[string]int64, error) {
+	highest, err := m.vector(ctx, key, highestOver(expr), day)
+	if err != nil {
+		return nil, err
+	}
+	seconds := map[string]int64{}
+	var above []instanceDay
+	for _, d := range instances {
+		if d.activeSeconds == 0 || !size(d).IsPositive() {
+			continue
+		}
+		value, err := decimal.NewFromString(highest[d.resourceID])
+		if err != nil {
+			continue
+		}
+		if value.GreaterThan(boundOf(size(d), percent)) {
+			above = append(above, d)
+			continue
+		}
+		seconds[d.resourceID] = 0
+	}
+
+	slices.SortStableFunc(above, func(a, b instanceDay) int { return size(a).Cmp(size(b)) })
+	for len(above) > 0 {
+		of := size(above[0])
+		n := slices.IndexFunc(above, func(d instanceDay) bool { return !size(d).Equal(of) })
+		if n < 0 {
+			// Every instance left has this size.
+			n = len(above)
+		}
+		steps, err := m.vector(ctx, key, stepsAbove(expr, boundOf(of, percent)), day)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range above[:n] {
+			text, ok := steps[d.resourceID]
+			if !ok {
+				seconds[d.resourceID] = 0
+				continue
+			}
+			if count, err := decimal.NewFromString(text); err == nil {
+				seconds[d.resourceID] = min(count.IntPart()*sampleSeconds, d.activeSeconds)
+			}
+		}
+		above = above[n:]
+	}
+	return seconds, nil
+}
+
+// boundOf is percent of a size, the value a step has to be above to count.
+func boundOf(size, percent decimal.Decimal) decimal.Decimal {
+	return size.Mul(percent).Shift(-2)
 }
 
 // outage reports whether the metrics pipeline was down for too much of the day
@@ -351,11 +475,14 @@ func (m *Measurer) vector(ctx context.Context, key, expr string, day time.Time) 
 	return values, nil
 }
 
-// The four forms a query is run in. The mean divides by the steps of a day, so
+// The six forms a query is run in. The mean divides by the steps of a day, so
 // a step without a sample counts as zero. The range of the busiest hour selects
 // the 24 hours that end inside the day, and not the one that ends at its start.
 // The samples are counted per instance, and the steps are the ones on which any
-// instance has a sample.
+// instance has a sample. The highest step is the largest value of an instance
+// at any step of the day, and the steps above a bound are counted per instance,
+// where a value equal to the bound is not above it. An instance that never went
+// above the bound is not in the vector.
 
 func meanOver(expr string) string {
 	return fmt.Sprintf("sum_over_time((%s)[1d:%dm]) / %d", expr, sampleMinutes, daySteps)
@@ -371,6 +498,16 @@ func samplesOver(expr string) string {
 
 func stepsOver(expr string) string {
 	return fmt.Sprintf("count_over_time((count(%s))[1d:%dm])", expr, sampleMinutes)
+}
+
+func highestOver(expr string) string {
+	return fmt.Sprintf("max_over_time((%s)[1d:%dm])", expr, sampleMinutes)
+}
+
+// stepsAbove formats the bound from a decimal, so no text of an event reaches
+// the query.
+func stepsAbove(expr string, bound decimal.Decimal) string {
+	return fmt.Sprintf("count_over_time(((%s) > %s)[1d:%dm])", expr, bound.String(), sampleMinutes)
 }
 
 // render substitutes the cloud into the expressions. A missing egress stays
@@ -606,7 +743,8 @@ func smallerSize(a, b decimal.Decimal) decimal.Decimal {
 // write records one day in one transaction and reports whether it did. It does
 // not when the day is recorded already with as many known instances: of two
 // processes measuring one day, the second waits for the first to commit and then
-// writes nothing.
+// writes nothing. The day carries the load thresholds of the Measurer, or NULL
+// without them.
 func (m *Measurer) write(
 	ctx context.Context, cloud string, due sqlcgen.ListInstanceUsageDueDaysRow, instances []instanceDay,
 	used usedCapacity, replace bool,
@@ -625,9 +763,13 @@ func (m *Measurer) write(
 		}); err != nil {
 			return err
 		}
-		inserted, err := q.InsertInstanceUsageMeasuredDay(ctx, sqlcgen.InsertInstanceUsageMeasuredDayParams{
+		measured := sqlcgen.InsertInstanceUsageMeasuredDayParams{
 			Cloud: cloud, Day: due.Day, Instances: int32(len(rows)), KnownInstances: due.KnownInstances,
-		})
+		}
+		if m.load != nil {
+			measured.LoadCpuPercent, measured.LoadMemoryPercent = numeric(m.load.cpu), numeric(m.load.memory)
+		}
+		inserted, err := q.InsertInstanceUsageMeasuredDay(ctx, measured)
 		if err != nil || inserted == 0 {
 			return err
 		}
@@ -668,6 +810,8 @@ func rowOf(cloud string, day time.Time, d instanceDay, used usedCapacity) sqlcge
 	}{
 		{&row.UsedVcpus, used.meanVCPUs},
 		{&row.UsedRamGb, used.meanRAM},
+		{&row.UsedNetworkBps, used.meanNetwork},
+		{&row.UsedDiskBps, used.meanDisk},
 		{&row.PeakVcpus, used.peakVCPUs},
 		{&row.PeakRamGb, used.peakRAM},
 		{&row.PeakNetworkBps, used.peakNetwork},
@@ -685,7 +829,22 @@ func rowOf(cloud string, day time.Time, d instanceDay, used usedCapacity) sqlcge
 	if used.measuresEgress {
 		row.SentBytes = sentBytes(d, used)
 	}
+	if used.countsLoad {
+		row.CpuSecondsAbove = secondsAboveOf(d, used.cpuAbove)
+		row.MemorySecondsAbove = secondsAboveOf(d, used.memoryAbove)
+	}
 	return row
+}
+
+// secondsAboveOf is the time an instance spent above a load threshold on the
+// day: 0 for an instance that was never active, and NULL where it is not
+// known.
+func secondsAboveOf(d instanceDay, above map[string]int64) pgtype.Int4 {
+	if d.activeSeconds == 0 {
+		return pgtype.Int4{Valid: true}
+	}
+	seconds, ok := above[d.resourceID]
+	return pgtype.Int4{Int32: int32(seconds), Valid: ok}
 }
 
 // sentBytes is how many bytes an instance sent on the day, rounded to whole

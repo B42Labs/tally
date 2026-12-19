@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -84,8 +86,8 @@ type held struct {
 }
 
 // fakeStore answers the queries of the measurement from the steps it holds. It
-// evaluates the three functions an expression is wrapped in, so a stored value
-// is computed from samples the way VictoriaMetrics computes it.
+// evaluates the functions an expression is wrapped in, so a stored value is
+// computed from samples the way VictoriaMetrics computes it.
 type fakeStore struct {
 	// on is what the store holds of the day that starts at an instant.
 	on func(day time.Time) held
@@ -132,6 +134,27 @@ func (f *fakeStore) QueryVector(_ context.Context, expr string, at time.Time) ([
 		return []counters.Series{{Value: text}}, nil
 	}
 
+	// The steps above a bound are counted per instance, and an instance with
+	// none is not in the vector.
+	if inner, ok := strings.CutPrefix(expr, "count_over_time((("); ok {
+		bound := decimal.RequireFromString(inner[strings.LastIndex(inner, " > ")+3 : len(inner)-len(")[1d:5m])")])
+		series := []counters.Series{}
+		for id, value := range values {
+			count := 0
+			for step := range daySteps {
+				if number, err := decimal.NewFromString(value(step)); err == nil && number.GreaterThan(bound) {
+					count++
+				}
+			}
+			if count > 0 {
+				series = append(series, counters.Series{
+					Labels: map[string]string{instanceusage.InstanceLabel: id}, Value: fmt.Sprint(count),
+				})
+			}
+		}
+		return series, nil
+	}
+
 	series := []counters.Series{}
 	for id, value := range values {
 		text, ok := evaluate(expr, value)
@@ -158,7 +181,7 @@ func (f *fakeStore) queried() []string {
 // samples. It reports false where the day holds none.
 func evaluate(expr string, value steps) (string, bool) {
 	count, sum := 0, decimal.Zero
-	var busiest *decimal.Decimal
+	var busiest, highest *decimal.Decimal
 	for hour := range 24 {
 		hourCount, hourSum := 0, decimal.Zero
 		for step := hour * 12; step < (hour+1)*12; step++ {
@@ -173,6 +196,9 @@ func evaluate(expr string, value steps) (string, bool) {
 			}
 			hourCount++
 			hourSum = hourSum.Add(number)
+			if highest == nil || number.GreaterThan(*highest) {
+				highest = &number
+			}
 		}
 		sum = sum.Add(hourSum)
 		if hourCount > 0 {
@@ -192,10 +218,16 @@ func evaluate(expr string, value steps) (string, bool) {
 		return sum.Div(decimal.NewFromInt(daySteps)).String(), true
 	case strings.HasPrefix(expr, "max_over_time(avg_over_time((") && strings.HasSuffix(expr, ")[1h:5m])[23h30m:1h])"):
 		return busiest.String(), true
+	case strings.HasPrefix(expr, "max_over_time((") && strings.HasSuffix(expr, ")[1d:5m])"):
+		return highest.String(), true
 	default:
 		panic("the fake store cannot evaluate " + expr)
 	}
 }
+
+// busiestDisk is how the query of the busiest hour of the disk begins, the last
+// query of a day without an egress or load thresholds.
+const busiestDisk = "max_over_time(avg_over_time((disk{"
 
 // holding is a store that holds the same samples on every day.
 func holding(h held) *fakeStore {
@@ -670,7 +702,7 @@ func TestDays(t *testing.T) {
 		ready.Add(2)
 		vm := holding(everywhere("1", "i-1"))
 		vm.before = func(expr string) error {
-			if strings.Contains(expr, "disk{") {
+			if strings.HasPrefix(expr, busiestDisk) {
 				ready.Done()
 				ready.Wait()
 			}
@@ -706,7 +738,7 @@ func TestDays(t *testing.T) {
 		var ready sync.WaitGroup
 		ready.Add(2)
 		vm.before = func(expr string) error {
-			if strings.Contains(expr, "disk{") {
+			if strings.HasPrefix(expr, busiestDisk) {
 				ready.Done()
 				ready.Wait()
 			}
@@ -754,7 +786,7 @@ func TestDays(t *testing.T) {
 		disk := 0
 		vm := holding(everywhere("1", "i-1"))
 		vm.before = func(expr string) error {
-			if strings.Contains(expr, "disk{") {
+			if strings.HasPrefix(expr, busiestDisk) {
 				if disk++; disk == 2 {
 					return down
 				}
@@ -884,8 +916,8 @@ func TestDaysSentBytes(t *testing.T) {
 			"active p-1 86400 0 86400 reserved 2 4 used 1 1 peak 1 1 1 1",
 			"stopped p-1 0 86400 86400 reserved 2 4 used 0 0 peak 0 0 0 0",
 		})
-		if got := len(vm.queried()); got != 7 {
-			t.Errorf("queries of the day = %d, want the seven without an egress", got)
+		if got := len(vm.queried()); got != 9 {
+			t.Errorf("queries of the day = %d, want the nine without an egress", got)
 		}
 	})
 
@@ -909,6 +941,252 @@ func TestDaysSentBytes(t *testing.T) {
 	})
 }
 
+// defaultLoad is the load thresholds a deployment has by default.
+var defaultLoad = instanceusage.LoadThresholds{CPUPercent: 90, MemoryPercent: 90}
+
+// forHours is one value for the first hours of the day and another after them.
+func forHours(hours int, value, after string) steps {
+	return func(step int) string {
+		if step < hours*12 {
+			return value
+		}
+		return after
+	}
+}
+
+// TestDaysLoad covers the time above the load thresholds and the mean rates.
+func TestDaysLoad(t *testing.T) {
+	db := storetest.NewDB(t)
+	noon := day.Add(12 * time.Hour)
+
+	// loads renders the load columns of the day, one line per instance.
+	loads := func(t *testing.T, cloud string) []string {
+		t.Helper()
+
+		rows, err := db.Store.Pool().Query(t.Context(),
+			`SELECT concat_ws(' ', resource_id,
+			                  coalesce(cpu_seconds_above::text, '-'), coalesce(memory_seconds_above::text, '-'),
+			                  coalesce(trim_scale(used_network_bps)::text, '-'),
+			                  coalesce(trim_scale(used_disk_bps)::text, '-'))
+			 FROM instance_usage_days WHERE cloud = $1 AND day = $2 ORDER BY resource_id`, cloud, day)
+		if err != nil {
+			t.Fatalf("reading the load columns: %v", err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("reading the load columns: %v", err)
+		}
+		return lines
+	}
+	// thresholds renders the thresholds the days of a cloud were counted under.
+	thresholds := func(t *testing.T, cloud string) []string {
+		t.Helper()
+
+		rows, err := db.Store.Pool().Query(t.Context(),
+			`SELECT concat_ws(' ', to_char(day, 'YYYY-MM-DD'),
+			                  coalesce(load_cpu_percent::text, '-'), coalesce(load_memory_percent::text, '-'))
+			 FROM instance_usage_measured_days WHERE cloud = $1 ORDER BY day`, cloud)
+		if err != nil {
+			t.Fatalf("reading the thresholds: %v", err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("reading the thresholds: %v", err)
+		}
+		return lines
+	}
+	measureLoad := func(t *testing.T, vm measure.Vectors, cloud string) {
+		t.Helper()
+
+		if _, err := measure.New(db.Store, vm, queries).WithLoad(defaultLoad).
+			Days(t.Context(), cloud, day, nextDay, false); err != nil {
+			t.Fatalf("Days() error = %v, want nil", err)
+		}
+	}
+	// counting is the queries that count the steps above a bound.
+	counting := func(queried []string) []string {
+		return slices.DeleteFunc(queried, func(q string) bool { return !strings.HasPrefix(q, "count_over_time(((") })
+	}
+
+	t.Run("counts each size against a bound of its own", func(t *testing.T) {
+		const cloud = "os-bounds"
+		seed(t, db, cloud, "large", created("active", large))
+		seed(t, db, cloud, "small", created("active", small))
+		seed(t, db, cloud, "small-2", created("active", small))
+		h := everywhere("1", "large", "small", "small-2")
+		h.cpu = map[string]steps{
+			"large": forHours(6, "3.88", "2"), "small": forHours(6, "3.88", "2"), "small-2": forHours(3, "3.88", "1"),
+		}
+		vm := holding(h)
+		measureLoad(t, vm, cloud)
+		// The two small instances share one query, and each gets its own count.
+		assertLines(t, "the load columns", loads(t, cloud),
+			[]string{"large 21600 0 1 1", "small 86400 0 1 1", "small-2 10800 0 1 1"})
+		assertLines(t, "the counting queries", counting(vm.queried()), []string{
+			`count_over_time(((cpu{cloud="os-bounds"}) > 1.8)[1d:5m])`,
+			`count_over_time(((cpu{cloud="os-bounds"}) > 3.6)[1d:5m])`,
+		})
+	})
+
+	t.Run("a highest step equal to the bound is not above it", func(t *testing.T) {
+		const cloud = "os-equal"
+		seed(t, db, cloud, "i-1", created("active", large))
+		h := everywhere("1", "i-1")
+		h.cpu = map[string]steps{"i-1": constant("3.6")}
+		vm := holding(h)
+		measureLoad(t, vm, cloud)
+		assertLines(t, "the load columns", loads(t, cloud), []string{"i-1 0 0 1 1"})
+		assertLines(t, "the counting queries", counting(vm.queried()), []string{})
+	})
+
+	t.Run("holds a resized day to the smaller size", func(t *testing.T) {
+		const cloud = "os-resized"
+		seed(t, db, cloud, "i-1", created("active", small), change{noon, "instance.update", "p-1", "active", large})
+		h := everywhere("1", "i-1")
+		h.cpu = map[string]steps{"i-1": constant("2")}
+		vm := holding(h)
+		measureLoad(t, vm, cloud)
+		assertLines(t, "the load columns", loads(t, cloud), []string{"i-1 86400 0 1 1"})
+		assertLines(t, "the counting queries", counting(vm.queried()), []string{
+			`count_over_time(((cpu{cloud="os-resized"}) > 1.8)[1d:5m])`,
+		})
+	})
+
+	t.Run("counts at most the active seconds", func(t *testing.T) {
+		const cloud = "os-short"
+		seed(t, db, cloud, "i-1", created("active", small),
+			change{day.Add(6 * time.Hour), "instance.update", "p-1", "shutoff", small})
+		h := everywhere("1", "i-1")
+		h.cpu = map[string]steps{"i-1": constant("2")}
+		h.memory = map[string]steps{"i-1": constant("4")}
+		measureLoad(t, holding(h), cloud)
+		assertLines(t, "the load columns", loads(t, cloud), []string{"i-1 21600 21600 1 1"})
+	})
+
+	t.Run("stores zeros for a day shut off, whatever the store repeats", func(t *testing.T) {
+		const cloud = "os-load-asleep"
+		seed(t, db, cloud, "stopped", created("shutoff", small))
+		measureLoad(t, holding(everywhere("7", "stopped")), cloud)
+		assertLines(t, "the load columns", loads(t, cloud), []string{"stopped 0 0 0 0"})
+	})
+
+	t.Run("stores NULL where the time above is not known", func(t *testing.T) {
+		const cloud = "os-load-null"
+		ids := []string{"whole", "cpu-missing", "cpu-nan", "no-vcpus", "memory-missing", "memory-nan", "no-ram"}
+		for _, id := range ids {
+			size := small
+			switch id {
+			case "no-vcpus":
+				size = `{"ram_gb": 4}`
+			case "no-ram":
+				size = `{"vcpus": 2}`
+			}
+			seed(t, db, cloud, id, created("active", size))
+		}
+		h := everywhere("1", ids...)
+		h.cpu = maps.Clone(h.cpu)
+		h.memory = maps.Clone(h.memory)
+		delete(h.cpu, "cpu-missing")
+		h.cpu["cpu-nan"] = constant("NaN")
+		delete(h.memory, "memory-missing")
+		h.memory["memory-nan"] = constant("NaN")
+		measureLoad(t, holding(h), cloud)
+		assertLines(t, "the load columns", loads(t, cloud), []string{
+			"cpu-missing - 0 1 1",
+			"cpu-nan - 0 1 1",
+			"memory-missing 0 - 1 1",
+			"memory-nan 0 - 1 1",
+			"no-ram 0 - 1 1",
+			"no-vcpus - 0 1 1",
+			"whole 0 0 1 1",
+		})
+	})
+
+	t.Run("stores the mean disk and network rate of the day", func(t *testing.T) {
+		const cloud = "os-rates"
+		seed(t, db, cloud, "i-1", created("active", small))
+		seed(t, db, cloud, "silent", created("active", small))
+		h := everywhere("1", "i-1", "silent")
+		h.network = map[string]steps{"i-1": firstHalf("1000", "")}
+		h.disk = map[string]steps{"i-1": constant("10")}
+		measureLoad(t, holding(h), cloud)
+		assertLines(t, "the load columns", loads(t, cloud), []string{"i-1 0 0 500 10", "silent 0 0 - -"})
+	})
+
+	t.Run("stores the thresholds with the day", func(t *testing.T) {
+		const cloud = "os-thresholds"
+		seed(t, db, cloud, "i-1", created("active", small))
+		vm := holding(everywhere("1", "i-1"))
+		if _, err := measure.New(db.Store, vm, queries).
+			WithLoad(instanceusage.LoadThresholds{CPUPercent: 80, MemoryPercent: 85.5}).
+			Days(t.Context(), cloud, day, nextDay, false); err != nil {
+			t.Fatalf("Days() error = %v, want nil", err)
+		}
+		assertLines(t, "the thresholds", thresholds(t, cloud), []string{"2026-07-10 80 85.5"})
+		if got := len(vm.queried()); got != 11 {
+			t.Errorf("queries of the day = %d, want the eleven without an egress and with no instance above", got)
+		}
+	})
+
+	t.Run("counts nothing without thresholds", func(t *testing.T) {
+		const cloud = "os-uncounted"
+		seed(t, db, cloud, "i-1", created("active", small))
+		seed(t, db, cloud, "stopped", created("shutoff", small))
+		vm := holding(everywhere("2", "i-1", "stopped"))
+		measureDay(t, db, vm, cloud, false)
+		assertLines(t, "the thresholds", thresholds(t, cloud), []string{"2026-07-10 - -"})
+		assertLines(t, "the load columns", loads(t, cloud), []string{"i-1 - - 2 2", "stopped - - 0 0"})
+		for _, q := range vm.queried() {
+			if strings.HasPrefix(q, "max_over_time((") || strings.HasPrefix(q, "count_over_time(((") {
+				t.Errorf("query %q sent without thresholds", q)
+			}
+		}
+	})
+
+	t.Run("refuses a threshold that is no number before any query", func(t *testing.T) {
+		const cloud = "os-nan-threshold"
+		seed(t, db, cloud, "i-1", created("active", small))
+		vm := holding(everywhere("1", "i-1"))
+		_, err := measure.New(db.Store, vm, queries).
+			WithLoad(instanceusage.LoadThresholds{CPUPercent: math.NaN(), MemoryPercent: 90}).
+			Days(t.Context(), cloud, day, nextDay, false)
+		if err == nil || !strings.HasPrefix(err.Error(), "reading the load thresholds: ") {
+			t.Errorf("Days() error = %v, want the thresholds it could not read", err)
+		}
+		if got := vm.queried(); len(got) != 0 {
+			t.Errorf("queries = %v, want none", got)
+		}
+	})
+
+	for _, tc := range []struct{ name, prefix string }{
+		{"the highest step", "max_over_time((cpu{"},
+		{"the steps above", "count_over_time(((cpu{"},
+	} {
+		t.Run("records nothing of a day whose query of "+tc.name+" fails", func(t *testing.T) {
+			cloud := "os-load-down-" + strings.ReplaceAll(tc.name, " ", "-")
+			seed(t, db, cloud, "i-1", created("active", small))
+			down := errors.New("connection refused")
+			h := everywhere("1", "i-1")
+			h.cpu = map[string]steps{"i-1": constant("2")}
+			vm := holding(h)
+			vm.before = func(expr string) error {
+				if strings.HasPrefix(expr, tc.prefix) {
+					return down
+				}
+				return nil
+			}
+			_, err := measure.New(db.Store, vm, queries).WithLoad(defaultLoad).
+				Days(t.Context(), cloud, day, nextDay, false)
+			const want = "running the cpu query for 2026-07-10: connection refused"
+			if !errors.Is(err, down) || err.Error() != want {
+				t.Errorf("Days() error = %v, want %q", err, want)
+			}
+			assertLines(t, "the measured days", recorded(t, db.Store, cloud), nil)
+			assertLines(t, "the rows", stored(t, db.Store, cloud, day), nil)
+		})
+	}
+}
+
 func TestPass(t *testing.T) {
 	db := storetest.NewDB(t)
 	ctx := t.Context()
@@ -916,13 +1194,22 @@ func TestPass(t *testing.T) {
 	now := nextDay.Add(3 * time.Hour)
 
 	t.Run("asks nothing without an instance", func(t *testing.T) {
-		vm := holding(held{})
-		days, err := measure.New(db.Store, vm, queries).Pass(ctx, now, 3, 90, time.Hour)
-		if err != nil || len(days) != 0 {
-			t.Errorf("Pass() = %v, %v, want no day and no error", render(days), err)
-		}
-		if got := vm.queried(); len(got) != 0 {
-			t.Errorf("queries = %v, want none", got)
+		for name, m := range map[string]func(measure.Vectors) *measure.Measurer{
+			"without thresholds": func(vm measure.Vectors) *measure.Measurer { return measure.New(db.Store, vm, queries) },
+			"with thresholds": func(vm measure.Vectors) *measure.Measurer {
+				return measure.New(db.Store, vm, queries).WithLoad(defaultLoad)
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				vm := holding(held{})
+				days, err := m(vm).Pass(ctx, now, 3, 90, time.Hour)
+				if err != nil || len(days) != 0 {
+					t.Errorf("Pass() = %v, %v, want no day and no error", render(days), err)
+				}
+				if got := vm.queried(); len(got) != 0 {
+					t.Errorf("queries = %v, want none", got)
+				}
+			})
 		}
 	})
 
@@ -999,6 +1286,34 @@ func TestPass(t *testing.T) {
 			}
 		}
 		assertLines(t, "the measured days of the failed cloud", recorded(t, db.Store, "os-b"), nil)
+	})
+
+	t.Run("measures the other clouds when the load query of one fails", func(t *testing.T) {
+		seed(t, db, "os-d", "i-1", created("active", small))
+		seed(t, db, "os-e", "i-1", created("active", small))
+		down := errors.New("connection refused")
+		vm := holding(everywhere("1", "i-1"))
+		vm.before = func(expr string) error {
+			if strings.HasPrefix(expr, `max_over_time((cpu{cloud="os-d"}`) {
+				return down
+			}
+			return nil
+		}
+
+		days, err := measure.New(db.Store, vm, queries).WithLoad(defaultLoad).Pass(ctx, now, 1, 90, time.Hour)
+		assertLines(t, "Pass() of the two clouds", render(slices.DeleteFunc(days, func(d measure.Day) bool {
+			return d.Cloud != "os-d" && d.Cloud != "os-e"
+		})), []string{"os-e 2026-07-10 true 1"})
+		if !errors.Is(err, down) {
+			t.Fatalf("Pass() error = %v, want it to wrap the cause", err)
+		}
+		const want = "measuring the instances of os-d: running the cpu query for 2026-07-10: "
+		if !slices.ContainsFunc(strings.Split(err.Error(), "\n"), func(line string) bool {
+			return strings.HasPrefix(line, want)
+		}) {
+			t.Errorf("Pass() error = %q, want a line that starts with %q", err, want)
+		}
+		assertLines(t, "the measured days of the failed cloud", recorded(t, db.Store, "os-d"), nil)
 	})
 
 	t.Run("records no day before the first event of a cloud", func(t *testing.T) {
