@@ -1,6 +1,6 @@
 ---
 title: Export formats
-description: The files tally-engine export and tally-engine kickbacks write, their names, their JSON members and their CSV columns, with one example of each.
+description: The files tally-engine export and tally-engine kickbacks write, their names, their JSON members, their CSV columns and the sheets of the workbook, with one example of each.
 quadrant: reference
 audience: operator
 ---
@@ -8,8 +8,8 @@ audience: operator
 # Export formats
 
 `tally-engine export` writes one run's billing artifacts into a directory, as
-JSON documents or as CSV tables. `tally-engine kickbacks` writes the partner
-settlement of one run on its own.
+JSON documents, as CSV tables or as one XLSX workbook. `tally-engine kickbacks`
+writes the partner settlement of one run on its own.
 
 Only a completed or a finalized run is exported. The superseded, failed and
 running rows a period accumulates stay in the database for audit, and
@@ -19,9 +19,9 @@ refuses them.
 An export is a function of the run it reads. Every ordering is fixed by the
 queries, no artifact records when it was written, and each file is written to a
 temporary name and renamed into place, so exporting the same finalized run twice
-yields byte-identical files. A `--rollup` export is the exception: its
-membership is read from the registry at export time, so two exports differ where
-a relation was created or closed between them.
+yields byte-identical files. A `--rollup` export and an `xlsx` export are the
+exception: their membership is read from the registry at export time, so two
+exports differ where a relation was created or closed between them.
 
 Every timestamp is UTC and RFC 3339, at the precision the value carries, so a
 whole second renders without a fraction. An amount carries two decimal places, a
@@ -32,9 +32,11 @@ usage quantity four, and the rate of an adjustment six.
 `--out` names the directory, and it has to be empty or absent, so what it holds
 afterwards is one run's artifacts and nothing an earlier export left there. The
 JSON writer is
-[`internal/engine/export/json.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/export/json.go)
-and the CSV writer
-[`internal/engine/export/csv.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/export/csv.go).
+[`internal/engine/export/json.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/export/json.go),
+the CSV writer
+[`internal/engine/export/csv.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/export/csv.go)
+and the workbook writer
+[`internal/engine/export/xlsx.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/export/xlsx.go).
 
 A JSON export writes:
 
@@ -54,6 +56,9 @@ A CSV export writes:
 - `kickbacks.csv`, the settlement as a table.
 - `rollup.csv`, one row per member of every group, on a run exported with
   `--rollup`.
+
+An XLSX export writes `run.xlsx`, the [workbook](#workbook), and no kickbacks
+file beside it.
 
 `<key>` is the statement key, the cloud and the project id joined by a slash.
 Both halves are escaped, and the key is escaped once more as a whole, so the
@@ -813,6 +818,194 @@ One group of that run:
 }
 ```
 <!-- refdoc:end example-rollup -->
+
+## Workbook
+
+`--format xlsx` writes one workbook, `run.xlsx`, rendered from the run's
+statements and from the `member_of` rollup. The format reads the membership
+from the registry the way `--rollup member_of` does, with or without that flag,
+and `--rollup managed_by` is refused. The workbook names no partner and no
+kickback.
+
+The workbook holds the statements of every meta-project of the run and of every
+project that is a member of none. It is the finance team's view of the whole
+run and not a file to send to one customer.
+
+### Sheets
+
+The sheets are in this order:
+
+1. `Summary`. Rows 1 to 7 name the run: `Run`, `Kind`, `Corrects run` (empty
+   for a regular run), `Period from`, `Period to`, `Status` and
+   `Pricing version`. The header on row 9 reads `Sheet`, `Cloud`,
+   `Meta-project`, `Projects`, `Base cost`, `Adjustments`, `Total` and
+   `Currency`. Under it is one row per meta-project in the order of its key,
+   one row for `No meta-project`, and the `Run total` row. A note under the
+   table says how a project of several meta-projects is counted.
+2. One sheet per meta-project the run's statements are members of. Rows 1 to 7
+   read `Meta-project`, `Cloud`, `Run`, `Kind`, `Corrects run`, `Period from`
+   and `Period to`. Under the header on row 9 is one row per member and the
+   `Total` row.
+3. `No meta-project`, with the layout of a meta-project sheet and empty values
+   beside `Meta-project` and `Cloud`. It lists every statement that is a member
+   of no meta-project, in the order of their keys. It is written for every run,
+   and without such a statement it holds the header and a `Total` row of
+   `0.00`.
+
+### Columns
+
+The table of a meta-project sheet and of `No meta-project` has the columns
+`Cloud`, `Project`, one column per resource type of the sheet's statements,
+`Base cost`, `Adjustments`, `Total` and `Currency`.
+
+- A resource type column is named `<platform>.<resource_type>`, and the columns
+  are in ascending order. Its amount is the sum of the line items of that type
+  on the statement, the line items of its related costs included. A statement
+  with no line item of that type reads `0.00`.
+- `Base cost` is the statement's `base_cost` where it carries one, and its
+  `total` otherwise. The resource type columns of a row add up to it, and a
+  statement whose line items do not is refused.
+- `Adjustments` is the total minus the base cost. A kickback is owed beside the
+  total rather than as part of it, so no column holds it.
+- `Total` and `Currency` are the statement's.
+- An attributed project has no row of its own. Its costs are in the columns of
+  the statement that bills them, the way the [rollup](#rollup) leaves them with
+  the root.
+- A project that is a member of several meta-projects is listed on each of
+  their sheets with its full amounts. The `Run total` row of `Summary` counts
+  every statement of the run once, so the rows above it add up to more than it
+  where meta-projects share a member.
+- The `Total` row of a sheet sums its rows, and the row of a meta-project on
+  `Summary` sums the same ones.
+
+A run whose statements are in two currencies is refused, because the run total
+sums one.
+
+### Sheet names
+
+`Summary` and `No meta-project` are fixed. A meta-project's sheet is named after
+its project id, changed where Excel refuses the name:
+
+- `:`, `\`, `/`, `?`, `*`, `[` and `]` become `_`. An empty id becomes `_`.
+- A name is cut to 31 UTF-16 code units, the length Excel allows, without
+  splitting a character that takes two of them. An apostrophe at the start or
+  at the end of the cut name becomes `_`.
+- A name another sheet holds, compared in lower case, ends in ` (2)`, ` (3)`
+  and so on, with the name shortened to stay within 31 units. `Summary`,
+  `No meta-project` and `History`, which Excel reserves, are held from the
+  start.
+
+The `Sheet` column of `Summary` names the sheet of every meta-project beside its
+`Cloud` and `Meta-project`, which is what resolves a shortened or a numbered
+name.
+
+A run is refused when two of its sheet names differ in lower case but are equal
+under Unicode case folding, such as `s` and `ſ` (the long s), because the
+workbook would list both meta-projects on one sheet.
+
+### A correction
+
+The workbook of a correction run holds the deltas of its credit notes in the
+same layout, negative for a credit. Every sheet reads `correction` beside
+`Kind` and the corrected run beside `Corrects run`, and the three amount
+columns read `Base delta`, `Adjustment delta` and `Total delta`. `Base delta` is
+the credit note's `base_delta` where it carries one, and its `total` otherwise.
+
+### Cells
+
+An amount is a number cell that holds the two-place decimal and is formatted
+`#,##0.00`. Every total is a value rather than a formula. An identifier is a
+text cell, which a spreadsheet does not evaluate, so a project id that starts
+with `=` is shown as it is and without the apostrophe the CSV tables put in
+front of it. The header row and the `Total` and `Run total` rows are bold. The
+document properties carry the run's start as the time the workbook was created
+and modified, and nothing in the file records when the export ran.
+
+### Examples
+
+Each example is one sheet rendered row by row as comma-separated text, with an
+empty cell as an empty field and an empty row as an empty line. The `Summary`
+sheet of the March run, summed under two meta-projects that share
+`os-prod/proj-456`, with a third project that is a member of neither:
+
+<!-- refdoc:begin example-workbook-summary -->
+```csv
+Run,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4
+Kind,regular
+Corrects run
+Period from,2026-03-01T00:00:00Z
+Period to,2026-04-01T00:00:00Z
+Status,finalized
+Pricing version,2026-03
+
+Sheet,Cloud,Meta-project,Projects,Base cost,Adjustments,Total,Currency
+customer-alpha,meta,customer-alpha,1,128.45,0.00,128.45,EUR
+customer-beta,meta,customer-beta,2,150.77,0.00,150.77,EUR
+No meta-project,,,1,40.00,-4.00,36.00,EUR
+Run total,,,3,190.77,-4.00,186.77,EUR
+
+A project that belongs to several meta-projects is listed on each of their sheets. The run total counts every project once.
+```
+<!-- refdoc:end example-workbook-summary -->
+
+The sheet of `customer-beta`, which holds both projects of the rollup:
+
+<!-- refdoc:begin example-workbook-sheet -->
+```csv
+Meta-project,customer-beta
+Cloud,meta
+Run,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4
+Kind,regular
+Corrects run
+Period from,2026-03-01T00:00:00Z
+Period to,2026-04-01T00:00:00Z
+
+Cloud,Project,openstack.instance,openstack.volume,Base cost,Adjustments,Total,Currency
+os-dr,proj-789,0.00,22.32,22.32,0.00,22.32,EUR
+os-prod,proj-456,128.45,0.00,128.45,0.00,128.45,EUR
+Total,,128.45,22.32,150.77,0.00,150.77,EUR
+```
+<!-- refdoc:end example-workbook-sheet -->
+
+The `No meta-project` sheet, whose project carries an attributed instance and a
+discount:
+
+<!-- refdoc:begin example-workbook-ungrouped -->
+```csv
+Meta-project
+Cloud
+Run,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4
+Kind,regular
+Corrects run
+Period from,2026-03-01T00:00:00Z
+Period to,2026-04-01T00:00:00Z
+
+Cloud,Project,openstack.instance,openstack.volume,Base cost,Adjustments,Total,Currency
+os-prod,proj-solo,30.00,10.00,40.00,-4.00,36.00,EUR
+Total,,30.00,10.00,40.00,-4.00,36.00,EUR
+```
+<!-- refdoc:end example-workbook-ungrouped -->
+
+The `Summary` sheet of the correction of that month:
+
+<!-- refdoc:begin example-workbook-correction-summary -->
+```csv
+Run,4b9d2c17-6e85-4f3a-8a01-c5d4e6f7a8b9
+Kind,correction
+Corrects run,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4
+Period from,2026-03-01T00:00:00Z
+Period to,2026-04-01T00:00:00Z
+Status,finalized
+Pricing version,2026-03
+
+Sheet,Cloud,Meta-project,Projects,Base delta,Adjustment delta,Total delta,Currency
+customer-alpha,meta,customer-alpha,1,-24.00,0.00,-24.00,EUR
+No meta-project,,,0,0.00,0.00,0.00,EUR
+Run total,,,1,-24.00,0.00,-24.00,EUR
+
+A project that belongs to several meta-projects is listed on each of their sheets. The run total counts every project once.
+```
+<!-- refdoc:end example-workbook-correction-summary -->
 
 ## CSV tables
 

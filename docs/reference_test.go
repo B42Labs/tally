@@ -326,6 +326,11 @@ func TestReferencePagesAreCurrent(t *testing.T) {
 			"example-deltas-csv":    refdoc.Fenced("csv", golden("correction/deltas.csv")),
 			"example-kickbacks-csv": refdoc.Fenced("csv", golden("kickbacks/regular.csv")),
 			"example-rollup-csv":    refdoc.Fenced("csv", golden("rollup/rollup.csv")),
+
+			"example-workbook-summary":            refdoc.Fenced("csv", golden("workbook/summary.csv")),
+			"example-workbook-sheet":              refdoc.Fenced("csv", golden("workbook/customer-beta.csv")),
+			"example-workbook-ungrouped":          refdoc.Fenced("csv", golden("workbook/no-meta-project.csv")),
+			"example-workbook-correction-summary": refdoc.Fenced("csv", golden("workbook-correction/summary.csv")),
 		})
 	})
 

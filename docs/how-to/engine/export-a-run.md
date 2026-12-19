@@ -25,8 +25,8 @@ once as a CSV table. What every file and every member holds is in the
 
 ## Write the documents
 
-1. Point the engine at its own database. An export without `--rollup` reads
-   that database alone:
+1. Point the engine at its own database. An export as JSON or CSV without
+   `--rollup` reads that database alone:
 
    ```sh
    export TALLY_ENGINE_DB_URL='postgres://tally:password@db.internal:5432/tally_engine?sslmode=require'
