@@ -4,7 +4,9 @@
 // kickbacks it settles for its partners and, for a correction, its deltas and
 // the kickback differences to the run it corrects, all out of one snapshot. The
 // JSON and the CSV file writers are the first implementations of the interface,
-// and an ERP adapter is another one rather than a change to the loader.
+// and an ERP adapter is another one rather than a change to the loader. The
+// workbook writer is a third: it writes one file, run.xlsx, from the statements
+// and the member_of rollup alone.
 // LoadKickbacks is that read narrowed to the partner settlement, for the report
 // that renders nothing else, and LoadIndex to the statements and the
 // settlement, for a reader that shows the index and the settlement of a run.
@@ -117,7 +119,8 @@ type Run struct {
 	// statements, and nil for an export without one. Load and LoadKickbacks leave
 	// it nil: the membership comes out of the reporting database rather than out
 	// of the engine's, and the export subcommand sets it from LoadRollup where
-	// --rollup names a relation type.
+	// --rollup names a relation type, and for --format xlsx, whose workbook sums
+	// under member_of.
 	Rollup *Rollup
 }
 
@@ -189,13 +192,13 @@ func LoadKickbacks(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID) (Ru
 	return load(ctx, pool, runID, reads{})
 }
 
-// LoadIndex reads one run with what RunJSON and KickbacksJSON render from it:
-// the run row, its statements and what it settles for its partners, under the
-// snapshot and with the refusals Load applies, and without the rated records
-// and a correction's deltas: three queries for a regular run and four for a
-// correction. A reader that shows the index and the settlement of a run renders
-// neither of the two, and a month of rated records is tens of thousands of rows
-// to read and decode.
+// LoadIndex reads one run with what RunJSON, KickbacksJSON and Workbook render
+// from it: the run row, its statements and what it settles for its partners,
+// under the snapshot and with the refusals Load applies, and without the rated
+// records and a correction's deltas: three queries for a regular run and four
+// for a correction. A reader that shows the index and the settlement of a run
+// renders neither of the two, and a month of rated records is tens of thousands
+// of rows to read and decode.
 func LoadIndex(ctx context.Context, pool *pgxpool.Pool, runID uuid.UUID) (Run, error) {
 	return load(ctx, pool, runID, reads{statements: true})
 }

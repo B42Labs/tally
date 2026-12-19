@@ -3,7 +3,10 @@ package export_test
 import (
 	"bytes"
 	"encoding/csv"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -553,6 +556,39 @@ func TestWorkbookWritesAmountsAsNumbers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestXLSXFilesWritesTheWorkbookAlone pins what the workbook writer leaves in
+// its directory: run.xlsx, holding the bytes Workbook renders, and no kickbacks
+// file, because the partner settlement stays in kickbacks.json and
+// kickbacks.csv. A run the renderer refuses leaves no directory at all.
+func TestXLSXFilesWritesTheWorkbookAlone(t *testing.T) {
+	t.Run("a run with the member_of rollup", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "out")
+		if err := xlsxFiles(dir).Export(t.Context(), workbookRun(t)); err != nil {
+			t.Fatalf("Export() error = %v, want nil", err)
+		}
+		assertNames(t, dir, []string{"run.xlsx"})
+
+		want, err := export.Workbook(workbookRun(t))
+		if err != nil {
+			t.Fatalf("Workbook() error = %v, want nil", err)
+		}
+		if got := read(t, filepath.Join(dir, "run.xlsx")); !bytes.Equal(got, want) {
+			t.Errorf("run.xlsx holds %d bytes, want the %d Workbook renders", len(got), len(want))
+		}
+	})
+
+	t.Run("a run without a rollup", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "out")
+		err := xlsxFiles(dir).Export(t.Context(), regularRun(t))
+		if err == nil || !strings.Contains(err.Error(), "needs the member_of rollup") {
+			t.Fatalf("Export() error = %v, want the run refused", err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Stat(%s) error = %v, want the directory never created", dir, err)
+		}
+	})
 }
 
 // headerRowIndex is the index GetRows returns the header row of every sheet

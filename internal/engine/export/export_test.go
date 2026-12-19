@@ -1396,7 +1396,7 @@ func TestExportRemovesWhatItWroteWhenTheDirectorySyncFails(t *testing.T) {
 			// above forbids. Cleanups run in reverse order, so this one is first.
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-			err := c.writer(dir).Export(t.Context(), regularRun(t))
+			err := c.writer(dir).Export(t.Context(), c.run(t))
 			if err == nil {
 				t.Fatalf("Export() error = nil, want the directory sync reported")
 			}
@@ -1779,7 +1779,7 @@ func TestExportOntoAFile(t *testing.T) {
 				t.Fatalf("planting the file: %v", err)
 			}
 
-			err := c.writer(path).Export(t.Context(), regularRun(t))
+			err := c.writer(path).Export(t.Context(), c.run(t))
 			if err == nil {
 				t.Fatalf("Export() error = nil, want the directory refused")
 			}
@@ -1812,7 +1812,7 @@ func TestExportIntoAWriteProtectedDirectory(t *testing.T) {
 			// above forbids. Cleanups run in reverse order, so this one is first.
 			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-			err := c.writer(dir).Export(t.Context(), regularRun(t))
+			err := c.writer(dir).Export(t.Context(), c.run(t))
 			if err == nil {
 				t.Fatalf("Export() error = nil, want the write refused")
 			}
@@ -1831,7 +1831,10 @@ func TestExportIntoAWriteProtectedDirectory(t *testing.T) {
 // directory is the exporting user's own and so is every file in it. The run
 // carries a rollup, which puts the group documents and rollup.csv under the
 // check as well: a group's document names every project under one customer and
-// what each of them was billed.
+// what each of them was billed. That is why every writer exports rollupRun
+// rather than the run of its case: the table's regular run would leave the
+// rollup files out, and rollupRun carries the member_of rollup the workbook
+// writer needs.
 func TestExportModes(t *testing.T) {
 	for _, c := range writers() {
 		t.Run(c.name, func(t *testing.T) {
@@ -2706,26 +2709,32 @@ func TestRollupCSV(t *testing.T) {
 	}
 }
 
-// jsonFiles and csvFiles are the two writers over one directory, as the cases
-// hand them around.
+// jsonFiles, csvFiles and xlsxFiles are the three writers over one directory, as
+// the cases hand them around.
 func jsonFiles(dir string) export.BillingExporter { return export.JSONFiles{Dir: dir} }
 
 func csvFiles(dir string) export.BillingExporter { return export.CSVFiles{Dir: dir} }
 
-// writers is both file writers and the first file each of them writes, which is
-// the one a failing directory fails on.
+func xlsxFiles(dir string) export.BillingExporter { return export.XLSXFiles{Dir: dir} }
+
+// writers is the three file writers, the first file each of them writes, which
+// is the one a failing directory fails on, and a run each of them writes: the
+// workbook writer refuses a run without the member_of rollup.
 func writers() []struct {
 	name   string
 	writer func(dir string) export.BillingExporter
 	first  string
+	run    func(t *testing.T) export.Run
 } {
 	return []struct {
 		name   string
 		writer func(dir string) export.BillingExporter
 		first  string
+		run    func(t *testing.T) export.Run
 	}{
-		{name: "the JSON writer", writer: jsonFiles, first: drStatementFile},
-		{name: "the CSV writer", writer: csvFiles, first: ratedFile},
+		{name: "the JSON writer", writer: jsonFiles, first: drStatementFile, run: regularRun},
+		{name: "the CSV writer", writer: csvFiles, first: ratedFile, run: regularRun},
+		{name: "the workbook writer", writer: xlsxFiles, first: "run.xlsx", run: workbookRun},
 	}
 }
 
