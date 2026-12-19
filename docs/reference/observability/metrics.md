@@ -47,6 +47,12 @@ is answered 503. A scrape that outlives the budget of 10 seconds is cut off.
 | `tally_events_ingested_total` | counter | `platform`, `cloud`, `resource_type`, `event_type`, `source` | Events stored by the ingest pipeline. |
 | `tally_events_rejected_total` | counter | `cloud`, `reason` | Events refused by the ingest pipeline, by the kind of check that refused them. |
 | `tally_ingest_unvalidated_size_total` | counter | `platform`, `resource_type` | Events stored with a size no registered schema validated. |
+| `tally_instance_load_counted_days` | gauge | `platform`, `cloud` | Days of the window of a cloud measured under the load thresholds the deployment has now. |
+| `tally_instance_load_disk_bps` | gauge | `platform`, `cloud`, `project_id` | Mean disk bytes per second the instances of a project read and wrote on the newest measured day. |
+| `tally_instance_load_instances` | gauge | `platform`, `cloud`, `project_id`, `reason` | OpenStack instances of a project at the limit of their CPU, their memory or both, each counted once. |
+| `tally_instance_load_network_bps` | gauge | `platform`, `cloud`, `project_id` | Mean network bytes per second the instances of a project received and sent on the newest measured day. |
+| `tally_instance_load_projects_dropped` | gauge | none | Projects that the series limit left out of the instance load gauges. |
+| `tally_instance_load_threshold` | gauge | `name` | Setting the instance load gauges were counted under, by name. |
 | `tally_instance_usage_candidates` | gauge | `platform`, `cloud`, `project_id`, `finding` | OpenStack instances of a project with one finding of the instance usage report. |
 | `tally_instance_usage_cost` | gauge | `platform`, `cloud`, `project_id`, `finding`, `currency` | Base rated cost of the idle or the oversized instances of a project within the window. |
 | `tally_instance_usage_days` | gauge | none | Days the instance usage gauges judge an instance over. |

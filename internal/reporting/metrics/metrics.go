@@ -31,6 +31,14 @@
 // of the newest network listing per cloud, tally_network_idle_min_days the
 // threshold, and tally_network_projects_folded the projects summed under the
 // overflow value; NetworkRefresher writes them from the network usage report.
+// Six more report the OpenStack instances that run at the limit of their size:
+// tally_instance_load_instances counts them per project by reason,
+// tally_instance_load_disk_bps and tally_instance_load_network_bps hold the
+// mean rates of the instances of a project on the newest measured day,
+// tally_instance_load_counted_days the counted days of the window per cloud,
+// tally_instance_load_threshold the settings applied, and
+// tally_instance_load_projects_dropped the projects the series limit left out;
+// InstanceLoadRefresher writes them from the instance load report.
 // It registers them together with the Go
 // runtime and process collectors on a registry of its own, which Handler then
 // serves.
@@ -139,6 +147,17 @@ type Metrics struct {
 	networkObserved       *prometheus.GaugeVec
 	networkIdleMinDays    *prometheus.GaugeVec
 	networkProjectsFolded *prometheus.GaugeVec
+
+	// The instance load gauges are written by the instance load refresher
+	// alone. The dropped projects carry no label, and are a vector for the
+	// reason the last three cost gauges are: a deployment that measures nothing
+	// has no series of any of the six.
+	instanceLoadInstances       *prometheus.GaugeVec
+	instanceLoadDiskBPS         *prometheus.GaugeVec
+	instanceLoadNetworkBPS      *prometheus.GaugeVec
+	instanceLoadCountedDays     *prometheus.GaugeVec
+	instanceLoadThreshold       *prometheus.GaugeVec
+	instanceLoadProjectsDropped *prometheus.GaugeVec
 }
 
 // New builds the instruments and registers them on reg, along with the Go
@@ -310,6 +329,30 @@ func New(reg *prometheus.Registry) *Metrics {
 			Name: "tally_network_projects_folded",
 			Help: "Projects summed per cloud under the overflow value rather than exported under their own label.",
 		}, nil),
+		instanceLoadInstances: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_load_instances",
+			Help: "OpenStack instances of a project at the limit of their CPU, their memory or both, each counted once.",
+		}, []string{"platform", "cloud", "project_id", "reason"}),
+		instanceLoadDiskBPS: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_load_disk_bps",
+			Help: "Mean disk bytes per second the instances of a project read and wrote on the newest measured day.",
+		}, []string{"platform", "cloud", "project_id"}),
+		instanceLoadNetworkBPS: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_load_network_bps",
+			Help: "Mean network bytes per second the instances of a project received and sent on the newest measured day.",
+		}, []string{"platform", "cloud", "project_id"}),
+		instanceLoadCountedDays: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_load_counted_days",
+			Help: "Days of the window of a cloud measured under the load thresholds the deployment has now.",
+		}, []string{"platform", "cloud"}),
+		instanceLoadThreshold: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_load_threshold",
+			Help: "Setting the instance load gauges were counted under, by name.",
+		}, []string{"name"}),
+		instanceLoadProjectsDropped: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tally_instance_load_projects_dropped",
+			Help: "Projects that the series limit left out of the instance load gauges.",
+		}, nil),
 	}
 	// The alert rules and the Fleet Overview select state!="deleted", so the
 	// state deleted rows carry is admitted before any an event sends and is
@@ -357,6 +400,12 @@ func New(reg *prometheus.Registry) *Metrics {
 		m.networkObserved,
 		m.networkIdleMinDays,
 		m.networkProjectsFolded,
+		m.instanceLoadInstances,
+		m.instanceLoadDiskBPS,
+		m.instanceLoadNetworkBPS,
+		m.instanceLoadCountedDays,
+		m.instanceLoadThreshold,
+		m.instanceLoadProjectsDropped,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
