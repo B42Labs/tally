@@ -68,6 +68,10 @@ type server struct {
 	// apply where a request names none.
 	instanceUsageDays       int
 	instanceUsageThresholds instanceusage.Thresholds
+	// instanceLoadThresholds and instanceLoadMinSeconds are what the instance
+	// load operations count under and apply where a request names no duration.
+	instanceLoadThresholds instanceusage.LoadThresholds
+	instanceLoadMinSeconds int
 	// network is the report the network usage operations answer from.
 	// NewRouter never leaves it nil.
 	network *network.Report
