@@ -1,6 +1,7 @@
 package export
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -88,6 +89,35 @@ func sumOf(rows []workbookRow) totals {
 type workbookSheet struct {
 	name, cloud, projectID string
 	rows                   []workbookRow
+}
+
+// XLSXFiles writes a run as one workbook into a directory, run.xlsx, rendered
+// by Workbook from the statements and the member_of rollup. It writes no
+// kickbacks file: what a partner is paid stays in kickbacks.json and
+// kickbacks.csv. It is the BillingExporter the finance team's spreadsheet is fed
+// from. The workbook lists the statements of every meta-project of the run and
+// of every project in none, so it is the finance team's view of the whole run
+// and not a file to hand to one customer.
+type XLSXFiles struct {
+	// Dir is where the file is written. It is created, with every parent it
+	// needs, when the export has rendered the workbook.
+	Dir string
+}
+
+// Export writes run.xlsx into Dir. The workbook is rendered before the
+// directory is touched, so a run Workbook refuses leaves no directory and no
+// file behind, and a write that fails takes the file with it.
+//
+// The context is not read, for the reason JSONFiles.Export gives.
+func (x XLSXFiles) Export(_ context.Context, run Run) error {
+	body, err := Workbook(run)
+	if err != nil {
+		return err
+	}
+	if err := prepareDir(x.Dir); err != nil {
+		return err
+	}
+	return writeFiles(x.Dir, []artifact{{name: WorkbookFileName, body: body}})
 }
 
 // Workbook renders run.xlsx for a run that carries the member_of rollup: a
