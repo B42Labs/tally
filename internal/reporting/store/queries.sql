@@ -1026,6 +1026,147 @@ LEFT JOIN instance_usage_days d ON d.cloud = n.cloud AND d.day = n.day
 GROUP BY n.cloud, n.day, d.project_id
 ORDER BY n.cloud, d.project_id;
 
+-- The instances the load report lists, a page at a time: the ones whose time
+-- above the load thresholds adds up to more than min_seconds over the window.
+-- The platform and the resource type come from
+-- internal/reporting/instanceusage, and the thresholds and the duration from the
+-- caller.
+--
+-- The window of a cloud ends with its newest measured day and reaches days days
+-- back, as the one of ListInstanceUsageFindings. A counted day is a measured day
+-- of the window whose two load thresholds equal the ones of the caller, so a day
+-- measured under other thresholds, or without them, adds nothing. A cloud
+-- without a counted day lists nothing. A candidate is an instance that is not
+-- deleted, in any state.
+--
+-- The seconds above are summed over the counted days that hold a value, and are
+-- NULL where none does, which is not above anything. The peaks are the busiest
+-- hour over the counted days.
+--
+-- The day rows are read per candidate, each by its whole primary key, for the
+-- reason ListInstanceUsageFindings gives. The cursor is the row comparison
+-- ListUnattachedVolumes explains. A NULL page_size reads all.
+-- name: ListInstanceLoad :many
+WITH windows AS (
+    SELECT n.cloud, n.newest - sqlc.arg('days')::int + 1 AS from_day, n.newest AS to_day,
+           count(*) FILTER (WHERE m.load_cpu_percent = sqlc.arg('load_cpu_percent')::numeric
+                              AND m.load_memory_percent = sqlc.arg('load_memory_percent')::numeric) AS counted_days
+    FROM (SELECT cloud, max(day) AS newest
+          FROM instance_usage_measured_days
+          WHERE sqlc.narg('cloud')::text IS NULL OR cloud = sqlc.narg('cloud')
+          GROUP BY cloud) n
+    JOIN instance_usage_measured_days m
+      ON m.cloud = n.cloud AND m.day > n.newest - sqlc.arg('days')::int AND m.day <= n.newest
+    GROUP BY n.cloud, n.newest
+), candidates AS (
+    SELECT r.cloud, r.project_id, r.resource_id, r.state, r.size,
+           (CASE WHEN jsonb_typeof(r.size->'vcpus') = 'number' THEN r.size->'vcpus' END)::numeric AS vcpus,
+           (CASE WHEN jsonb_typeof(r.size->'ram_gb') = 'number' THEN r.size->'ram_gb' END)::numeric AS ram_gb,
+           w.from_day, w.to_day, w.counted_days
+    FROM windows w
+    JOIN current_resources r ON r.cloud = w.cloud
+    WHERE w.counted_days > 0
+      AND r.platform = sqlc.arg('platform')
+      AND r.resource_type = sqlc.arg('resource_type')
+      AND r.deleted_at IS NULL
+      AND (sqlc.narg('project_id')::text IS NULL OR r.project_id = sqlc.narg('project_id'))
+      AND (sqlc.narg('cursor_cloud')::text IS NULL
+           OR (r.cloud, r.resource_type, r.resource_id) > (sqlc.narg('cursor_cloud')::text,
+                                                           sqlc.arg('resource_type')::text,
+                                                           sqlc.narg('cursor_resource_id')::text))
+), load AS (
+    SELECT c.*, u.*
+    FROM candidates c
+    CROSS JOIN LATERAL (
+        SELECT coalesce(sum(d.active_seconds), 0) AS active_seconds,
+               sum(d.cpu_seconds_above) AS cpu_seconds_above,
+               sum(d.memory_seconds_above) AS memory_seconds_above,
+               max(d.peak_vcpus) AS peak_vcpus, max(d.peak_ram_gb) AS peak_ram_gb
+        FROM instance_usage_measured_days m
+        JOIN instance_usage_days d
+          ON d.cloud = m.cloud AND d.day = m.day AND d.resource_id = c.resource_id
+        WHERE m.cloud = c.cloud AND m.day >= c.from_day AND m.day <= c.to_day
+          AND m.load_cpu_percent = sqlc.arg('load_cpu_percent')::numeric
+          AND m.load_memory_percent = sqlc.arg('load_memory_percent')::numeric
+    ) u
+)
+SELECT cloud, project_id, resource_id, state, size, vcpus, ram_gb,
+       from_day::date AS from_day, to_day::date AS to_day, counted_days::int AS counted_days,
+       active_seconds::bigint AS active_seconds,
+       cpu_seconds_above::numeric AS cpu_seconds_above, memory_seconds_above::numeric AS memory_seconds_above,
+       peak_vcpus::numeric AS peak_vcpus, peak_ram_gb::numeric AS peak_ram_gb
+FROM load
+WHERE cpu_seconds_above > sqlc.arg('min_seconds')::bigint
+   OR memory_seconds_above > sqlc.arg('min_seconds')::bigint
+ORDER BY cloud, resource_id
+LIMIT sqlc.narg('page_size')::int;
+
+-- The window of every cloud that has a measured day, as ListInstanceLoad sets
+-- it, with the number of its counted days, 0 where no day was measured under
+-- the thresholds of the caller.
+-- name: ListInstanceLoadWindows :many
+SELECT n.cloud, (n.newest - sqlc.arg('days')::int + 1)::date AS from_day, n.newest::date AS to_day,
+       (count(*) FILTER (WHERE m.load_cpu_percent = sqlc.arg('load_cpu_percent')::numeric
+                           AND m.load_memory_percent = sqlc.arg('load_memory_percent')::numeric))::int AS counted_days
+FROM (SELECT cloud, max(day) AS newest FROM instance_usage_measured_days GROUP BY cloud) n
+JOIN instance_usage_measured_days m
+  ON m.cloud = n.cloud AND m.day > n.newest - sqlc.arg('days')::int AND m.day <= n.newest
+GROUP BY n.cloud, n.newest
+ORDER BY n.cloud;
+
+-- The instances of one project ranked by the mean disk or network rate over
+-- the window of its cloud, busiest first and then by resource id. Every
+-- measured day of the window counts, whatever thresholds it carries. A mean is
+-- over the days that hold a value, and an instance without such a day for the
+-- rate it is ranked by is left out. The busiest hour of each rate stands beside
+-- its mean. The day rows are read per candidate by the primary key.
+-- name: ListInstanceLoadIO :many
+WITH window_of AS (
+    SELECT max(n.day) - sqlc.arg('days')::int + 1 AS from_day, max(n.day) AS to_day
+    FROM instance_usage_measured_days n
+    WHERE n.cloud = sqlc.arg('cloud')
+), ranked AS (
+    SELECT r.cloud, r.project_id, r.resource_id, r.state, r.size, w.from_day, w.to_day, u.*,
+           CASE WHEN sqlc.arg('by')::text = 'network' THEN u.network_days ELSE u.disk_days END AS measured_days,
+           CASE WHEN sqlc.arg('by')::text = 'network' THEN u.mean_network_bps ELSE u.mean_disk_bps END AS ranked_by
+    FROM window_of w
+    JOIN current_resources r ON r.cloud = sqlc.arg('cloud')
+    CROSS JOIN LATERAL (
+        SELECT avg(d.used_disk_bps) AS mean_disk_bps,
+               max(d.peak_disk_bps) AS peak_disk_bps, count(d.used_disk_bps) AS disk_days,
+               avg(d.used_network_bps) AS mean_network_bps,
+               max(d.peak_network_bps) AS peak_network_bps, count(d.used_network_bps) AS network_days
+        FROM instance_usage_measured_days m
+        JOIN instance_usage_days d
+          ON d.cloud = m.cloud AND d.day = m.day AND d.resource_id = r.resource_id
+        WHERE m.cloud = r.cloud AND m.day >= w.from_day AND m.day <= w.to_day
+    ) u
+    WHERE r.platform = sqlc.arg('platform')
+      AND r.resource_type = sqlc.arg('resource_type')
+      AND r.project_id = sqlc.arg('project_id')
+      AND r.deleted_at IS NULL
+)
+SELECT cloud, project_id, resource_id, state, size,
+       from_day::date AS from_day, to_day::date AS to_day, measured_days::int AS measured_days,
+       mean_disk_bps::numeric AS mean_disk_bps, peak_disk_bps::numeric AS peak_disk_bps,
+       mean_network_bps::numeric AS mean_network_bps, peak_network_bps::numeric AS peak_network_bps
+FROM ranked
+WHERE measured_days > 0
+ORDER BY ranked_by DESC, resource_id
+LIMIT sqlc.arg('page_size')::int;
+
+-- The mean disk and network rate the instances of each project added up to on
+-- the newest measured day of their cloud. A sum adds the instances that have a
+-- value, and is NULL where none has. A cloud without an instance on that day
+-- has no row.
+-- name: ListInstanceLoadNewestDays :many
+SELECT d.cloud, d.project_id,
+       sum(d.used_disk_bps)::numeric AS disk_bps, sum(d.used_network_bps)::numeric AS network_bps
+FROM (SELECT cloud, max(day) AS day FROM instance_usage_measured_days GROUP BY cloud) n
+JOIN instance_usage_days d ON d.cloud = n.cloud AND d.day = n.day
+GROUP BY d.cloud, d.project_id
+ORDER BY d.cloud, d.project_id;
+
 -- The floating IPs and routers stored for one cloud, with what the recorder
 -- carries over from one listing to the next: the binding and since when it
 -- holds, and the newest day an instance behind it was active.
