@@ -22,7 +22,7 @@ jobs:
       # Integration tests added by later work packages use testcontainers, which
       # needs Docker. The GitHub-hosted runner provides it; kind is never used in CI.
       - name: lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: v2.16.0
 
