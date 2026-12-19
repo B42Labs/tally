@@ -455,7 +455,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want nil", err)
 		}
-		if want := []int64{17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{18, 17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 		if tableExists(t, s, "size_names") {
@@ -490,7 +490,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want the rollback to tolerate the table that is gone", err)
 		}
-		if want := []int64{17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{18, 17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 	})
@@ -518,7 +518,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(13) error = %v, want nil", err)
 		}
-		if want := []int64{17, 16, 15, 14}; !slices.Equal(rolledBack, want) {
+		if want := []int64{18, 17, 16, 15, 14}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(13) = %v, want %v", rolledBack, want)
 		}
 		if _, ok := columnNullable(t, s, "current_resources", "state_since"); ok {
@@ -602,7 +602,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(14) error = %v, want nil", err)
 		}
-		if want := []int64{17, 16, 15}; !slices.Equal(rolledBack, want) {
+		if want := []int64{18, 17, 16, 15}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(14) = %v, want %v", rolledBack, want)
 		}
 		for _, table := range []string{"instance_usage_measured_days", "instance_usage_days"} {
@@ -630,7 +630,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("MigrateDownTo(15) error = %v, want nil", err)
 			}
-			if want := []int64{17, 16}; !slices.Equal(rolledBack, want) {
+			if want := []int64{18, 17, 16}; !slices.Equal(rolledBack, want) {
 				t.Errorf("MigrateDownTo(15) = %v, want %v", rolledBack, want)
 			}
 			if _, ok := columnNullable(t, s, "current_resources", "application"); ok {
@@ -644,7 +644,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Migrate() error = %v, want nil", err)
 			}
-			if want := []int64{16, 17}; !slices.Equal(applied, want) {
+			if want := []int64{16, 17, 18}; !slices.Equal(applied, want) {
 				t.Errorf("Migrate() = %v, want %v", applied, want)
 			}
 			// Every row names an application, so the column takes no NULL.
@@ -731,7 +731,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("MigrateDownTo(16) error = %v, want nil", err)
 			}
-			if want := []int64{17}; !slices.Equal(rolledBack, want) {
+			if want := []int64{18, 17}; !slices.Equal(rolledBack, want) {
 				t.Errorf("MigrateDownTo(16) = %v, want %v", rolledBack, want)
 			}
 			for _, table := range []string{"network_resources", "network_observed_clouds"} {
@@ -750,7 +750,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Migrate() error = %v, want nil", err)
 			}
-			if want := []int64{17}; !slices.Equal(applied, want) {
+			if want := []int64{17, 18}; !slices.Equal(applied, want) {
 				t.Errorf("Migrate() = %v, want %v", applied, want)
 			}
 			for table, want := range map[string][]string{
@@ -837,6 +837,116 @@ func TestMigrate(t *testing.T) {
 		assertDayRows(t, 2)
 	})
 
+	t.Run("the load columns come and go with 0018", func(t *testing.T) {
+		load := db.NewSiblingDB(t, "migrate_instance_load")
+		if _, err := store.Migrate(t.Context(), load); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), load, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		columns := map[string][]string{
+			"instance_usage_days":          {"cpu_seconds_above", "memory_seconds_above", "used_network_bps", "used_disk_bps"},
+			"instance_usage_measured_days": {"load_cpu_percent", "load_memory_percent"},
+		}
+		down := func(t *testing.T) {
+			t.Helper()
+
+			rolledBack, err := store.MigrateDownTo(t.Context(), load, 17)
+			if err != nil {
+				t.Fatalf("MigrateDownTo(17) error = %v, want nil", err)
+			}
+			if want := []int64{18}; !slices.Equal(rolledBack, want) {
+				t.Errorf("MigrateDownTo(17) = %v, want %v", rolledBack, want)
+			}
+			for table, names := range columns {
+				for _, column := range names {
+					if _, ok := columnNullable(t, s, table, column); ok {
+						t.Errorf("%s.%s survived the rollback to 17", table, column)
+					}
+				}
+			}
+		}
+		up := func(t *testing.T) {
+			t.Helper()
+
+			applied, err := store.Migrate(t.Context(), load)
+			if err != nil {
+				t.Fatalf("Migrate() error = %v, want nil", err)
+			}
+			if want := []int64{18}; !slices.Equal(applied, want) {
+				t.Errorf("Migrate() = %v, want %v", applied, want)
+			}
+			for table, names := range columns {
+				for _, column := range names {
+					if nullable, ok := columnNullable(t, s, table, column); !ok || !nullable {
+						t.Errorf("%s.%s present = %t, nullable = %t, want a nullable column", table, column, ok, nullable)
+					}
+				}
+			}
+		}
+		assertDayRows := func(t *testing.T, want int) {
+			t.Helper()
+
+			var got int
+			if err := s.Pool().QueryRow(t.Context(),
+				`SELECT count(*) FROM instance_usage_days WHERE active_seconds = 86400 AND sent_bytes = 7`).Scan(&got); err != nil {
+				t.Fatalf("counting the day rows: %v", err)
+			}
+			if got != want {
+				t.Errorf("day rows = %d, want %d", got, want)
+			}
+		}
+
+		// The rows a deployment holds at 17, as the COPY of that release names
+		// their columns. The same write is what a pod of it sends to a database
+		// at 18 during the upgrade.
+		writeDayOfSeventeen := func(t *testing.T, day string) {
+			t.Helper()
+
+			for _, statement := range []string{
+				`INSERT INTO instance_usage_measured_days (cloud, day, instances, known_instances) VALUES ('os-a', '` + day + `', 1, 1)`,
+				`INSERT INTO instance_usage_days
+				     (cloud, day, resource_id, project_id, active_seconds, shutoff_seconds, measured_seconds,
+				      reserved_vcpus, reserved_ram_gb, smallest_vcpus, smallest_ram_gb, used_vcpus, used_ram_gb,
+				      peak_vcpus, peak_ram_gb, peak_network_bps, peak_disk_bps, sent_bytes)
+				 VALUES ('os-a', '` + day + `', 'i-1', 'p-1', 86400, 0, 86400, 2, 4, 2, 4, 1, 2, 1, 2, 10, 20, 7)`,
+			} {
+				if _, err := s.Pool().Exec(t.Context(), statement); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+		}
+
+		down(t)
+		writeDayOfSeventeen(t, "2026-07-01")
+
+		up(t)
+		writeDayOfSeventeen(t, "2026-07-02")
+		assertDayRows(t, 2)
+		var counted int
+		if err := s.Pool().QueryRow(t.Context(),
+			`SELECT count(*) FROM instance_usage_days d JOIN instance_usage_measured_days m USING (cloud, day)
+			 WHERE d.cpu_seconds_above IS NOT NULL OR d.memory_seconds_above IS NOT NULL
+			    OR d.used_network_bps IS NOT NULL OR d.used_disk_bps IS NOT NULL
+			    OR m.load_cpu_percent IS NOT NULL OR m.load_memory_percent IS NOT NULL`).Scan(&counted); err != nil {
+			t.Fatalf("counting the rows with a load value: %v", err)
+		}
+		if counted != 0 {
+			t.Errorf("rows with a load value = %d, want none", counted)
+		}
+
+		// The rollback loses the six columns and keeps the day rows, and the
+		// upgrade repeats on them.
+		down(t)
+		assertDayRows(t, 2)
+		up(t)
+		assertDayRows(t, 2)
+	})
+
 	t.Run("rows written at 13 carry no state_since", func(t *testing.T) {
 		legacy := db.NewSiblingDB(t, "migrate_state_since_legacy")
 		if _, err := store.Migrate(t.Context(), legacy); err != nil {
@@ -867,7 +977,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{14, 15, 16, 17}; !slices.Equal(applied, want) {
+		if want := []int64{14, 15, 16, 17, 18}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		var filled int
@@ -1381,7 +1491,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
 		}
-		if want := []int64{17, 16, 15, 14, 13}; !slices.Equal(rolledBack, want) {
+		if want := []int64{18, 17, 16, 15, 14, 13}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(12) = %v, want %v", rolledBack, want)
 		}
 		s, err := store.New(t.Context(), copies, 1)
@@ -1425,7 +1535,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{13, 14, 15, 16, 17}; !slices.Equal(applied, want) {
+		if want := []int64{13, 14, 15, 16, 17, 18}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 

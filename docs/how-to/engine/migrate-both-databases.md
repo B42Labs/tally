@@ -78,11 +78,12 @@ an operator runs by hand for a rollback or a repair.
    applied migration 15
    applied migration 16
    applied migration 17
+   applied migration 18
    ```
 
    A chain already at its head answers `nothing to apply`.
 
-   The chain goes before the image that expects it. Reporting migration 17
+   The chain goes before the image that expects it. Reporting migration 18
    takes the reporting database to the version a Reporting API built from this
    tree requires, and that build's readiness check refuses a database below it,
    so rolling the image first leaves the new pods out of rotation until this
@@ -107,6 +108,12 @@ an operator runs by hand for a rollback or a repair.
    `network_observed_clouds`, which the reconciliation sync of a cloud fills
    once its entry sets `observe_network`, and adds `sent_bytes` to
    `instance_usage_days`. A day measured before the upgrade has no `sent_bytes`.
+
+   Reporting migration 18 adds the time each instance ran above the load
+   thresholds and the mean disk and network rate to `instance_usage_days`, and
+   the thresholds a day was counted under to `instance_usage_measured_days`. A
+   day measured before the upgrade is not counted by the instance load report
+   until `tally-reporting-admin measure-instance-usage` measures it again.
 
 2. Point the engine at its own database and apply the engine chain:
 
@@ -236,8 +243,8 @@ the key in a `make prod-up` of its own afterwards.
    one is rerun once the reader is gone, off the hour the CronJob fires on.
 
 3. Reporting migrations 11, 14 and 16 change `current_resources` under the same
-   three seconds, and reporting migration 17 changes `instance_usage_days`. A
-   failure naming the lock is rerun the same way.
+   three seconds, and reporting migrations 17 and 18 change
+   `instance_usage_days`. A failure naming the lock is rerun the same way.
 
 4. Engine migration 10 sets no such limit. It waits for a run that is writing
    its records, so apply the engine chain off the hour as well.
@@ -472,6 +479,7 @@ says the rows are gone. The dump taken first is what they come back from.
    cronjob.batch/tally-engine patched
    deployment.apps/reporting-api scaled
    pod/reporting-api-7d9f4c8b5c-2xk9v condition met
+   rolled back migration 18
    rolled back migration 17
    rolled back migration 16
    rolled back migration 15
@@ -488,6 +496,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 15
    applied migration 16
    applied migration 17
+   applied migration 18
    deployment.apps/reporting-api scaled
    cronjob.batch/tally-engine patched
    ```
@@ -570,10 +579,18 @@ says the rows are gone. The dump taken first is what they come back from.
    the range is what fills the column, while VictoriaMetrics still holds their
    samples.
 
+   The down of `migrations/reporting/0018_instance_load.sql` drops the time
+   above the load thresholds, the mean disk and network rate of every measured
+   day, and the thresholds each day was counted under. After the block above,
+   the days are measured again with them. A rollback to 15, 16 or 17 keeps the
+   days without them, and the instance load report counts none of those days
+   until `tally-reporting-admin measure-instance-usage` measures the range
+   again, while VictoriaMetrics still holds their samples.
+
    The `migrate-status` check refuses a chain that is not at its head, because
    a rerun of a block that stopped would lose the names. Each down commits on
-   its own, so a down of reporting migration 10 that aborts leaves 17, 16, 15,
-   14, 13, 12 and 11 rolled back, and `migrate-down-to` reports a
+   its own, so a down of reporting migration 10 that aborts leaves 18, 17, 16,
+   15, 14, 13, 12 and 11 rolled back, and `migrate-down-to` reports a
    `partial migration error` without a `rolled back migration` line.
    `size-names.dump` is then the only copy of the names, and a rerun would write
    both dumps over from the rolled-back database. Finish a block that stopped in `migrate-down-to` or after it by
@@ -672,8 +689,8 @@ depend on it: the engine reads the events.
    ```
 
    ```text
-   migration 16 applied
    migration 17 applied
+   migration 18 applied
    migration 1 applied
    migration 2 applied
    migration 3 applied
