@@ -95,6 +95,7 @@
             { "text": "Alert on the cost of a project", "link": "/how-to/observability/alert-on-project-cost" },
             { "text": "Report unattached volumes", "link": "/how-to/observability/report-unattached-volumes" },
             { "text": "Report idle and oversized instances", "link": "/how-to/observability/report-idle-and-oversized-instances" },
+            { "text": "Report instances at the limit", "link": "/how-to/observability/report-instances-at-the-limit" },
             { "text": "Report network usage", "link": "/how-to/observability/report-network-usage" }
           ]
         },

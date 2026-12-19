@@ -897,7 +897,8 @@ under the names Ceilometer's exporter gives them: the CPU time as
 of the root disk as `ceilometer_disk_device_read_bytes_total` and
 `ceilometer_disk_device_write_bytes_total`. They are what the
 [idle and oversized instance report](/how-to/observability/report-idle-and-oversized-instances)
-of the Reporting API reads, so that a simulated month holds something for it to
+and the [instance load report](/how-to/observability/report-instances-at-the-limit)
+of the Reporting API read, so that a simulated month holds something for each to
 find.
 
 | Profile | CPU, share of the vCPUs | Memory, share of the size | Disk, each way |

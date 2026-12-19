@@ -7,12 +7,12 @@ audience: contributor
 
 # Fill the dashboards on a dev cluster
 
-This guide fills four of the seven dashboards on a dev cluster, Fleet Overview,
+This guide fills four of the eight dashboards on a dev cluster, Fleet Overview,
 Ingestion Health, Project Drilldown and Reconciliation Drift, in two parts. The
 first pushes real events through the Reporting API, which moves the `tally_`
 series and the projection the variables read. The second pushes the OpenStack
 exporter series the resource panels read, which no dev cluster produces, to the
-OTLP endpoint. The other three have guides of their own.
+OTLP endpoint. The other four have guides of their own.
 [Report unattached volumes](/how-to/observability/report-unattached-volumes)
 fills Unattached Volumes, which reads the projection and what the engine rated.
 [Report idle and oversized instances](/how-to/observability/report-idle-and-oversized-instances)
@@ -21,6 +21,9 @@ VictoriaMetrics, and for two panels what the engine rated.
 [Report network usage](/how-to/observability/report-network-usage) fills
 Network Usage, which reads the network listing of the sync and the same
 measured days.
+[Report instances at the limit](/how-to/observability/report-instances-at-the-limit)
+fills Instance Load, which reads the time above the load thresholds the same
+measured days counted.
 
 Two costs come with the second part, both accepted. The synthetic series stay
 in the dev store for the 13-month retention VictoriaMetrics runs with, and

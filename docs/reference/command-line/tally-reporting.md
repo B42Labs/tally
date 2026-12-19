@@ -34,10 +34,11 @@ without restarting it.
 
 `GET /metrics` serves the Prometheus exposition, also without a credential.
 A deployment that sets `TALLY_METRICS_ENABLED` to `false` is answered 404 there,
-and none of the five gauge refreshers runs: the one that keeps the projection
+and none of the six gauge refreshers runs: the one that keeps the projection
 counts current, the one that writes the cost gauges, the one that sums the
-unattached volumes, the one that sums the instance usage, and the one that sums
-the floating IPs and routers.
+unattached volumes, the one that sums the instance usage, the one that sums
+the floating IPs and routers, and the one that counts the instances at the
+limit.
 
 ## Startup
 
@@ -69,8 +70,12 @@ instances moves that first event back. The next pass measures the days from
 there on, and it measures a recorded day again when more instances are known
 that began by the end of it than when the day was recorded.
 
-Each recorded day logs `measured instance usage` with the cloud, the day and
-the number of instances. A day with active instances whose CPU samples cover
+Each day is measured under `TALLY_REPORTING_INSTANCE_LOAD_CPU_PERCENT` and
+`TALLY_REPORTING_INSTANCE_LOAD_MEMORY_PERCENT`: the time each instance spent
+above them is counted and the two values are stored with the day, which the
+instance load report counts only while they equal the server's. Each recorded
+day logs `measured instance usage` with the cloud, the day and the number of
+instances. A day with active instances whose CPU samples cover
 less than half of it stores nothing and is tried again by the next pass: the
 metrics pipeline was down, and a window with that day in it would judge no
 instance. `too few CPU samples for days with active instances` warns of those
@@ -81,8 +86,9 @@ VictoriaMetrics has none of that day left. A pass that fails logs
 `could not measure instance usage` with the error of each cloud that failed. A
 server that starts ahead of its migration logs
 `instance usage waits for the reporting schema` and measures as soon as the
-migration has run. The network usage gauges wait the same way and log
-`network usage waits for the reporting schema`. A
+migration has run. The instance load gauges wait the same way and log
+`instance load waits for the reporting schema`, and so do the network usage
+gauges, which log `network usage waits for the reporting schema`. A
 [usage queries file](/reference/configuration/usage-queries-file) without the
 `egress` key logs
 `the bytes instances send are not measured: the usage queries file has no egress expression`

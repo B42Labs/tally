@@ -15,10 +15,11 @@
 // rule. With metrics enabled, a third one sums the OpenStack volumes that stay
 // unattached into their gauges every TALLY_REPORTING_UNATTACHED_VOLUME_REFRESH_S
 // seconds, with TALLY_REPORTING_VM_URL set a fourth one the instances that
-// reserve more than they use and a fifth one the instances that run at the
-// limit of their size every TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S seconds,
-// and a sixth one the floating IPs and routers of the clouds that observe their
-// network every TALLY_REPORTING_NETWORK_REFRESH_S seconds.
+// reserve more than they use every TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S
+// seconds, a fifth one the floating IPs and routers of the clouds that observe
+// their network every TALLY_REPORTING_NETWORK_REFRESH_S seconds, and with
+// TALLY_REPORTING_VM_URL set a sixth one the instances that run at the limit of
+// their size on the interval of the fourth.
 //
 // SIGINT and SIGTERM begin a graceful shutdown: the server stops accepting
 // connections, in-flight requests get a bounded budget to finish, and the
