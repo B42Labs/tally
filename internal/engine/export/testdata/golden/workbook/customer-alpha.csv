@@ -1,0 +1,11 @@
+Meta-project,customer-alpha
+Cloud,meta
+Run,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4
+Kind,regular
+Corrects run
+Period from,2026-03-01T00:00:00Z
+Period to,2026-04-01T00:00:00Z
+
+Cloud,Project,openstack.instance,Base cost,Adjustments,Total,Currency
+os-prod,proj-456,128.45,128.45,0.00,128.45,EUR
+Total,,128.45,128.45,0.00,128.45,EUR
