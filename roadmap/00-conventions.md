@@ -30,6 +30,7 @@ stack so that generated code is consistent:
 | Kubernetes client | **client-go** + Gardener typed API (`github.com/gardener/gardener`) | Gardener watch (Phase 4) |
 | JSON Schema validation | **santhosh-tekuri/jsonschema** v6 (draft 2020-12) | Resource-type `size` schemas, pricing model validation |
 | Decimal arithmetic | **shopspring/decimal**, wrapped by `internal/core/money` | The only rounding/division entry points live in that package (§6) |
+| Spreadsheet export (XLSX) | **xuri/excelize v2** | In-memory API only: the StreamWriter writes its parts in map order, which breaks byte-identical exports |
 | Collector outbox | **modernc.org/sqlite** (CGO-free SQLite), WAL mode | Keeps collector binaries statically cross-compilable |
 | YAML | **gopkg.in/yaml.v3** | clouds.yaml, pricing models, counter sources |
 | Configuration | Env vars parsed with **caarlos0/env**; shared helper for the `*_FILE` convention | see §8 |

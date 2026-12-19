@@ -1,0 +1,15 @@
+Run,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4
+Kind,regular
+Corrects run
+Period from,2026-03-01T00:00:00Z
+Period to,2026-04-01T00:00:00Z
+Status,finalized
+Pricing version,2026-03
+
+Sheet,Cloud,Meta-project,Projects,Base cost,Adjustments,Total,Currency
+customer-alpha,meta,customer-alpha,1,128.45,0.00,128.45,EUR
+customer-beta,meta,customer-beta,2,150.77,0.00,150.77,EUR
+No meta-project,,,1,40.00,-4.00,36.00,EUR
+Run total,,,3,190.77,-4.00,186.77,EUR
+
+A project that belongs to several meta-projects is listed on each of their sheets. The run total counts every project once.

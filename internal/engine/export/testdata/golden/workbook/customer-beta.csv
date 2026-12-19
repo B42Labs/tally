@@ -1,0 +1,12 @@
+Meta-project,customer-beta
+Cloud,meta
+Run,3f1e6a58-9c24-4d0b-8f77-2a5c1b93e0d4
+Kind,regular
+Corrects run
+Period from,2026-03-01T00:00:00Z
+Period to,2026-04-01T00:00:00Z
+
+Cloud,Project,openstack.instance,openstack.volume,Base cost,Adjustments,Total,Currency
+os-dr,proj-789,0.00,22.32,22.32,0.00,22.32,EUR
+os-prod,proj-456,128.45,0.00,128.45,0.00,128.45,EUR
+Total,,128.45,22.32,150.77,0.00,150.77,EUR
