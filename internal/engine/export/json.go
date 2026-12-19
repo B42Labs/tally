@@ -346,18 +346,35 @@ func renderIndex(run Run) (runDocument, map[string][]byte, error) {
 }
 
 // RenderStatement re-renders one stored document the way the JSON export writes
-// it. The document is decoded into the type the run's kind renders, a statement
-// or a credit note, and marshalled again, which is what turns the key order
-// JSONB stores an object in back into the field order the concept prints it in.
-// Unknown fields are refused rather than dropped: a document the engine's own
-// types do not hold every field of is one this version cannot render without
-// losing part of it.
+// it. The document is decoded by decodeDocument and marshalled again, which is
+// what turns the key order JSONB stores an object in back into the field order
+// the concept prints it in.
 //
 // The bytes are the file DocumentFileName names, and JSONFiles writes them from
 // here, so a reader that shows a statement's file shows what an export of the
 // run writes rather than a copy of it. Of the statement only the key and the
 // document are read, and the run id names the run in an error.
 func RenderStatement(runID uuid.UUID, kind string, statement statements.Statement) ([]byte, error) {
+	document, err := decodeDocument(runID, kind, statement)
+	if err != nil {
+		return nil, err
+	}
+
+	body, err := marshal(document)
+	if err != nil {
+		return nil, fmt.Errorf("rendering the document of statement %s of run %s: %w",
+			statement.Key, runID, err)
+	}
+	return body, nil
+}
+
+// decodeDocument decodes one stored document into the type the run's kind
+// renders: a *statements.Document, or a *corrections.CreditNote for a
+// correction. Unknown fields are refused rather than dropped: a document the
+// engine's own types do not hold every field of is one this version cannot
+// render without losing part of it. Of the statement only the key and the
+// document are read, and the run id names the run in an error.
+func decodeDocument(runID uuid.UUID, kind string, statement statements.Statement) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(statement.Document))
 	decoder.DisallowUnknownFields()
 
@@ -369,13 +386,7 @@ func RenderStatement(runID uuid.UUID, kind string, statement statements.Statemen
 		return nil, fmt.Errorf("decoding the stored document of statement %s of run %s: %w",
 			statement.Key, runID, err)
 	}
-
-	body, err := marshal(document)
-	if err != nil {
-		return nil, fmt.Errorf("rendering the document of statement %s of run %s: %w",
-			statement.Key, runID, err)
-	}
-	return body, nil
+	return document, nil
 }
 
 // marshal renders one artifact the way every JSON file of an export is
