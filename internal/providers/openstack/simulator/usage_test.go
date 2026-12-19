@@ -38,9 +38,10 @@ func rateAt(t *testing.T, series []Sample, at time.Time) float64 {
 }
 
 // TestUsageOfAMonth reads the profile of every classic instance that lives to
-// the end of July 2026 off its samples. The three profiles are told apart the
-// way the instance usage report tells them apart: by the share of the vCPUs and
-// of the memory in an office hour and by the disk rate.
+// the end of July 2026 off its samples. The four profiles are told apart the
+// way the instance usage and the instance load report tell them apart: by the
+// share of the vCPUs and of the memory in an office hour and at night, and by
+// the disk rate.
 func TestUsageOfAMonth(t *testing.T) {
 	month := faultyMonth(t, 1, Faults{})
 	samples := usageOf(t, month.Oracle)
@@ -75,11 +76,13 @@ func TestUsageOfAMonth(t *testing.T) {
 			100*float64(memory[len(memory)-1].Value)/ramMiB,
 			rateAt(t, read, office), rateAt(t, write, night)))
 	}
-	want := slices.Repeat([]string{
-		"cpu 2.0% and 2.0%, memory 20%, disk 1024 and 1024",
-		"cpu 15.0% and 1.5%, memory 30%, disk 1048576 and 104858",
-		"cpu 75.0% and 7.5%, memory 70%, disk 1048576 and 104858",
-	}, 3)
+	const (
+		idle      = "cpu 2.0% and 2.0%, memory 20%, disk 1024 and 1024"
+		oversized = "cpu 15.0% and 1.5%, memory 30%, disk 1048576 and 104858"
+		normal    = "cpu 75.0% and 7.5%, memory 70%, disk 1048576 and 104858"
+		saturated = "cpu 97.0% and 97.0%, memory 95%, disk 8388608 and 8388608"
+	)
+	want := []string{idle, oversized, normal, idle, oversized, saturated, idle, oversized, normal}
 	if !slices.Equal(got, want) {
 		t.Errorf("the classic instances of July use\n%s\nwant\n%s",
 			strings.Join(got, "\n"), strings.Join(want, "\n"))

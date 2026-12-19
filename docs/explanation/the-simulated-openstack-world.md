@@ -905,13 +905,17 @@ find.
 | idle | 2 %, around the clock | 20 % | 1 KiB/s, around the clock |
 | oversized | 15 % in an office hour | 30 % | 1 MiB/s in an office hour |
 | normal | 75 % in an office hour | 70 % | 1 MiB/s in an office hour |
+| saturated | 97 %, around the clock | 95 % | 8 MiB/s, around the clock |
 
-The CPU and the disk of the last two follow the working week the way the
-traffic does, so a night hour carries a tenth of them. The classic instances
-that live to the end of the month take the three profiles in turn, in the order
-of the oracle, and every other instance is normal. A July of seed 1 has nine of
-them, all active without a break from the 13th, so a report over the 14 days
-that end with that month finds three idle and three oversized instances.
+The CPU and the disk of oversized and normal follow the working week the way
+the traffic does, so a night hour carries a tenth of them. The classic
+instances that live to the end of the month take the profiles idle, oversized,
+normal, idle, oversized and saturated in turn, in the order of the oracle, and
+every other instance is normal. A July of seed 1 has nine of them, all active
+without a break from the 13th, so a report over the 14 days that end with that
+month finds three idle and three oversized instances. The sixth is saturated:
+it is at the limit of its CPU and its memory every day, and it leads the disk
+ranking of its project.
 
 The profiles differ in CPU, memory and disk and not in the network, because the
 network counters reach an invoice: a classic server that uses 2 % of its CPU
