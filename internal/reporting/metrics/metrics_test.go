@@ -57,6 +57,12 @@ var tallySeries = []string{
 	"tally_network_observed_timestamp_seconds",
 	"tally_network_idle_min_days",
 	"tally_network_projects_folded",
+	"tally_instance_load_instances",
+	"tally_instance_load_disk_bps",
+	"tally_instance_load_network_bps",
+	"tally_instance_load_counted_days",
+	"tally_instance_load_threshold",
+	"tally_instance_load_projects_dropped",
 }
 
 func TestNilMetrics(t *testing.T) {
