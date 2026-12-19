@@ -29,9 +29,9 @@ themselves are unchanged by it. What each document holds is in
 
 ## Write the group documents
 
-1. Export both databases. An export without `--rollup` reads the engine one
-   alone, and `TALLY_ENGINE_REPORTING_DB_URL` is what makes the membership
-   readable:
+1. Export both databases. An export as JSON or CSV without `--rollup` reads the
+   engine one alone, and `TALLY_ENGINE_REPORTING_DB_URL` is what makes the
+   membership readable:
 
    ```sh
    export TALLY_ENGINE_DB_URL='postgres://tally:password@db.internal:5432/tally_engine?sslmode=require'
