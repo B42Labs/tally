@@ -72,32 +72,38 @@ type IngestCredential struct {
 }
 
 type InstanceUsageDay struct {
-	Cloud           string
-	Day             pgtype.Date
-	ResourceID      string
-	ProjectID       string
-	ActiveSeconds   int32
-	ShutoffSeconds  int32
-	MeasuredSeconds int32
-	ReservedVcpus   pgtype.Numeric
-	ReservedRamGb   pgtype.Numeric
-	SmallestVcpus   pgtype.Numeric
-	SmallestRamGb   pgtype.Numeric
-	UsedVcpus       pgtype.Numeric
-	UsedRamGb       pgtype.Numeric
-	PeakVcpus       pgtype.Numeric
-	PeakRamGb       pgtype.Numeric
-	PeakNetworkBps  pgtype.Numeric
-	PeakDiskBps     pgtype.Numeric
-	SentBytes       pgtype.Numeric
+	Cloud              string
+	Day                pgtype.Date
+	ResourceID         string
+	ProjectID          string
+	ActiveSeconds      int32
+	ShutoffSeconds     int32
+	MeasuredSeconds    int32
+	ReservedVcpus      pgtype.Numeric
+	ReservedRamGb      pgtype.Numeric
+	SmallestVcpus      pgtype.Numeric
+	SmallestRamGb      pgtype.Numeric
+	UsedVcpus          pgtype.Numeric
+	UsedRamGb          pgtype.Numeric
+	PeakVcpus          pgtype.Numeric
+	PeakRamGb          pgtype.Numeric
+	PeakNetworkBps     pgtype.Numeric
+	PeakDiskBps        pgtype.Numeric
+	SentBytes          pgtype.Numeric
+	CpuSecondsAbove    pgtype.Int4
+	MemorySecondsAbove pgtype.Int4
+	UsedNetworkBps     pgtype.Numeric
+	UsedDiskBps        pgtype.Numeric
 }
 
 type InstanceUsageMeasuredDay struct {
-	Cloud          string
-	Day            pgtype.Date
-	Instances      int32
-	KnownInstances int32
-	MeasuredAt     pgtype.Timestamptz
+	Cloud             string
+	Day               pgtype.Date
+	Instances         int32
+	KnownInstances    int32
+	MeasuredAt        pgtype.Timestamptz
+	LoadCpuPercent    pgtype.Numeric
+	LoadMemoryPercent pgtype.Numeric
 }
 
 type NetworkObservedCloud struct {
