@@ -4,7 +4,7 @@ description: Register three projects of the simulated cloud, group them under a 
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-21 from commit ac41a84 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-21 from commit f2da5ad with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Discount a customer group
 
@@ -25,7 +25,7 @@ This lesson takes about 5 minutes.
   leaves, which is the state Meter and rate your first month leaves:
 
   - the kind cluster `tally` with the dev overlay;
-  - the compose stack with the simulator holding its 96 notifications, so
+  - the compose stack with the simulator holding its 97 notifications, so
     `GET /clock` on `http://127.0.0.1:8091/clock` answers `holding` true;
   - the reporting database holding the month of July 2026 minus the held share,
     with an empty project registry, and the 31 measured days of that month;
@@ -83,9 +83,9 @@ the same. Both are cured by
    ```json
    {
      "cloud": "os-sim",
-     "created_at": "2026-12-21T13:33:58.979943Z",
+     "created_at": "2026-12-21T22:31:15.958185Z",
      "external_id": "018504a6cc10019a40e3f9eef4dae529",
-     "id": "2df01d80-d0eb-454c-b30a-0622387ea999",
+     "id": "f2388f9c-6c89-4350-a245-7d7a01b14ed7",
      "metadata": {},
      "name": "Acme team 1",
      "platform": "openstack"
@@ -121,8 +121,8 @@ the same. Both are cured by
    ```
 
    ```json
-   {"id":"f8127c62-f726-4db9-ab64-33ec0d885763","external_id":"34e991db9fc6466f8ca69b43f70fce65","name":"Acme team 2"}
-   {"id":"30efa417-73c3-485d-9db0-217e20902e9c","external_id":"d5a8024946ddf673277b9e2490643a2c","name":"Acme team 3"}
+   {"id":"33b2f6a4-956f-4a72-958a-75132991b08f","external_id":"34e991db9fc6466f8ca69b43f70fce65","name":"Acme team 2"}
+   {"id":"7b145b89-a401-422c-863e-31d8f40affb8","external_id":"d5a8024946ddf673277b9e2490643a2c","name":"Acme team 3"}
    ```
 
    `external_id` and `name` have to match on both lines, and the ids are your
@@ -139,7 +139,7 @@ the same. Both are cured by
    ```
 
    ```text
-   2df01d80-d0eb-454c-b30a-0622387ea999 f8127c62-f726-4db9-ab64-33ec0d885763 30efa417-73c3-485d-9db0-217e20902e9c
+   f2388f9c-6c89-4350-a245-7d7a01b14ed7 33b2f6a4-956f-4a72-958a-75132991b08f 7b145b89-a401-422c-863e-31d8f40affb8
    ```
 
    The three ids are your own, and they are the ids the calls above printed.
@@ -165,7 +165,7 @@ the same. Both are cured by
 
    ```text
    registered meta-project acme
-   50b4dca5-6f23-4b66-957b-cfc421f0d7dc
+   990fecd1-c50d-44bd-a1d8-4e9b42dc19c2
    ```
 
    `registered meta-project acme` is the CLI's notice on stderr. The id went to
@@ -205,8 +205,8 @@ the same. Both are cured by
 
    ```json
    {
-     "created_at": "2026-12-21T13:33:59.544378Z",
-     "id": "e442f089-bab6-4761-bcd8-2a11f484754f",
+     "created_at": "2026-12-21T22:31:16.645973Z",
+     "id": "1d46b606-daac-4c81-bfdf-d0baa680c3d3",
      "metadata": {
        "pricing_adjustments": [
          {
@@ -218,8 +218,8 @@ the same. Both are cured by
        ]
      },
      "relation_type": "member_of",
-     "source_id": "2df01d80-d0eb-454c-b30a-0622387ea999",
-     "target_id": "50b4dca5-6f23-4b66-957b-cfc421f0d7dc",
+     "source_id": "f2388f9c-6c89-4350-a245-7d7a01b14ed7",
+     "target_id": "990fecd1-c50d-44bd-a1d8-4e9b42dc19c2",
      "valid_from": "2026-07-01T00:00:00Z",
      "valid_to": null
    }
@@ -283,8 +283,8 @@ the same. Both are cured by
    ```
 
    ```json
-   {"id":"802f30c8-56dd-40e9-8f62-86aa13d9e5c0","source_id":"f8127c62-f726-4db9-ab64-33ec0d885763","relation_type":"member_of"}
-   {"id":"e62e7e53-a0e8-4e89-a3c2-c3f008babff6","source_id":"30efa417-73c3-485d-9db0-217e20902e9c","relation_type":"member_of"}
+   {"id":"2ef2c599-02c4-425f-a66f-be83a9c376ff","source_id":"33b2f6a4-956f-4a72-958a-75132991b08f","relation_type":"member_of"}
+   {"id":"e029cd13-0692-4481-a015-242307eee9ef","source_id":"7b145b89-a401-422c-863e-31d8f40affb8","relation_type":"member_of"}
    ```
 
    `relation_type` has to match on both lines. The ids are your own, and
@@ -313,19 +313,19 @@ the same. Both are cured by
    ```
 
    ```text
-   run e4810168-2993-4e77-a004-73e43261085e completed for 2026-07 with pricing model 2026-03
-   metered 887 candidates into 1331 usage records, 3468 rated records and 6 project statements
+   run 00ef10d2-4428-4193-be10-1116453e7499 completed for 2026-07 with pricing model 2026-03
+   metered 893 candidates into 1334 usage records, 3519 rated records and 6 project statements
    applied 3 pricing adjustments
-   superseded run 4f0920dc-79f3-45da-a5e1-3b04b93189ea
-   warnings recorded in runs.stats: 28 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 3 unregistered projects
+   superseded run a01a5cc2-f4eb-44ea-8ddf-01a099fd0330
+   warnings recorded in runs.stats: 35 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unpriced types, 0 unreadable fields, 3 unregistered projects
    ```
 
    The `metered` line, `applied 3 pricing adjustments` and the warnings line
    have to match. Both run ids are your own, and the superseded one is the run
    Meter and rate your first month made.
 
-   The `metered` counts are the ones that run printed, 887 candidates, 1331
-   usage records, 3468 rated records and 6 statements, because nothing in the
+   The `metered` counts are the ones that run printed, 893 candidates, 1334
+   usage records, 3519 rated records and 6 statements, because nothing in the
    month changed. An adjustment is a record of its own kind beside the rated
    records, which is what `applied 3` counts, one line per member statement.
    The warnings line now ends in `3 unregistered projects`: the three
@@ -338,7 +338,7 @@ the same. Both are cured by
 2. Put the id from the first line of your own output in place of this one:
 
    ```sh
-   export RUN_ID=e4810168-2993-4e77-a004-73e43261085e
+   export RUN_ID=00ef10d2-4428-4193-be10-1116453e7499
    ```
 
    Every command below reads `RUN_ID`.
@@ -367,7 +367,7 @@ the same. Both are cured by
    ```
 
    ```text
-   run e4810168-2993-4e77-a004-73e43261085e exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-group
+   run 00ef10d2-4428-4193-be10-1116453e7499 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-group
    wrote run.json and 6 statements
    wrote kickbacks.json with 0 kickbacks
    wrote 1 rollup documents over member_of
@@ -388,30 +388,30 @@ the same. Both are cured by
 
    ```json
    {
-     "base_cost": 902.87,
+     "base_cost": 2848.90,
      "adjustments": [
        {
          "type": "project_discount",
          "relation_type": "member_of",
          "relation_target": "acme",
-         "relation_id": "e442f089-bab6-4761-bcd8-2a11f484754f",
+         "relation_id": "1d46b606-daac-4c81-bfdf-d0baa680c3d3",
          "scope": "all",
          "description": "Acme group discount",
          "rate": 0.100000,
-         "base": 902.87,
-         "amount": -90.29
+         "base": 2848.90,
+         "amount": -284.89
        }
      ],
-     "net_cost": 812.58,
-     "total": 812.58
+     "net_cost": 2564.01,
+     "total": 2564.01
    }
    ```
 
-   `base_cost` 902.87 is the total the same statement carried at list price.
+   `base_cost` 2848.90 is the total the same statement carried at list price.
    The one `adjustments` line has `type` `project_discount`, `relation_type`
    `member_of`, `relation_target` `acme`, `scope` `all`, `rate` 0.100000,
-   `base` 902.87 and `amount` -90.29, the base times the rate rounded once to
-   two places. `net_cost` 812.58 is the base plus the signed amount, and
+   `base` 2848.90 and `amount` -284.89, the base times the rate rounded once to
+   two places. `net_cost` 2564.01 is the base plus the signed amount, and
    `total` is the net. All of these have to match. `relation_id` is your own,
    the id of the membership this line traces back to. The amount is rounded the
    way every other amount is:
@@ -426,13 +426,13 @@ the same. Both are cured by
    ```json
    {
      "base_cost": null,
-     "total": 796.19
+     "total": 585.77
    }
    ```
 
    This is the CI tenant, which no membership reaches, so its statement carries
    none of the four members `base_cost`, `adjustments`, `net_cost` and
-   `kickback_total`, and `jq` prints an absent member as null. Its total 796.19
+   `kickback_total`, and `jq` prints an absent member as null. Its total 585.77
    has to match and is unchanged from the list-price run.
 
 ## Read the rollup
@@ -480,32 +480,32 @@ the same. Both are cured by
          "file": "statement-os-sim%2F018504a6cc10019a40e3f9eef4dae529.json",
          "cloud": "os-sim",
          "project_id": "018504a6cc10019a40e3f9eef4dae529",
-         "total": 812.58,
+         "total": 2564.01,
          "currency": "EUR"
        },
        {
          "file": "statement-os-sim%2F34e991db9fc6466f8ca69b43f70fce65.json",
          "cloud": "os-sim",
          "project_id": "34e991db9fc6466f8ca69b43f70fce65",
-         "total": 624.55,
+         "total": 5425.56,
          "currency": "EUR"
        },
        {
          "file": "statement-os-sim%2Fd5a8024946ddf673277b9e2490643a2c.json",
          "cloud": "os-sim",
          "project_id": "d5a8024946ddf673277b9e2490643a2c",
-         "total": 1067.62,
+         "total": 5740.45,
          "currency": "EUR"
        }
      ],
-     "total": 2504.75,
+     "total": 13730.02,
      "currency": "EUR"
    }
    ```
 
    `project_id` `acme`, `platform` `meta`, `relation_type` `member_of`, `kind`
-   `regular`, the three `members` with their files and their totals 812.58,
-   624.55 and 1067.62, and the `total` 2504.75, their sum, have to match. The
+   `regular`, the three `members` with their files and their totals 2564.01,
+   5425.56 and 5740.45, and the `total` 13730.02, their sum, have to match. The
    rollup is read from the registry at export time and sums the statements
    without changing them: [rollup](/reference/formats/exports#rollup).
 
@@ -524,7 +524,7 @@ the same. Both are cured by
          "cloud": "meta",
          "project_id": "acme",
          "members": 3,
-         "total": 2504.75,
+         "total": 13730.02,
          "currency": "EUR"
        }
      ]

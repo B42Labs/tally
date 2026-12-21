@@ -4,7 +4,7 @@ description: Point the metering engine at the month lesson 2 ingested, import a 
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-21 from commit ac41a84 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-21 from commit f2da5ad with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Meter and rate your first month
 
@@ -21,7 +21,7 @@ This lesson takes about 5 minutes.
 ## Before you start
 
 - The state lesson 2 leaves: the kind cluster with the dev overlay, the
-  simulator stack holding its 96 notifications, the month of July 2026 in the
+  simulator stack holding its 97 notifications, the month of July 2026 in the
   reporting database, `tally-ca.crt` at the repository root, and that shell at
   the repository root.
 - `jq` on the path, the one lesson 1 asks for.
@@ -100,10 +100,12 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    covers writing another. It is valid from March 2026, so it prices July.
 
    It prices an instance by `vcpus`, `ram_gb`, `disk_gb` and `egress_gb`, a
-   volume, a volume snapshot, a volume backup and a share by `size_gb`, and a
-   floating IP by `count`. It prices neither `image` nor `loadbalancer`, the two types
-   the run below records as unpriced. What a model file may declare is in the
-   [pricing model file](/reference/formats/pricing-model) reference.
+   volume, a volume snapshot, a volume backup and a share by `size_gb`, a
+   floating IP by `count`, and a bare-metal server by `count` as well, at one
+   price per `type`. It prices neither `image` nor `loadbalancer`, the two
+   resource types the run below records as unpriced. What a model file may
+   declare is in the [pricing model file](/reference/formats/pricing-model)
+   reference.
 
 2. List what the engine database holds:
 
@@ -112,7 +114,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   2026-03 valid_from=2026-03-01T00:00:00Z currency=EUR imported_at=2026-12-21T13:29:08Z
+   2026-03 valid_from=2026-03-01T00:00:00Z currency=EUR imported_at=2026-12-21T22:17:28Z
    ```
 
    The version, `valid_from` and `currency=EUR` have to match. `imported_at` is
@@ -140,9 +142,9 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   run 4f0920dc-79f3-45da-a5e1-3b04b93189ea completed for 2026-07 with pricing model 2026-03
-   metered 887 candidates into 1331 usage records, 3468 rated records and 6 project statements
-   warnings recorded in runs.stats: 28 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 6 unregistered projects
+   run a01a5cc2-f4eb-44ea-8ddf-01a099fd0330 completed for 2026-07 with pricing model 2026-03
+   metered 893 candidates into 1334 usage records, 3519 rated records and 6 project statements
+   warnings recorded in runs.stats: 35 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unpriced types, 0 unreadable fields, 6 unregistered projects
    ```
 
    The `metered` line and the warnings line have to match. The run id on the
@@ -156,7 +158,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
 2. Put the id from the first line of your own output in place of this one:
 
    ```sh
-   export RUN_ID=4f0920dc-79f3-45da-a5e1-3b04b93189ea
+   export RUN_ID=a01a5cc2-f4eb-44ea-8ddf-01a099fd0330
    ```
 
    Every command below reads `RUN_ID`.
@@ -179,11 +181,11 @@ both. Lesson 4 needs the first and exports it again for a new shell.
 
 ## Read the warnings
 
-1. Read the last line of the run once more. Three of its seven classes are
+1. Read the last line of the run once more. Three of its eight classes are
    non-zero:
 
    ```text
-   warnings recorded in runs.stats: 28 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 6 unregistered projects
+   warnings recorded in runs.stats: 35 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unpriced types, 0 unreadable fields, 6 unregistered projects
    ```
 
    Unpriced resource types, 2: `openstack/image` and `openstack/loadbalancer`,
@@ -194,24 +196,27 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    Unregistered projects, 6: the six tenant ids of the month, because the
    project registry is empty. Each is billed standalone under its id. The ids
    stand with their resource counts in the `unregistered_projects` list below,
-   at 319, 21, 449, 20, 22 and 17 resources. The billing track's registration
+   at 314, 23, 453, 23, 24 and 18 resources. The billing track's registration
    lesson fills the registry, and
    [register simulated projects](/how-to/simulator/register-simulated-projects)
    is the how-to behind it.
 
-   Metering warnings, 28: every one of them is `history_starts_without_create`,
-   an instance whose stored history begins with a later transition because its
-   create is among the 96 notifications the simulator holds back. 22 of them
-   are CI runners of the CI tenant `10e287d5788957a2a331cabd1b5dccdf`, 5 are
-   workers of the Gardener tenant `005be5adeef3d87e280d03d9d57c38b4`, and one
-   is a worker of the Gardener tenant `e31f9083a7e5ee15071a3bd53cb2bac7`. These
-   counts and these ids are the seed's and have to match. The billing track's
-   correction lesson settles the 28 once the held share is released.
+   Metering warnings, 35: every one of them is `history_starts_without_create`,
+   a resource whose stored history begins with a later transition because its
+   create is among the 97 notifications the simulator holds back. They are 28
+   instances and 7 volumes. 18 of the instances are CI runners of the CI tenant
+   `10e287d5788957a2a331cabd1b5dccdf` and 9 are workers of the Gardener tenant
+   `005be5adeef3d87e280d03d9d57c38b4`, which owns the 7 volumes as well. The
+   last instance is a bare-metal server of the classic project
+   `018504a6cc10019a40e3f9eef4dae529`. These counts and these ids are the
+   seed's and have to match. The billing track's correction lesson settles the
+   35 once the held share is released.
 
-   The other four classes read 0: no counter source failed, no project was
-   claimed twice, no kickback was dropped and no usage field was unreadable. A
-   non-zero `counter` count means the port-forward died before the run read the
-   store, the fourth mismatch above.
+   The other five classes read 0: no counter source failed, no project was
+   claimed twice, no kickback was dropped, no `type` was without a price in a
+   dimension priced by type, and no usage field was unreadable. A non-zero
+   `counter` count means the port-forward died before the run read the store,
+   the fourth mismatch above.
 
 ## Export the statements
 
@@ -222,7 +227,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   run 4f0920dc-79f3-45da-a5e1-3b04b93189ea exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07
+   run a01a5cc2-f4eb-44ea-8ddf-01a099fd0330 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07
    wrote run.json and 6 statements
    wrote kickbacks.json with 0 kickbacks
    ```
@@ -253,7 +258,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    the tenant id joined by a slash, escaped, which is where the `%2F` comes
    from.
 
-3. Read the run's stats off the index, with the 28 metering warnings counted
+3. Read the run's stats off the index, with the 35 metering warnings counted
    by resource type:
 
    ```sh
@@ -274,54 +279,59 @@ both. Lesson 4 needs the first and exports it again for a new shell.
          "resource_type": "loadbalancer"
        }
      ],
-     "candidates": 887,
+     "candidates": 893,
      "statements": 6,
-     "snapshot_at": "2026-12-21T13:29:11.382552Z",
-     "rated_records": 3468,
-     "usage_records": 1331,
+     "snapshot_at": "2026-12-21T22:28:27.633924Z",
+     "rated_records": 3519,
+     "usage_records": 1334,
      "metering_warnings": [
        {
          "code": "history_starts_without_create",
          "resource_type": "instance",
          "count": 28
+       },
+       {
+         "code": "history_starts_without_create",
+         "resource_type": "volume",
+         "count": 7
        }
      ],
      "unregistered_projects": [
        {
          "cloud": "os-sim",
-         "resources": 319,
+         "resources": 314,
          "project_id": "005be5adeef3d87e280d03d9d57c38b4"
        },
        {
          "cloud": "os-sim",
-         "resources": 21,
+         "resources": 23,
          "project_id": "018504a6cc10019a40e3f9eef4dae529"
        },
        {
          "cloud": "os-sim",
-         "resources": 449,
+         "resources": 453,
          "project_id": "10e287d5788957a2a331cabd1b5dccdf"
        },
        {
          "cloud": "os-sim",
-         "resources": 20,
+         "resources": 23,
          "project_id": "34e991db9fc6466f8ca69b43f70fce65"
        },
        {
          "cloud": "os-sim",
-         "resources": 22,
+         "resources": 24,
          "project_id": "d5a8024946ddf673277b9e2490643a2c"
        },
        {
          "cloud": "os-sim",
-         "resources": 17,
+         "resources": 18,
          "project_id": "e31f9083a7e5ee15071a3bd53cb2bac7"
        }
      ]
    }
    ```
 
-   The three lists are the warnings line as lists: the 28 metering warnings
+   The three lists are the warnings line as lists: the 35 metering warnings
    counted by resource type, the 2 unpriced resource types and the 6
    unregistered projects. The four counts beside them are the `metered` line
    of the run. `snapshot_at` is your own, the instant the run opened its
@@ -350,19 +360,32 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   005be5adeef3d87e280d03d9d57c38b4	3471.36	EUR
-   018504a6cc10019a40e3f9eef4dae529	902.87	EUR
-   10e287d5788957a2a331cabd1b5dccdf	796.19	EUR
-   34e991db9fc6466f8ca69b43f70fce65	693.95	EUR
-   d5a8024946ddf673277b9e2490643a2c	1186.25	EUR
-   e31f9083a7e5ee15071a3bd53cb2bac7	868.18	EUR
+   005be5adeef3d87e280d03d9d57c38b4	3951.30	EUR
+   018504a6cc10019a40e3f9eef4dae529	2848.90	EUR
+   10e287d5788957a2a331cabd1b5dccdf	585.77	EUR
+   34e991db9fc6466f8ca69b43f70fce65	6028.40	EUR
+   d5a8024946ddf673277b9e2490643a2c	6378.28	EUR
+   e31f9083a7e5ee15071a3bd53cb2bac7	661.45	EUR
    ```
 
    The six totals have to match: they are the seed's usage rated at the model's
-   prices. The largest is `3471.36` for `005be5adeef3d87e280d03d9d57c38b4`, one
-   of the two Gardener tenants, and the reads below open that statement. `jq`
-   1.7 and later print the amounts as the file carries them, while `jq` 1.6
-   drops a trailing zero, which none of these six totals has.
+   prices. `jq` 1.7 and later print the amounts as the file carries them, while
+   `jq` 1.6 drops a trailing zero, which three of these six totals have.
+
+   Most of what the three classic projects owe is bare metal. Each of
+   `018504a6cc10019a40e3f9eef4dae529`, `34e991db9fc6466f8ca69b43f70fce65` and
+   `d5a8024946ddf673277b9e2490643a2c` owns two bare-metal servers on the flavor
+   `bm1.gpu`. This track runs no sync, so Tally books them as instances, and the
+   run rates their 64 vCPUs, 512 GB of memory and 960 GB of disk at the prices
+   of an instance. One of the two servers of
+   `018504a6cc10019a40e3f9eef4dae529` is billed at 0.00, because its create is
+   held back, and its power-off and its power-on state no size.
+   [Meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) has a
+   sync move such servers to the resource type `baremetal_server`, which the
+   model prices by the flavor.
+
+   The reads below open the statement of `005be5adeef3d87e280d03d9d57c38b4`, one
+   of the two Gardener tenants, at `3951.30`.
 
 2. Count its line items:
 
@@ -371,12 +394,12 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    ```
 
    ```text
-   319
+   314
    ```
 
    The count has to match. There is one line item per resource and application
    the project is billed for. The simulated cloud tags nothing, so that is one
-   per resource: 169 instances, 146 volumes and 4 floating IPs on this
+   per resource: 164 instances, 146 volumes and 4 floating IPs on this
    statement.
    Images and load balancers carry no line item at all, because the model
    prices neither.
@@ -473,7 +496,7 @@ both. Lesson 4 needs the first and exports it again for a new shell.
 
    ```json
    {
-     "total": 3471.36,
+     "total": 3951.30,
      "currency": "EUR"
    }
    ```

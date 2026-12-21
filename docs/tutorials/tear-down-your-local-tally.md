@@ -4,7 +4,7 @@ description: Stop the simulator stack, delete the kind cluster, and remove the f
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-21 from commit ac41a84 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-21 from commit f2da5ad with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Tear down your local Tally
 
@@ -68,29 +68,29 @@ This lesson takes about 5 minutes.
 
    ```text
    docker compose -f deploy/compose/compose.yaml down --volumes
-    Container tally-simulator-simulator-1 Stopping 
-    Container tally-simulator-collector-1 Stopping 
-    Container tally-simulator-simulator-1 Stopped 
-    Container tally-simulator-simulator-1 Removing 
-    Container tally-simulator-simulator-1 Removed 
-    Container tally-simulator-collector-1 Stopped 
-    Container tally-simulator-collector-1 Removing 
-    Container tally-simulator-collector-1 Removed 
-    Container tally-simulator-rabbitmq-1 Stopping 
-    Container tally-simulator-rabbitmq-1 Stopped 
-    Container tally-simulator-rabbitmq-1 Removing 
-    Container tally-simulator-rabbitmq-1 Removed 
-    Volume tally-simulator_outbox Removing 
-    Network tally-simulator_default Removing 
-    Volume tally-simulator_outbox Removed 
-    Network tally-simulator_default Removed 
+    Container tally-simulator-collector-1 Stopping
+    Container tally-simulator-simulator-1 Stopping
+    Container tally-simulator-simulator-1 Stopped
+    Container tally-simulator-simulator-1 Removing
+    Container tally-simulator-collector-1 Stopped
+    Container tally-simulator-collector-1 Removing
+    Container tally-simulator-simulator-1 Removed
+    Container tally-simulator-collector-1 Removed
+    Container tally-simulator-rabbitmq-1 Stopping
+    Container tally-simulator-rabbitmq-1 Stopped
+    Container tally-simulator-rabbitmq-1 Removing
+    Container tally-simulator-rabbitmq-1 Removed
+    Network tally-simulator_default Removing
+    Volume tally-simulator_outbox Removing
+    Volume tally-simulator_outbox Removed
+    Network tally-simulator_default Removed
    rm -f deploy/compose/.env
    ```
 
    The names have to match: the three containers, the network
    `tally-simulator_default` and the volume `tally-simulator_outbox`. The order
    the `Stopping` and `Stopped` lines arrive in is your own. With the simulator
-   container the 96 notifications it was holding are discarded: no release was
+   container the 97 notifications it was holding are discarded: no release was
    sent, and the held share exists nowhere else. The last line removes
    `deploy/compose/.env`, the file with the ingest credential, and the
    credential itself stays in the reporting database until the cluster goes in
@@ -180,11 +180,11 @@ This lesson takes about 5 minutes.
 
    ```text
    IMAGE                           ID             DISK USAGE   CONTENT SIZE   EXTRA
-   tally-console:dev               29c5e0754900       38.4MB          9.3MB        
-   tally-engine:dev                541e6c9b0eef       32.7MB         7.91MB        
-   tally-openstack-collector:dev   d2835cde8fb0       27.4MB         7.01MB        
-   tally-openstack-simulator:dev   6c9cd407270a         30MB         7.73MB        
-   tally-reporting:dev             56015711513e       37.1MB         9.02MB        
+   tally-console:dev               b8c02a3fb403       38.4MB          9.3MB
+   tally-engine:dev                a3ae230e40fa       32.7MB         7.91MB
+   tally-openstack-collector:dev   3bb23a64eb9c       27.4MB         7.01MB
+   tally-openstack-simulator:dev   2aa998c77fd3       30.1MB         7.74MB
+   tally-reporting:dev             386ae41bb9cb       37.2MB         9.05MB
    ```
 
    The five `:dev` images are what `make up` built, and their names have to

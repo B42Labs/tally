@@ -4,7 +4,7 @@ description: Open the dev cluster's Grafana as an anonymous viewer, measure what
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-21 from commit ac41a84 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-21 from commit f2da5ad with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Watch the month in Grafana
 
@@ -22,7 +22,7 @@ This lesson takes about 10 minutes.
 ## Before you start
 
 - The state lesson 3 leaves: the kind cluster with the dev overlay, the
-  simulator stack holding its 96 notifications, the month of July 2026 in the
+  simulator stack holding its 97 notifications, the month of July 2026 in the
   reporting database, and one completed run of that month in the engine
   database.
 - The shell lesson 3 leaves, at the repository root, with
@@ -60,9 +60,9 @@ This lesson takes about 10 minutes.
    ```text
    measured 2026-07-01: 38 instances
    measured 2026-07-02: 34 instances
-   measured 2026-07-03: 45 instances
+   measured 2026-07-03: 46 instances
    ...
-   measured 2026-07-30: 59 instances
+   measured 2026-07-30: 61 instances
    measured 2026-07-31: 73 instances
    ```
 
@@ -224,9 +224,9 @@ Which panels carry a value in this lesson and which stay empty is what the
 eight steps below say, and each of them names the time range its panels need.
 
 1. `Tally / Fleet Overview`. With `Last 3 hours`, `Resources by type and state`
-   shows 42 instances `active`, 16 volumes `available` and 16 `in-use`,
+   shows 42 instances `active`, 11 volumes `available` and 17 `in-use`,
    9 floating IPs `active`, 6 images `active`, 4 load balancers `active`,
-   3 shares `available`, 3 volume snapshots `available`, and 3 volume backups
+   4 shares `available`, 3 volume snapshots `available`, and 3 volume backups
    `available`.
    Deleted resources are left out.
    `Resource count trend` draws the same counts as lines that climb to them
@@ -235,11 +235,13 @@ eight steps below say, and each of them names the time range its panels need.
    With the July range, `Projects (OpenStack)` is 6 and `Top 10 projects by
    instance count` lists the six tenant ids, four of them at 3 instances at the
    month's end and the CI tenant and the second Gardener tenant at 0. Over the
-   month the CI tenant peaked at 10 and the large Gardener tenant at 11.
+   month the CI tenant peaked at 10 and the large Gardener tenant at 11. The
+   panel reads the simulated exporter, which leaves the bare-metal servers out,
+   while `Resources by type and state` counts them as instances.
 
 2. `Tally / Ingestion Health`. With `Last 3 hours`, `Event ingest rate` shows
    one spike for cloud `os-sim` and source `collector` over the minutes the
-   month went out, 2138 events in all. How high the spike stands is your
+   month went out, 2152 events in all. How high the spike stands is your
    machine's, because it is those events over the span the collector took to
    drain its outbox: about five events per second where that took three
    minutes, and above 30 where it took half a minute.
@@ -251,7 +253,7 @@ eight steps below say, and each of them names the time range its panels need.
    collector of the compose stack, which the `openstack-collector` job scrapes
    by its alias on the `kind` network while the stack runs. Both carry the
    legend `os-sim tally-openstack-collector:8080`. They rose while the month
-   went out, by 19 events and about eight seconds on the run, and both read 0
+   went out, by 76 events and about five seconds on the run, and both read 0
    once the outbox has drained. `Projection replays` draws nothing.
 
    `Scrape health` lists six targets. `reporting-api`, `otel-collector`,
@@ -278,9 +280,9 @@ eight steps below say, and each of them names the time range its panels need.
    sums are the 14 days whole. `Projects by instances at the limit` lists its
    project, `34e991db9fc6466f8ca69b43f70fce65`, with 1. The same project
    leads `Projects by disk I/O` at about 18 MB/s, ahead of
-   `005be5adeef3d87e280d03d9d57c38b4` at about 9.5 MB/s, because the
+   `005be5adeef3d87e280d03d9d57c38b4` at about 8.4 MB/s, because the
    saturated instance reads and writes 8 MiB/s each way. `Projects by network
-   I/O` is led by `005be5adeef3d87e280d03d9d57c38b4` at about 16.3 MB/s: the
+   I/O` is led by `005be5adeef3d87e280d03d9d57c38b4` at about 15.0 MB/s: the
    saturated instance sends no more than the others.
 
    A row of `Projects by instances at the limit` links to
@@ -297,28 +299,30 @@ eight steps below say, and each of them names the time range its panels need.
    `project_id` on All.
 
    With `Last 3 hours`, `Idle instances` is 3, `Oversized instances` 3 and
-   `Unmeasured instances` 20. `Rated cost of idle and oversized instances`
-   reads 324.38 for `idle` and 505.96 for `oversized`, both in EUR, `Newest
+   `Unmeasured instances` 21. `Rated cost of idle and oversized instances`
+   reads 324.38 for `idle` and 504.89 for `oversized`, both in EUR, `Newest
    measured day` shows `2026-08-01 00:00:00`, the instant the 31st of July
    ended, and `Projects left out` is 0. The window is the 14 days up to that
    instant, which is what the dev overlay sets, so the cost is what the run of
    lesson 3 rated of those instances from the 18th of July on.
 
-   The 20 unmeasured instances are ones the month deleted and whose delete
-   notification is among the 96 the simulator holds back. Tally still counts
-   them as active, and the store holds no sample of them after they were
-   deleted, so the report names them apart instead of calling them idle. 16
-   belong to the CI tenant, `10e287d5788957a2a331cabd1b5dccdf`, two to
-   `005be5adeef3d87e280d03d9d57c38b4` and two to the second Gardener tenant,
-   `e31f9083a7e5ee15071a3bd53cb2bac7`.
+   18 of the 21 unmeasured instances are ones the month deleted and whose
+   delete notification is among the 97 the simulator holds back. Tally still
+   counts them as active, and the store holds no sample of them after they were
+   deleted, so the report names them apart instead of calling them idle. 11
+   belong to the CI tenant, `10e287d5788957a2a331cabd1b5dccdf`, and 7 to
+   `005be5adeef3d87e280d03d9d57c38b4`. The other three are the bare-metal
+   servers that outlive the month, one per classic project. No hypervisor runs
+   under them, so no exporter samples them.
 
    `Projects by cost of idle and oversized instances` lists the three classic
-   projects, `d5a8024946ddf673277b9e2490643a2c` first at 501.60, then
+   projects, `d5a8024946ddf673277b9e2490643a2c` first at 500.53, then
    `018504a6cc10019a40e3f9eef4dae529` at 221.84 and
    `34e991db9fc6466f8ca69b43f70fce65` at 106.90. `Reserved and used vCPUs` and
    `Reserved and used memory` draw one pair of lines per project. For
-   `d5a8024946ddf673277b9e2490643a2c` the pair is 24 vCPUs reserved and 1.6
-   used, and 48 GB of memory reserved and 12.8 GB used.
+   `d5a8024946ddf673277b9e2490643a2c` the pair is 88 vCPUs reserved and 1.6
+   used, and 560 GB of memory reserved and 12.8 GB used. 64 of those vCPUs and
+   512 GB of that memory are its bare-metal server.
 
    A row of the table links to
    `https://api.tally.127-0-0-1.nip.io:8443/api/v1/reports/instance-usage?cloud=os-sim&project_id=d5a8024946ddf673277b9e2490643a2c`
@@ -341,7 +345,7 @@ eight steps below say, and each of them names the time range its panels need.
 6. `Tally / Project Drilldown`. Set its `Reporting API` textbox to
    `https://api.tally.127-0-0-1.nip.io:8443`, as on Instance Usage.
    Pick `005be5adeef3d87e280d03d9d57c38b4` in the `project_id` variable, one of
-   the six ids and the Gardener tenant with the largest statement of lesson 3.
+   the six ids and the larger of the two Gardener tenants.
 
    With the July range, at the end of July, `Resources by type` shows 3
    servers, 8 volumes, 4 floating IPs, 2 routers, 1 image and 4 load balancers,
@@ -363,21 +367,22 @@ eight steps below say, and each of them names the time range its panels need.
 8. `Tally / Unattached Volumes`. Set its `Reporting API` textbox to
    `https://api.tally.127-0-0-1.nip.io:8443`, as on Instance Usage.
 
-   With `Last 3 hours`, `Unattached volumes` is 16, the 16 volumes `available`
+   With `Last 3 hours`, `Unattached volumes` is 11, the 11 volumes `available`
    of Fleet Overview: each of them has held its state since a day in July,
    further back than the 30 days `Threshold in days` shows. `Unattached
-   capacity` reads 1050 GB, `Rated cost since unattached` 49.22, a sum in EUR,
+   capacity` reads 800 GB, `Rated cost since unattached` 38.73, a sum in EUR,
    and `Projects left out` 0. `Projects by unattached capacity` lists four
-   tenants, `005be5adeef3d87e280d03d9d57c38b4` first with 600 GB, and
-   `Projects by rated cost` lists the same four, that tenant first at 23.34.
-   `Unattached capacity trend` draws one line, `os-sim`, that ends at 1050 GB.
+   tenants, `005be5adeef3d87e280d03d9d57c38b4` first with 350 GB, and
+   `Projects by rated cost` lists the same four,
+   `34e991db9fc6466f8ca69b43f70fce65` first at 14.79.
+   `Unattached capacity trend` draws one line, `os-sim`, that ends at 800 GB.
 
    The cost is what the run of lesson 3 rated of each volume from the instant
    its state began, and it ends with July: no run covers August, so the sum
    stops there. A row of either table links to
    `https://api.tally.127-0-0-1.nip.io:8443/api/v1/reports/unattached-volumes?cloud=os-sim&project_id=005be5adeef3d87e280d03d9d57c38b4`
    for its project, which answers 401 for the reason the link of Instance
-   Load does. `curl` with the token of lesson 1 lists the 13 volumes of
+   Load does. `curl` with the token of lesson 1 lists the 8 volumes of
    that tenant from the same URL, each with `cost_through`
    `2026-08-01T00:00:00Z`.
 
@@ -566,7 +571,7 @@ the billing track runs it after that track's last lesson rather than here.
 This is the state this track leaves behind:
 
 - the kind cluster `tally` with the dev overlay;
-- the compose stack with the simulator holding 96 notifications, so
+- the compose stack with the simulator holding 97 notifications, so
   `GET /clock` on `http://127.0.0.1:8091/clock` answers `holding` true;
 - the reporting database holding the month of seed 1 on `os-sim` minus the held
   share, with an empty project registry, and the 31 measured days of July;
