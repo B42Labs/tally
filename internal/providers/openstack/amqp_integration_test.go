@@ -748,6 +748,62 @@ func TestConsumerAcknowledgesWhatItCannotRecord(t *testing.T) {
 	waitFor(t, "the queue is drained", func() bool { return readyMessages(t, publisher) == 0 })
 }
 
+// TestConsumerSkipsTheShareNotificationsTheTableLeavesOut covers the manila
+// types the mapping table has no entry for: the four .start halves and the
+// used bytes some drivers send. Each is acknowledged and counted as skipped
+// under the type it arrived as, on the exchange manila publishes on.
+func TestConsumerSkipsTheShareNotificationsTheTableLeavesOut(t *testing.T) {
+	url := startBroker(t)
+	publisher := openChannel(t, url)
+	declareExchanges(t, publisher, "openstack")
+
+	box := newOutbox(t)
+	consumer, m, stop := startConsumer(t, testConfig(url, []string{"openstack"}, testBufferMax), box)
+	waitFor(t, "the consumer is connected", consumer.Connected)
+
+	// One channel, so the broker delivers these in the order they are published
+	// and the booked create at the end says the five before it were handled.
+	unmapped := []string{
+		"share.create.start", "share.delete.start", "share.extend.start", "share.shrink.start",
+		"share.consumed.size",
+	}
+	for i, eventType := range unmapped {
+		publish(t, publisher, "openstack", wrap(t, fmt.Sprintf(`{
+			"message_id": "41111111-2222-4333-8444-55555555555%d",
+			"event_type": %q,
+			"timestamp": "2026-03-01 12:00:00.000000",
+			"_context_project_id": "9c4a1b2d3e4f5061728394a5b6c7d8e9",
+			"payload": {
+				"share_id": "3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9",
+				"project_id": "9c4a1b2d3e4f5061728394a5b6c7d8e9",
+				"size": 100,
+				"share_type": "default"
+			}
+		}`, i, eventType)))
+	}
+	booked, messageID := fixture(t, "share-create-end")
+	publish(t, publisher, "openstack", booked)
+
+	waitFor(t, "the share's create is buffered", func() bool { return box.Depth() == 1 })
+	if got := storedEventIDs(t, box); !slices.Equal(got, []string{messageID}) {
+		t.Errorf("buffered event ids = %v, want only [%s]", got, messageID)
+	}
+	for _, eventType := range unmapped {
+		if got := consumedTotal(m.skipped, eventType); got != 1 {
+			t.Errorf("tally_collector_skipped_total{event_type=%q} = %v, want 1", eventType, got)
+		}
+		if got := consumedTotal(m.consumed, eventType); got != 0 {
+			t.Errorf("tally_collector_consumed_total{event_type=%q} = %v, want 0", eventType, got)
+		}
+	}
+	if got := consumedTotal(m.consumed, "share.create.end"); got != 1 {
+		t.Errorf("tally_collector_consumed_total{event_type=%q} = %v, want 1", "share.create.end", got)
+	}
+
+	stop()
+	waitFor(t, "the queue is drained", func() bool { return readyMessages(t, publisher) == 0 })
+}
+
 // TestConsumerRecoversWhenTheExchangeAppearsLater covers the deployment where
 // the collector starts before any service it collects has published anything:
 // none of the configured exchanges exists, so there is nothing to bind, the
