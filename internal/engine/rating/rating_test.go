@@ -98,6 +98,36 @@ pricing:
         shutoff: "0.123456"
 `
 
+// byTypeModel prices a bare-metal server per server model, under a state
+// modifier, and beside a volume that keeps one price and its type modifiers.
+// The second dimension is what shows that a draft is counted once however many
+// dimensions its type has no price in.
+const byTypeModel = `version: "2026-03"
+valid_from: "2026-03-01T00:00:00Z"
+currency: "EUR"
+pricing:
+  openstack:
+    baremetal_server:
+      dimensions:
+        - metric: "count"
+          type: "time_gauge"
+          price_per_unit_hour_by_type:
+            bm1.gpu: "12.50"
+        - metric: "racks"
+          type: "time_gauge"
+          price_per_unit_hour_by_type:
+            bm1.gpu: "1"
+      state_modifiers:
+        shutoff: "0.5"
+    volume:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.0001"
+      type_modifiers:
+        hdd: "0.5"
+`
+
 // The resources the cases rate. Only the platform and the resource type select
 // a pricing entry; the rest travels through the pass untouched.
 var (
@@ -105,6 +135,7 @@ var (
 	volume     = source.Resource{Cloud: "prod", Platform: "openstack", ResourceType: "volume", ResourceID: "vol-1"}
 	floatingIP = source.Resource{Cloud: "prod", Platform: "openstack", ResourceType: "floating_ip", ResourceID: "fip-1"}
 	bucket     = source.Resource{Cloud: "prod", Platform: "openstack", ResourceType: "bucket", ResourceID: "buck-1"}
+	bareMetal  = source.Resource{Cloud: "prod", Platform: "openstack", ResourceType: "baremetal_server", ResourceID: "bm-1"}
 )
 
 // mustParse parses a model the case expects to hold.
@@ -340,6 +371,129 @@ func TestRateModifiers(t *testing.T) {
 	})
 }
 
+// TestRateByType rates drafts against dimensions that carry a price per type.
+// The type selects the price, and a type without one is billed at zero and
+// named, so an invoice short by a whole server says which model it lacks.
+func TestRateByType(t *testing.T) {
+	model := mustParse(t, byTypeModel)
+
+	unpriced := func(typeName string) []rating.UnpricedType {
+		return []rating.UnpricedType{{
+			Platform: "openstack", ResourceType: "baremetal_server", Type: typeName, Count: 1,
+		}}
+	}
+	for _, tc := range []struct {
+		name       string
+		resource   source.Resource
+		draft      metering.UsageDraft
+		want       []wantAmount
+		quantities []string
+		unpriced   []rating.UnpricedType
+		unreadable []rating.UnreadableQuantity
+	}{
+		{
+			name:     "an hour of a type the model prices",
+			resource: bareMetal,
+			draft:    draft("active", 60, map[string]any{"type": "bm1.gpu"}),
+			want:     []wantAmount{{"count", "12.50"}, {"racks", "0.00"}}, quantities: []string{"1", "0"},
+		},
+		{
+			name:     "a state modifier applies to a price per type",
+			resource: bareMetal,
+			draft:    draft("shutoff", 60, map[string]any{"type": "bm1.gpu"}),
+			want:     []wantAmount{{"count", "6.25"}, {"racks", "0.00"}}, quantities: []string{"1", "0"},
+		},
+		{
+			name:     "a type no price is named for",
+			resource: bareMetal,
+			draft:    draft("active", 60, map[string]any{"type": "bm1.hpc"}),
+			want:     []wantAmount{{"count", "0.00"}, {"racks", "0.00"}}, quantities: []string{"1", "0"},
+			unpriced: unpriced("bm1.hpc"),
+		},
+		{
+			name:     "a draft without a type",
+			resource: bareMetal,
+			draft:    draft("active", 60, nil),
+			want:     []wantAmount{{"count", "0.00"}, {"racks", "0.00"}}, quantities: []string{"1", "0"},
+			unpriced: unpriced(""),
+		},
+		{
+			name:     "a type spelled as null",
+			resource: bareMetal,
+			draft:    draft("active", 60, map[string]any{"type": nil}),
+			want:     []wantAmount{{"count", "0.00"}, {"racks", "0.00"}}, quantities: []string{"1", "0"},
+			unpriced: unpriced(""),
+		},
+		{
+			// The field is named as unreadable, and counting it as a type
+			// without a price as well would report one draft twice.
+			name:     "a type nothing reads as a name",
+			resource: bareMetal,
+			draft:    draft("active", 60, map[string]any{"type": float64(7)}),
+			want:     []wantAmount{{"count", "0.00"}, {"racks", "0.00"}}, quantities: []string{"1", "0"},
+			unreadable: []rating.UnreadableQuantity{
+				{Platform: "openstack", ResourceType: "baremetal_server", Field: "type", Count: 1},
+			},
+		},
+		{
+			name:     "a single price with a type modifier",
+			resource: volume,
+			draft:    draft("in-use", 17280, map[string]any{"size_gb": float64(200), "type": "hdd"}),
+			want:     []wantAmount{{"size_gb", "2.88"}}, quantities: []string{"200"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := rating.Rate(model, []metering.ResourceUsage{{
+				Resource: tc.resource,
+				Drafts:   []metering.UsageDraft{tc.draft},
+			}})
+
+			amounts := result.Resources[0].Records[0].Amounts
+			assertAmounts(t, amounts, tc.want)
+			assertQuantities(t, amounts, tc.quantities)
+			if !slices.Equal(result.UnpricedTypes, tc.unpriced) {
+				t.Errorf("UnpricedTypes = %+v, want %+v", result.UnpricedTypes, tc.unpriced)
+			}
+			if !slices.Equal(result.Unreadable, tc.unreadable) {
+				t.Errorf("Unreadable = %+v, want %+v", result.Unreadable, tc.unreadable)
+			}
+		})
+	}
+
+	t.Run("a draft without a type takes no price written under an empty name", func(t *testing.T) {
+		named := mustParse(t, strings.Replace(byTypeModel, `bm1.gpu: "12.50"`, `"": "12.50"`, 1))
+		result := rating.Rate(named, []metering.ResourceUsage{{
+			Resource: bareMetal,
+			Drafts:   []metering.UsageDraft{draft("active", 60, nil)},
+		}})
+
+		assertAmounts(t, result.Resources[0].Records[0].Amounts, []wantAmount{{"count", "0.00"}, {"racks", "0.00"}})
+		if want := unpriced(""); !slices.Equal(result.UnpricedTypes, want) {
+			t.Errorf("UnpricedTypes = %+v, want %+v", result.UnpricedTypes, want)
+		}
+	})
+
+	t.Run("counts drafts and sorts by platform, resource type and type", func(t *testing.T) {
+		hpc := draft("active", 60, map[string]any{"type": "bm1.hpc"})
+		result := rating.Rate(model, []metering.ResourceUsage{
+			{Resource: bareMetal, Drafts: []metering.UsageDraft{hpc, hpc}},
+			{Resource: bareMetal, Drafts: []metering.UsageDraft{draft("active", 60, map[string]any{"type": "bm1.cpu"})}},
+			{Resource: bareMetal, Drafts: []metering.UsageDraft{hpc}},
+		})
+
+		data, err := json.Marshal(result.UnpricedTypes)
+		if err != nil {
+			t.Fatalf("Marshal() error = %v, want nil", err)
+		}
+		// The names are the ones a reader of runs.stats finds the slice under.
+		const want = `[{"platform":"openstack","resource_type":"baremetal_server","type":"bm1.cpu","count":1},` +
+			`{"platform":"openstack","resource_type":"baremetal_server","type":"bm1.hpc","count":3}]`
+		if string(data) != want {
+			t.Errorf("Marshal() = %s, want %s", data, want)
+		}
+	})
+}
+
 // TestRateEmitsEveryDimension rates records that carry no quantity a dimension
 // can be billed from. Every dimension is still emitted, at 0.00 and in the
 // order the pricing entry lists it, so a record shows what it was held against.
@@ -546,7 +700,7 @@ func TestUnpriced(t *testing.T) {
 }
 
 func TestRateEmptyInput(t *testing.T) {
-	model := mustParse(t, conceptModel)
+	model := mustParse(t, byTypeModel)
 
 	cases := []struct {
 		name      string
@@ -567,6 +721,9 @@ func TestRateEmptyInput(t *testing.T) {
 			}
 			if len(result.Unpriced) != 0 {
 				t.Errorf("Unpriced = %v, want none", result.Unpriced)
+			}
+			if len(result.UnpricedTypes) != 0 {
+				t.Errorf("UnpricedTypes = %v, want none", result.UnpricedTypes)
 			}
 		})
 	}
@@ -780,6 +937,27 @@ func TestRatePeriod(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name string
+		size map[string]any
+		want string
+	}{
+		{name: "a type without a price", size: map[string]any{"type": "bm1.hpc"}, want: "bm1.hpc"},
+		{name: "no type where the dimension is priced by type", size: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := rating.RatePeriod(mustParse(t, byTypeModel), "openstack", "baremetal_server", "active",
+				tc.size, march, april)
+			var unpriced *rating.UnpricedTypeError
+			if !errors.As(err, &unpriced) {
+				t.Fatalf("RatePeriod() = %+v, %v, want a *rating.UnpricedTypeError", got, err)
+			}
+			if unpriced.Type != tc.want {
+				t.Errorf("Type = %q, want %q", unpriced.Type, tc.want)
+			}
+		})
+	}
+
 	t.Run("a size carrying a reserved field", func(t *testing.T) {
 		got, err := rating.RatePeriod(model, "openstack", "instance", "active",
 			map[string]any{"minutes": float64(1)}, march, april)
@@ -820,6 +998,8 @@ func FuzzRatePeriod(f *testing.F) {
 	f.Add("volume", "in-use", `{"size_gb":100,"type":"hdd"}`)
 	f.Add("instance", "", `{"minutes":1}`)
 	f.Add("image", "", `{}`)
+	f.Add("baremetal_server", "active", `{"type":"bm1.gpu"}`)
+	f.Add("baremetal_server", "active", `{"type":"bm1.hpc"}`)
 
 	f.Fuzz(func(t *testing.T, resourceType, state, usage string) {
 		var size map[string]any
@@ -832,15 +1012,17 @@ func FuzzRatePeriod(f *testing.F) {
 		got, err := rating.RatePeriod(model, "openstack", resourceType, state, size, march, april)
 		var reserved *metering.ReservedFieldError
 		var unreadable *rating.UnreadableError
+		var unpriced *rating.UnpricedTypeError
 		switch {
 		case err == nil:
 			if want := len(model.Pricing["openstack"][resourceType].Dimensions); len(got.Amounts) != want {
 				t.Errorf("RatePeriod() rated %d amounts, want one per dimension, %d", len(got.Amounts), want)
 			}
-		case errors.Is(err, rating.ErrUnpriced), errors.As(err, &reserved), errors.As(err, &unreadable):
+		case errors.Is(err, rating.ErrUnpriced), errors.As(err, &reserved),
+			errors.As(err, &unreadable), errors.As(err, &unpriced):
 		default:
-			t.Errorf("RatePeriod() error = %v, want rating.ErrUnpriced, "+
-				"a *metering.ReservedFieldError or a *rating.UnreadableError", err)
+			t.Errorf("RatePeriod() error = %v, want rating.ErrUnpriced, a *metering.ReservedFieldError, "+
+				"a *rating.UnreadableError or a *rating.UnpricedTypeError", err)
 		}
 	})
 }

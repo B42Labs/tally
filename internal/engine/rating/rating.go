@@ -15,7 +15,9 @@
 // operator as a warning in the run's stats. A usage field that holds a value
 // nothing can be read as a number is counted in Result.Unreadable the same way:
 // it is billed as zero, and a line item short by a whole metric has to be
-// visible rather than pass for a resource that consumed nothing.
+// visible rather than pass for a resource that consumed nothing. A dimension
+// priced by type bills a type it names no price for at zero as well, and
+// Result.UnpricedTypes counts it.
 //
 // The normative specification is roadmap/03-phase-3-metering-rating.md, WP 3.6.
 package rating
@@ -38,7 +40,8 @@ import (
 // prices them: the minutes a time_gauge dimension is billed over, which
 // metering writes into every draft under usageMinutes in
 // internal/engine/metering/metering.go, and the size field whose value selects
-// a type modifier. Renaming either one there renames it here.
+// a type modifier or the price of a type. Renaming either one there renames it
+// here.
 const (
 	usageMinutes = "minutes"
 	usageType    = "type"
@@ -54,8 +57,9 @@ var (
 )
 
 // Result is what one rating pass produced: the amounts of every priced
-// resource, the resource types no price was found for, and the usage fields
-// that held a value no quantity could be read from.
+// resource, the resource types no price was found for, the types a dimension
+// priced by type names no price for, and the usage fields that held a value no
+// quantity could be read from.
 type Result struct {
 	// Currency is the currency of the model the amounts were rated with. A
 	// model version carries one currency, so every amount here is in it.
@@ -66,6 +70,10 @@ type Result struct {
 	// Unpriced counts the skipped resources per platform and resource type,
 	// sorted by platform and then by resource type.
 	Unpriced []UnpricedResourceType
+	// UnpricedTypes counts the drafts a dimension priced by type billed at zero
+	// because it names no price for their type, per platform, resource type and
+	// type, sorted the same way.
+	UnpricedTypes []UnpricedType
 	// Unreadable counts the drafts whose usage held an unreadable value, per
 	// platform, resource type, and field, sorted the same way.
 	Unreadable []UnreadableQuantity
@@ -114,6 +122,18 @@ type UnpricedResourceType struct {
 	Count        int    `json:"count"`
 }
 
+// UnpricedType is a type a dimension priced by type names no price for: a
+// server model that went into service before its price went into the model, say.
+// Type is empty for the drafts that carry no type at all. Count counts drafts,
+// not the dimensions the price was looked up for. The run writes the slice into
+// runs.stats.unpriced_types, which is what the JSON tags name the fields for.
+type UnpricedType struct {
+	Platform     string `json:"platform"`
+	ResourceType string `json:"resource_type"`
+	Type         string `json:"type"`
+	Count        int    `json:"count"`
+}
+
 // UnreadableQuantity is a usage field a draft held a value under that no
 // quantity could be read from: a size a collector sent as a flavor name, say,
 // which the size schema of its resource type lets through. The field is billed
@@ -134,6 +154,13 @@ type unpricedKey struct {
 	resourceType string
 }
 
+// unpricedTypeKey is the triple UnpricedTypes counts by while the pass runs.
+type unpricedTypeKey struct {
+	platform     string
+	resourceType string
+	typeName     string
+}
+
 // unreadableKey is the triple Unreadable counts by while the pass runs.
 type unreadableKey struct {
 	platform     string
@@ -142,9 +169,10 @@ type unreadableKey struct {
 }
 
 // Rate rates every resource against the model. It returns no error: a resource
-// type the model does not price is reported in Result.Unpriced, a value no
+// type the model does not price is reported in Result.Unpriced, a type a
+// dimension priced by type does not name in Result.UnpricedTypes, a value no
 // quantity reads from in Result.Unreadable, and a quantity a draft does not
-// carry at all is billed as zero, which are the three things that can still be
+// carry at all is billed as zero, which are the four things that can still be
 // missing once a model has been imported.
 //
 // State and type modifiers apply to time_gauge dimensions only. A counter
@@ -154,6 +182,7 @@ type unreadableKey struct {
 func Rate(model pricing.Model, resources []metering.ResourceUsage) Result {
 	result := Result{Currency: model.Currency}
 	unpriced := make(map[unpricedKey]int)
+	unpricedTypes := make(map[unpricedTypeKey]int)
 	unreadable := make(map[unreadableKey]int)
 
 	for _, resource := range resources {
@@ -165,9 +194,14 @@ func Rate(model pricing.Model, resources []metering.ResourceUsage) Result {
 
 		records := make([]RecordRating, 0, len(resource.Drafts))
 		for _, draft := range resource.Drafts {
-			rated, fields := rateDraft(entry, draft)
+			rated, found := rateDraft(entry, draft)
 			records = append(records, rated)
-			for _, field := range fields {
+			if found.typeUnpriced {
+				unpricedTypes[unpricedTypeKey{
+					resource.Resource.Platform, resource.Resource.ResourceType, found.typeName,
+				}]++
+			}
+			for _, field := range found.unreadable {
 				unreadable[unreadableKey{
 					resource.Resource.Platform, resource.Resource.ResourceType, field,
 				}]++
@@ -193,6 +227,22 @@ func Rate(model pricing.Model, resources []metering.ResourceUsage) Result {
 		)
 	})
 
+	for key, count := range unpricedTypes {
+		result.UnpricedTypes = append(result.UnpricedTypes, UnpricedType{
+			Platform:     key.platform,
+			ResourceType: key.resourceType,
+			Type:         key.typeName,
+			Count:        count,
+		})
+	}
+	slices.SortFunc(result.UnpricedTypes, func(a, b UnpricedType) int {
+		return cmp.Or(
+			cmp.Compare(a.Platform, b.Platform),
+			cmp.Compare(a.ResourceType, b.ResourceType),
+			cmp.Compare(a.Type, b.Type),
+		)
+	})
+
 	for key, count := range unreadable {
 		result.Unreadable = append(result.Unreadable, UnreadableQuantity{
 			Platform:     key.platform,
@@ -212,15 +262,27 @@ func Rate(model pricing.Model, resources []metering.ResourceUsage) Result {
 	return result
 }
 
+// findings is what one draft could not be billed by.
+type findings struct {
+	// unreadable is the usage fields the draft holds a value under that nothing
+	// could be read from, each named once however many dimensions were rated
+	// from it.
+	unreadable []string
+	// typeUnpriced reports that a dimension priced by type names no price for
+	// typeName, which is the type the draft carries and empty where it carries
+	// none.
+	typeUnpriced bool
+	typeName     string
+}
+
 // rateDraft rates one draft against the pricing entry of its resource type, in
-// the order the entry lists its dimensions. Beside the rating it returns the
-// usage fields it found a value under that it could not read, each named once
-// however many dimensions were rated from it.
-func rateDraft(entry pricing.ResourcePricing, draft metering.UsageDraft) (RecordRating, []string) {
-	var unreadable []string
+// the order the entry lists its dimensions. Beside the rating it returns what
+// of the draft it could not bill by, which Rate counts.
+func rateDraft(entry pricing.ResourcePricing, draft metering.UsageDraft) (RecordRating, findings) {
+	var found findings
 	note := func(field string) {
-		if !slices.Contains(unreadable, field) {
-			unreadable = append(unreadable, field)
+		if !slices.Contains(found.unreadable, field) {
+			found.unreadable = append(found.unreadable, field)
 		}
 	}
 
@@ -232,14 +294,17 @@ func rateDraft(entry pricing.ResourcePricing, draft metering.UsageDraft) (Record
 	stateModifier := money.RoundQuantity(modifierOr1(entry.StateModifiers, draft.State))
 	typeModifier := unmodified
 	// A size field named type is what the type modifiers of volumes and ionos
-	// servers key on. A resource that carries no type at all has none to be
-	// modified by; one that carries a type nothing reads as a name is billed
-	// unmodified, at a price the operator wrote for no type, so the run names
-	// the field.
-	if value, held := draft.Usage[usageType]; held && value != nil {
-		if name, isName := value.(string); isName {
-			typeModifier = modifierOr1(entry.TypeModifiers, name)
+	// servers key on, and what selects the price of a dimension priced by type.
+	// A resource that carries no type at all has none to be modified by; one
+	// that carries a type nothing reads as a name is billed unmodified, at a
+	// price the operator wrote for no type, so the run names the field.
+	typeName, typed := "", false
+	typeUnreadable := false
+	if value := draft.Usage[usageType]; value != nil {
+		if typeName, typed = value.(string); typed {
+			typeModifier = modifierOr1(entry.TypeModifiers, typeName)
 		} else {
+			typeUnreadable = true
 			note(usageType)
 		}
 	}
@@ -267,9 +332,20 @@ func rateDraft(entry pricing.ResourcePricing, draft metering.UsageDraft) (Record
 			if !readable {
 				note(usageMinutes)
 			}
+			price := dimension.PricePerUnitHour
+			if dimension.PricePerUnitHourByType != nil {
+				// A draft without a type may not match a price the file
+				// spells under an empty name, so the lookup is held to typed.
+				named, priced := dimension.PricePerUnitHourByType[typeName]
+				if typed && priced {
+					price = named
+				} else if !typeUnreadable {
+					found.typeUnpriced, found.typeName = true, typeName
+				}
+			}
 			hours := money.Div(minutes, minutesPerHour)
 			cost = hours.Mul(quantity).
-				Mul(dimension.PricePerUnitHour).
+				Mul(price).
 				Mul(stateModifier).
 				Mul(typeModifier)
 		case pricing.TypeCounter:
@@ -282,7 +358,7 @@ func rateDraft(entry pricing.ResourcePricing, draft metering.UsageDraft) (Record
 			Quantity: quantity,
 		})
 	}
-	return RecordRating{Amounts: amounts, StateModifier: stateModifier}, unreadable
+	return RecordRating{Amounts: amounts, StateModifier: stateModifier}, found
 }
 
 // modifierOr1 is the modifier a key carries, or one where the entry names

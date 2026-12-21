@@ -28,6 +28,22 @@ func (e *UnreadableError) Error() string {
 		strings.Join(e.Fields, ", "))
 }
 
+// UnpricedTypeError names the type a dimension priced by type holds no price
+// for, empty where the size carries none. RatePeriod returns it where Rate
+// would bill such a dimension at zero and count the type in
+// Result.UnpricedTypes.
+type UnpricedTypeError struct {
+	Type string
+}
+
+// Error names the type.
+func (e *UnpricedTypeError) Error() string {
+	if e.Type == "" {
+		return "the resource type is priced by type, and the size carries none"
+	}
+	return fmt.Sprintf("the pricing model names no price for the type %q", e.Type)
+}
+
 // RatePeriod rates one resource of platform and resourceType that holds state
 // and size over the whole of [periodFrom, periodTo). The draft is the one
 // metering.PeriodDraft builds and the amounts are the ones Rate computes, so
@@ -35,9 +51,10 @@ func (e *UnreadableError) Error() string {
 //
 // The error of metering.PeriodDraft is returned unchanged, a
 // *metering.ReservedFieldError among them. A resource type the model does not
-// price is ErrUnpriced, and a size holding a value no quantity reads from is a
-// *UnreadableError: a run bills either at zero and names it in its stats, and
-// a single resource has no stats to name it in.
+// price is ErrUnpriced, a size holding a value no quantity reads from is a
+// *UnreadableError, and a type a dimension priced by type does not name is a
+// *UnpricedTypeError: a run bills each of them at zero and names it in its
+// stats, and a single resource has no stats to name it in.
 func RatePeriod(model pricing.Model, platform, resourceType, state string,
 	size map[string]any, periodFrom, periodTo time.Time,
 ) (RecordRating, error) {
@@ -59,6 +76,9 @@ func RatePeriod(model pricing.Model, platform, resourceType, state string,
 			fields = append(fields, unreadable.Field)
 		}
 		return RecordRating{}, &UnreadableError{Fields: fields}
+	}
+	if len(result.UnpricedTypes) > 0 {
+		return RecordRating{}, &UnpricedTypeError{Type: result.UnpricedTypes[0].Type}
 	}
 	return result.Resources[0].Records[0], nil
 }
