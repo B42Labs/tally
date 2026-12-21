@@ -15,11 +15,12 @@
 <td>{{.ResourceType}}</td>
 <td>{{.Metric}}</td>
 <td>{{.Type}}</td>
+<td>{{.PerType}}</td>
 <td class="number">{{price .Price}}</td>
 <td>{{range .StateModifiers}}{{.Key}}: {{price .Value}}<br>{{else}}none{{end}}</td>
 <td>{{range .TypeModifiers}}{{.Key}}: {{price .Value}}<br>{{else}}none{{end}}</td>
 </tr>
-{{else}}<tr><td colspan="7">{{emptyText .Rows.Table "this catalog prices nothing"}}</td></tr>
+{{else}}<tr><td colspan="8">{{emptyText .Rows.Table "this catalog prices nothing"}}</td></tr>
 {{end}}</tbody>
 </table>
 {{end}}
