@@ -36,13 +36,14 @@ import (
 // The fixtures every subtest builds its cloud from. The resource types are
 // registered in no size schema, so a size a subtest invents is measured against
 // nothing; the subtest about a refused correction registers a type of its own
-// for exactly that.
+// for exactly that. Migration 0019 seeds openstack/share, so the share of these
+// fixtures is a type of a name no migration seeds.
 const (
 	platform    = "openstack"
 	adapterName = "fake"
 	projectA    = "project-a"
 	projectB    = "project-b"
-	typeShare   = "share"
+	typeShare   = "fake_share"
 	typeRouter  = "router"
 	typeQuota   = "quota"
 )
@@ -1877,7 +1878,7 @@ func TestSync(t *testing.T) {
 		if res.Stats.Deferred != (reconciliation.Deferred{Transitional: 1}) {
 			t.Errorf("deferred = %+v, want the router in transition", res.Stats.Deferred)
 		}
-		if want := []string{"enumerating share: connection refused"}; !slices.Equal(res.Stats.Errors, want) {
+		if want := []string{"enumerating " + typeShare + ": connection refused"}; !slices.Equal(res.Stats.Errors, want) {
 			t.Errorf("stats errors = %q, want %q", res.Stats.Errors, want)
 		}
 		assertStoredDeferred(t, db, res, 1, 0)

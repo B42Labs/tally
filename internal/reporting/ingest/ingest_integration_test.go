@@ -1034,6 +1034,77 @@ func TestIngestHoldsCopySizesToTheSeededSchemas(t *testing.T) {
 	}
 }
 
+// TestIngestHoldsShareSizesToTheSeededSchema holds the strict pipeline to the
+// size schema migration 0019 seeds. A share has to say how big it is, and may
+// name its share type, which a manila before 2023.2 leaves out. A size the
+// schema accepts is stored and folded as it was sent.
+func TestIngestHoldsShareSizesToTheSeededSchema(t *testing.T) {
+	db := storetest.NewDB(t)
+	strict := ingest.New(registry.New(), true, nil, nil)
+	const cloud = "os-ingest-shares"
+
+	create := func(id string, size map[string]any) event.Event {
+		res := resource{cloud: cloud, resourceType: "share", id: id}
+		return res.event(id+"-create", "share.create.end", createTime, payloadOf("available", size))
+	}
+
+	refused := []struct {
+		name string
+		sent event.Event
+		// member is what the validator's reason names as the member it refused.
+		member string
+	}{
+		{name: "a share without a size", sent: create("share-sizeless", map[string]any{}), member: "size_gb"},
+		{name: "a share of no size", sent: create("share-empty", map[string]any{"size_gb": 0.0}), member: "size_gb"},
+		{
+			name:   "a share whose type is a number",
+			sent:   create("share-numbered", map[string]any{"size_gb": 100.0, "type": 7.0}),
+			member: "type",
+		},
+	}
+	accepted := []event.Event{
+		create("share-untyped", map[string]any{"size_gb": 100.0}),
+		create("share-typed", map[string]any{"size_gb": 100.0, "type": "default"}),
+	}
+
+	items := make([]json.RawMessage, 0, len(refused)+len(accepted))
+	for _, tc := range refused {
+		items = append(items, item(t, tc.sent))
+	}
+	for _, sent := range accepted {
+		items = append(items, item(t, sent))
+	}
+
+	out := batch(t, db, strict, items, event.SourceCollector, nil)
+
+	if out.Accepted != len(accepted) || out.Duplicates != 0 {
+		t.Errorf("Ingest() accepted %d and %d duplicates, want %d and 0",
+			out.Accepted, out.Duplicates, len(accepted))
+	}
+	if len(out.Rejected) != len(refused) {
+		t.Fatalf("Ingest() rejected %v, want the %d sizes the seeded schema refuses", out.Rejected, len(refused))
+	}
+	for i, tc := range refused {
+		t.Run("refuses "+tc.name, func(t *testing.T) {
+			got := out.Rejected[i]
+			assertRejected(t, got, i, tc.sent.EventID, "size_schema: ")
+			if !strings.Contains(got.Reason, tc.member) {
+				t.Errorf("rejected reason = %q, want it to name %s", got.Reason, tc.member)
+			}
+			assertDeadLettered(t, db, got.Reason, items[i])
+		})
+	}
+	for _, sent := range accepted {
+		t.Run("stores the size of "+sent.ResourceID, func(t *testing.T) {
+			assertStoredAsSent(t, db, sent)
+			key := projection.Key{Cloud: cloud, ResourceType: sent.ResourceType, ResourceID: sent.ResourceID}
+			if got := projectedSize(t, db, key); !reflect.DeepEqual(got, sent.Payload.Size) {
+				t.Errorf("projection size = %v, want %v as it was sent", got, sent.Payload.Size)
+			}
+		})
+	}
+}
+
 // storedPayload is the payload of a stored event, decoded.
 func storedPayload(t *testing.T, db storetest.DB, eventID string) map[string]any {
 	t.Helper()
