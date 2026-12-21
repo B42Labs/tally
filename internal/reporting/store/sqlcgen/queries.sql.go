@@ -652,6 +652,46 @@ func (q *Queries) DeleteSizeNames(ctx context.Context, cloud string) error {
 	return err
 }
 
+const deleteTypeRules = `-- name: DeleteTypeRules :exec
+DELETE FROM type_rules
+WHERE cloud = $1 AND becomes <> ALL($2::text[])
+`
+
+type DeleteTypeRulesParams struct {
+	Cloud  string
+	Unread []string
+}
+
+// The type rules of one cloud. A sync replaces them, the delete and the inserts
+// in one transaction, for the reason DeleteSizeNames gives. The rules that lead
+// to a type the run did not read to its end stay.
+func (q *Queries) DeleteTypeRules(ctx context.Context, arg DeleteTypeRulesParams) error {
+	_, err := q.db.Exec(ctx, deleteTypeRules, arg.Cloud, arg.Unread)
+	return err
+}
+
+const deleteUnheldTypeRules = `-- name: DeleteUnheldTypeRules :exec
+DELETE FROM type_rules r
+WHERE r.cloud = $1 AND r.becomes <> ALL($2::text[])
+  AND NOT EXISTS (
+    SELECT 1
+    FROM current_resources c
+    WHERE c.cloud = r.cloud AND c.resource_type = r.becomes AND c.state <> 'deleted')
+`
+
+type DeleteUnheldTypeRulesParams struct {
+	Cloud  string
+	Unread []string
+}
+
+// The same for a run that found no rule at all. A rule stays as well while a
+// resource is live under the type it leads to: with the last rule gone, the
+// ingest pipeline would no longer send that resource's events after it.
+func (q *Queries) DeleteUnheldTypeRules(ctx context.Context, arg DeleteUnheldTypeRulesParams) error {
+	_, err := q.db.Exec(ctx, deleteUnheldTypeRules, arg.Cloud, arg.Unread)
+	return err
+}
+
 const getAPITokenByTokenHash = `-- name: GetAPITokenByTokenHash :one
 SELECT id, token_hash, role, project_ids, description, created_at, revoked_at
 FROM api_tokens
@@ -1315,6 +1355,31 @@ func (q *Queries) InsertSyncRun(ctx context.Context, arg InsertSyncRunParams) (u
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const insertTypeRule = `-- name: InsertTypeRule :exec
+INSERT INTO type_rules (cloud, resource_type, member, value, becomes)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (cloud, resource_type, member, value) DO UPDATE SET becomes = EXCLUDED.becomes
+`
+
+type InsertTypeRuleParams struct {
+	Cloud        string
+	ResourceType string
+	Member       string
+	Value        string
+	Becomes      string
+}
+
+func (q *Queries) InsertTypeRule(ctx context.Context, arg InsertTypeRuleParams) error {
+	_, err := q.db.Exec(ctx, insertTypeRule,
+		arg.Cloud,
+		arg.ResourceType,
+		arg.Member,
+		arg.Value,
+		arg.Becomes,
+	)
+	return err
 }
 
 const listActiveAttributingRelations = `-- name: ListActiveAttributingRelations :many
@@ -3604,6 +3669,59 @@ func (q *Queries) ListResourceKeysWithoutStateSince(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const listResourceLives = `-- name: ListResourceLives :many
+SELECT resource_id, resource_type, state, created_at, deleted_at
+FROM current_resources
+WHERE cloud = $1
+  AND resource_type = ANY($2::text[])
+  AND resource_id = ANY($3::text[])
+ORDER BY resource_id, resource_type
+`
+
+type ListResourceLivesParams struct {
+	Cloud         string
+	ResourceTypes []string
+	ResourceIds   []string
+}
+
+type ListResourceLivesRow struct {
+	ResourceID   string
+	ResourceType string
+	State        string
+	CreatedAt    pgtype.Timestamptz
+	DeletedAt    pgtype.Timestamptz
+}
+
+// What the ingest pipeline places a collector's event by: the rows the given
+// resource ids hold under the given resource types, deleted ones included. The
+// primary key of current_resources leads with the cloud and the resource type, so
+// a lookup reads at most one row per id and type.
+func (q *Queries) ListResourceLives(ctx context.Context, arg ListResourceLivesParams) ([]ListResourceLivesRow, error) {
+	rows, err := q.db.Query(ctx, listResourceLives, arg.Cloud, arg.ResourceTypes, arg.ResourceIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListResourceLivesRow
+	for rows.Next() {
+		var i ListResourceLivesRow
+		if err := rows.Scan(
+			&i.ResourceID,
+			&i.ResourceType,
+			&i.State,
+			&i.CreatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listResourceTypes = `-- name: ListResourceTypes :many
 SELECT platform, resource_type, size_schema, updated_at
 FROM resource_types
@@ -3720,6 +3838,47 @@ func (q *Queries) ListSizeNames(ctx context.Context, arg ListSizeNamesParams) ([
 	for rows.Next() {
 		var i ListSizeNamesRow
 		if err := rows.Scan(&i.Member, &i.Value, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTypeRules = `-- name: ListTypeRules :many
+SELECT member, value, becomes
+FROM type_rules
+WHERE cloud = $1 AND resource_type = $2
+ORDER BY member, value
+`
+
+type ListTypeRulesParams struct {
+	Cloud        string
+	ResourceType string
+}
+
+type ListTypeRulesRow struct {
+	Member  string
+	Value   string
+	Becomes string
+}
+
+// What the ingest pipeline re-types a collector's event by: every rule stored
+// for its cloud and the resource type it arrived under. The order decides which
+// rule an event that matches two of them takes.
+func (q *Queries) ListTypeRules(ctx context.Context, arg ListTypeRulesParams) ([]ListTypeRulesRow, error) {
+	rows, err := q.db.Query(ctx, listTypeRules, arg.Cloud, arg.ResourceType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTypeRulesRow
+	for rows.Next() {
+		var i ListTypeRulesRow
+		if err := rows.Scan(&i.Member, &i.Value, &i.Becomes); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -3850,6 +4009,30 @@ type LockResourceParams struct {
 
 func (q *Queries) LockResource(ctx context.Context, arg LockResourceParams) error {
 	_, err := q.db.Exec(ctx, lockResource, arg.Column1, arg.Column2, arg.Column3)
+	return err
+}
+
+const lockTypeMoves = `-- name: LockTypeMoves :exec
+SELECT pg_advisory_xact_lock(hashtextextended('type_moves:' || $1::text, 0))
+`
+
+// The other side of LockTypeMovesShared: a sync takes it before it moves a
+// resource between two types or deletes the last rules. It waits for the ingest
+// batches in flight and holds back the ones behind it.
+func (q *Queries) LockTypeMoves(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, lockTypeMoves, dollar_1)
+	return err
+}
+
+const lockTypeMovesShared = `-- name: LockTypeMovesShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('type_moves:' || $1::text, 0))
+`
+
+// Keeps the type rules of one cloud and the types its resources live under as
+// they are until the transaction ends. An ingest batch takes it before it reads
+// them, and shares it with every other batch.
+func (q *Queries) LockTypeMovesShared(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, lockTypeMovesShared, dollar_1)
 	return err
 }
 
