@@ -45,6 +45,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/floatingips"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/layer3/routers"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/ports"
+	"github.com/gophercloud/gophercloud/v2/openstack/sharedfilesystems/v2/shares"
 	"github.com/gophercloud/gophercloud/v2/openstack/utils"
 	"github.com/gophercloud/gophercloud/v2/pagination"
 	"github.com/shopspring/decimal"
@@ -101,6 +102,11 @@ type openStackConfig struct {
 	// is off by default: a deployment that runs no octavia would otherwise fail
 	// to enumerate a type it does not have, on every sync, forever.
 	includeOctavia bool
+	// includeManila reports whether file shares belong to the inventory. It is
+	// off by default for the reason includeOctavia is: a deployment that runs no
+	// manila would otherwise fail to enumerate a type it does not have, on every
+	// sync, forever.
+	includeManila bool
 	// applicationKey is the metadata key whose value an instance or a volume is
 	// observed under as its application. Empty observes none.
 	applicationKey string
@@ -115,7 +121,7 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 	// every run rather than whichever the map iteration reached first.
 	for _, key := range slices.Sorted(maps.Keys(cfg)) {
 		switch key {
-		case "os_cloud", "include_octavia", "application_key":
+		case "os_cloud", "include_octavia", "include_manila", "application_key":
 		default:
 			return openStackConfig{}, fmt.Errorf("unknown setting %q", key)
 		}
@@ -140,6 +146,13 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 			return openStackConfig{}, fmt.Errorf("include_octavia must be a boolean, got %T", raw)
 		}
 		parsed.includeOctavia = includeOctavia
+	}
+	if raw, ok := cfg["include_manila"]; ok {
+		includeManila, ok := raw.(bool)
+		if !ok {
+			return openStackConfig{}, fmt.Errorf("include_manila must be a boolean, got %T", raw)
+		}
+		parsed.includeManila = includeManila
 	}
 	if raw, ok := cfg["application_key"]; ok {
 		applicationKey, ok := raw.(string)
@@ -202,6 +215,9 @@ func (a *openStack) services(cfg openStackConfig, since *time.Time, at time.Time
 			newClient:    openstack.NewLoadBalancerV2,
 			list:         listLoadBalancers,
 		})
+	}
+	if cfg.includeManila {
+		list = append(list, service{resourceType: "share", newClient: newShareClient, list: listShares})
 	}
 	return list
 }
@@ -647,16 +663,19 @@ func authenticate(ctx context.Context, parsed openStackConfig,
 }
 
 // probeAdminScope sends the one listing a cloud refuses a lesser account
-// outright, before any of the six that would narrow silently.
+// outright, before any of the seven that would narrow silently.
 //
-// Only one of the seven listings says so itself: nova answers an account
+// Only one of the eight listings says so itself: nova answers an account
 // without the reach with a 403 on all_tenants. Cinder takes the flag and ignores
 // it for an account that is not admin, on its volume listing and on its
 // snapshot and backup listings alike
 // (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/api.py#L135),
+// manila takes it and ignores it for an account its list_all_projects policy
+// does not admit
+// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/api.py#L2541-L2545),
 // and floating IP addresses, images and load balancers carry no such flag —
-// cinder, neutron, glance and octavia narrow the listing to the caller's own
-// project and answer 200. That answer is
+// cinder, manila, neutron, glance and octavia narrow the listing to the
+// caller's own project and answer 200. That answer is
 // indistinguishable from a complete one, so the missed-delete pass books a
 // delete correction for every projection row of every other project, the
 // endpoint reports a completed run, and no later run with a restored account
@@ -668,7 +687,7 @@ func authenticate(ctx context.Context, parsed openStackConfig,
 // here: whatever the role is called, an account that holds it is answered and
 // one that does not is refused. A name in adapter_config could establish
 // neither — it would only say which name to compare against, so a name that
-// happens to be in the token would pass the check while the six silent
+// happens to be in the token would pass the check while the seven silent
 // listings still narrowed, and the run would wipe every other project's rows
 // with nothing to say it had.
 func probeAdminScope(ctx context.Context, provider *gophercloud.ProviderClient,
@@ -916,7 +935,7 @@ func (a *openStack) listDeletedInstances(ctx context.Context, client *gopherclou
 	floor := at.Add(-maxDeletedWindow)
 
 	// A cloud that has not completed a run in a week would otherwise ask nova
-	// for a week of churn, inside the same budget the seven live listings share,
+	// for a week of churn, inside the same budget the eight live listings share,
 	// and time out before it can complete and move the bound. The window would
 	// then be longer on every following run: a ratchet with no way back, and one
 	// nothing but a hand-written sync_runs row recovers from.
@@ -1361,6 +1380,135 @@ func listLoadBalancers(ctx context.Context, client *gophercloud.ServiceClient, o
 				Unannounced:  loadBalancerUnannounced,
 			})
 		})
+}
+
+// shareRecycleBinMicroversion is the shared file system microversion from which
+// manila lists the shares in its recycle bin and says of each whether it is
+// there
+// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/api/views/shares.py#L206-L208).
+// The same version names a share's type by name as share_type_name, which
+// manila does from 2.6 on, and leaves the export locations out of the listing,
+// which it does from 2.9 on. A manila that cannot speak it refuses the request,
+// which leaves as an EnumerationError for share alone.
+const shareRecycleBinMicroversion = "2.69"
+
+// newShareClient builds the shared file system client the share listings are
+// read through, pinned to the microversion that lists the recycle bin.
+func newShareClient(provider *gophercloud.ProviderClient,
+	endpoint gophercloud.EndpointOpts,
+) (*gophercloud.ServiceClient, error) {
+	client, err := openstack.NewSharedFileSystemV2(provider, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("building the shared file system client: %w", err)
+	}
+	client.Microversion = shareRecycleBinMicroversion
+	return client, nil
+}
+
+// softDeletedShareOpts asks manila for every project's shares in its recycle
+// bin. shares.ListOpts has no member for is_soft_deleted, so the query is where
+// that half of the request comes from.
+type softDeletedShareOpts struct{}
+
+// ToShareListQuery renders the listing's query: all_tenants, and the recycle
+// bin flag the shared file system API has no option for.
+func (softDeletedShareOpts) ToShareListQuery() (string, error) {
+	return "?all_tenants=true&is_soft_deleted=true", nil
+}
+
+// listShares observes every project's file shares. Manila's inventory takes two
+// listings, because its default listing leaves out the shares in the recycle
+// bin
+// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/db/sqlalchemy/api.py#L2709-L2712),
+// and a share there is billed until manila deletes it: manila sends no
+// notification for a soft delete or a restore, and share.delete.end once it
+// removes the share. The recycle bin is therefore a second listing, disjoint
+// from the first. A share left out of both would be booked deleted while it
+// still occupies the storage.
+//
+// The default listing is asked first. A share soft-deleted between the two
+// requests is observed by both, and the later observation, which is identical,
+// replaces the earlier one (reconciliation.collect). One restored between them
+// is observed by neither and booked deleted, and the next run observes it again
+// and books it created at the poll.
+//
+// Neither request sets a limit. Manila answers an unlimited listing whole, and
+// gophercloud's SharePage asks for a second page only where a limit was sent;
+// paging by offset would let a share deleted between two pages shift the next
+// one and leave a share out of a listing the missed-delete pass takes for
+// complete.
+//
+// The recycle bin is walked even after the default listing failed, the way
+// listImages walks its hidden listing. A share manila names no project for is
+// not observed, under the ownerless rule of listSnapshots, and one flag spans
+// both listings, so an ownerless share in each is still one reason.
+func listShares(ctx context.Context, client *gophercloud.ServiceClient, out *observer) bool {
+	var reported bool
+	observe := func(share shares.Share) bool {
+		if share.ProjectID == "" {
+			if reported {
+				return true
+			}
+			reported = true
+			return out.fail(ctx, fmt.Errorf("manila reports the share %s without a project", share.ID))
+		}
+		size := map[string]any{"size_gb": quantity(int64(share.Size))}
+		if share.ShareTypeName != "" {
+			size["type"] = share.ShareTypeName
+		}
+		return out.observe(reconciliation.ObservedResource{
+			ResourceID: share.ID,
+			ProjectID:  share.ProjectID,
+			// Manila's status is booked as it reads, so a share in error or in
+			// shrinking_error is observed in that state, which a price list can
+			// bill through its state_modifiers.
+			State:     share.Status,
+			Size:      size,
+			CreatedAt: timestamp(share.CreatedAt),
+			// Manila's share view carries no updated_at, so a share it lists
+			// changed when it was created unless a manila adds the member.
+			ChangedAt:    changedAt(share.UpdatedAt, share.CreatedAt),
+			Transitional: transitionalShareStatuses[share.Status],
+			Introduced:   shareIntroduced,
+		})
+	}
+	return enumerate(ctx, out, shares.ListDetail(client, shares.ListOpts{AllTenants: true}),
+		shares.ExtractShares, observe) &&
+		enumerate(ctx, out, shares.ListDetail(client, softDeletedShareOpts{}),
+			shares.ExtractShares, observe)
+}
+
+// shareIntroduced are the size members of a share a manila before 2023.2 does
+// not announce. Such a manila names no share type in its notifications, so a
+// projection row built from its events lacks the member, and the sync delivers
+// it.
+var shareIntroduced = []string{"type"}
+
+// transitionalShareStatuses are the statuses manila holds a share in while an
+// operation on it is in flight: its TRANSITIONAL_STATUSES
+// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/common/constants.py#L154-L164),
+// and creating_from_snapshot and replication_change, which manila holds a share
+// in while it copies a snapshot into it and while it promotes a replica. The
+// others are statuses a share rests in, error and shrinking_error among them.
+var transitionalShareStatuses = map[string]bool{
+	"creating":               true,
+	"deleting":               true,
+	"manage_starting":        true,
+	"unmanage_starting":      true,
+	"extending":              true,
+	"shrinking":              true,
+	"migrating":              true,
+	"migrating_to":           true,
+	"restoring":              true,
+	"reverting":              true,
+	"server_migrating":       true,
+	"server_migrating_to":    true,
+	"backup_restoring":       true,
+	"backup_creating":        true,
+	"ensuring":               true,
+	"reverting_to_snapshot":  true,
+	"creating_from_snapshot": true,
+	"replication_change":     true,
 }
 
 // flavorCache resolves the flavors of a run's instances. A cloud of any size

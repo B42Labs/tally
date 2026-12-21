@@ -61,6 +61,7 @@ const (
 	portsPath          = "/network/v2.0/ports"
 	imagesPath         = "/image/v2/images"
 	loadBalancersPath  = "/load-balancer/v2.0/lbaas/loadbalancers"
+	sharesPath         = "/share/v2/shares/detail"
 	projectsPath       = "/identity/v3/projects"
 )
 
@@ -141,18 +142,21 @@ func keystoneToken(t *testing.T, serverURL string, missing, roles []string) []by
 
 // request is one call the cloud answered, as much of it as a test holds the
 // adapter to: which listing was asked for, what was asked of it, and the
-// compute and the block storage microversion it was asked at.
+// compute, the block storage and the shared file system microversion it was
+// asked at.
 type request struct {
 	path                string
 	query               url.Values
 	computeMicroversion string
 	volumeMicroversion  string
+	shareMicroversion   string
 }
 
 // listing is one registered set of recorded pages together with the requests it
 // answers. The live servers listing and the deleted-servers listing are sent to
 // one path and are told apart by their query alone, and so are the visible and
-// the hidden image listing, so a path holds more than one of these.
+// the hidden image listing and the default and the recycle bin share listing,
+// so a path holds more than one of these.
 type listing struct {
 	answers func(url.Values) bool
 	pages   [][]byte
@@ -213,6 +217,7 @@ func newCloud(t *testing.T, missing ...string) *cloud {
 			query:               r.URL.Query(),
 			computeMicroversion: r.Header.Get("X-OpenStack-Nova-API-Version"),
 			volumeMicroversion:  r.Header.Get("X-OpenStack-Volume-API-Version"),
+			shareMicroversion:   r.Header.Get("X-OpenStack-Manila-API-Version"),
 		}
 		c.seen = append(c.seen, seen)
 		cancelRun := c.cancelRun != nil && c.cancelOn(seen)
@@ -379,20 +384,32 @@ func (c *cloud) serveHidden(t *testing.T, fixtures ...string) {
 	c.answer(t, imagesPath, hidden, fixtures...)
 }
 
+// serveSoftDeleted answers the recycle bin listing, the one request to the
+// shares path that carries is_soft_deleted=true, the way serveHidden answers
+// the hidden images: registered without a fixture it answers with a 500, and a
+// cloud that registers none answers it with no share.
+func (c *cloud) serveSoftDeleted(t *testing.T, fixtures ...string) {
+	t.Helper()
+
+	c.answer(t, sharesPath, softDeleted, fixtures...)
+}
+
 // live, deleted and probe are the three requests that reach the servers path,
-// and live and hidden are the two that reach the images path. Every other
-// listing is registered as a live one, because no other is ever asked with
-// deleted=true or os_hidden=true and no other is ever probed.
+// live and hidden are the two that reach the images path, and live and
+// softDeleted the two that reach the shares path. Every other listing is
+// registered as a live one, because no other is ever asked with deleted=true,
+// os_hidden=true or is_soft_deleted=true and no other is ever probed.
 //
 // The probe is the scope request the run sends before it observes anything: one
 // server from the start of the listing. A page nova links on from carries the
 // same limit back, so the marker is what tells the two apart — the probe asks
 // for the head of the listing and never follows anything.
 func live(query url.Values) bool {
-	return !probe(query) && !deleted(query) && !hidden(query)
+	return !probe(query) && !deleted(query) && !hidden(query) && !softDeleted(query)
 }
-func deleted(query url.Values) bool { return query.Get("deleted") == "true" }
-func hidden(query url.Values) bool  { return query.Get("os_hidden") == "true" }
+func deleted(query url.Values) bool     { return query.Get("deleted") == "true" }
+func hidden(query url.Values) bool      { return query.Get("os_hidden") == "true" }
+func softDeleted(query url.Values) bool { return query.Get("is_soft_deleted") == "true" }
 func probe(query url.Values) bool {
 	return query.Get("limit") == "1" && query.Get("marker") == ""
 }
@@ -417,10 +434,11 @@ func (c *cloud) answer(t *testing.T, path string, answers func(url.Values) bool,
 		query := r.URL.Query()
 		page, answered, ok := c.page(path, query)
 		switch {
-		case !answered && hidden(query):
-			// The catch-all's answer: a hidden listing no test registered holds
-			// nothing. It is a 204, which gophercloud reads as an empty page, where
-			// glance itself would send a 200 with an empty listing.
+		case !answered && (hidden(query) || softDeleted(query)):
+			// The catch-all's answer: a hidden or a recycle bin listing no test
+			// registered holds nothing. It is a 204, which gophercloud reads as an
+			// empty page, where glance and manila would send a 200 with an empty
+			// listing.
 			w.WriteHeader(http.StatusNoContent)
 		case !ok:
 			w.WriteHeader(http.StatusInternalServerError)
@@ -720,6 +738,11 @@ func TestOpenStackRefusesAnUnusableConfig(t *testing.T) {
 			want: "include_octavia",
 		},
 		{
+			name: "include_manila is not a boolean",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_manila": "yes"},
+			want: "include_manila",
+		},
+		{
 			name: "application_key is not a string",
 			cfg:  map[string]any{"os_cloud": testCloud, "application_key": 42},
 			want: "application_key must be a string, got int",
@@ -822,6 +845,26 @@ func TestOpenStackReportsTheResourceTypesItEnumerates(t *testing.T) {
 				"floating_ip", "image", "instance", "loadbalancer", "volume", "volume_backup",
 				"volume_snapshot",
 			},
+		},
+		{
+			name: "manila is enumerated on request",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_manila": true},
+			want: []string{
+				"floating_ip", "image", "instance", "share", "volume", "volume_backup", "volume_snapshot",
+			},
+		},
+		{
+			name: "manila is enumerated beside octavia",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+			want: []string{
+				"floating_ip", "image", "instance", "loadbalancer", "share", "volume", "volume_backup",
+				"volume_snapshot",
+			},
+		},
+		{
+			name: "manila is left out where the setting is false",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_manila": false},
+			want: []string{"floating_ip", "image", "instance", "volume", "volume_backup", "volume_snapshot"},
 		},
 	}
 
@@ -1017,14 +1060,15 @@ func TestOpenStackRefusesAnAccountThatCannotSeeEveryProject(t *testing.T) {
 	writeCloudsYAML(t, cloud.URL)
 
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true}, nil, time.Now().UTC()))
+		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		nil, time.Now().UTC()))
 
-	// cinder, neutron, glance and octavia would each have answered 200 with the
-	// account's own project, and nothing downstream can tell that from the whole
-	// cloud: the missed-delete pass would book a delete for every row of every
-	// other project. So the run ends before the first listing rather than
-	// reporting one type at a time, and it names the entry an operator has to
-	// repair.
+	// cinder, neutron, glance, octavia and manila would each have answered 200
+	// with the account's own project, and nothing downstream can tell that from
+	// the whole cloud: the missed-delete pass would book a delete for every row
+	// of every other project. So the run ends before the first listing rather
+	// than reporting one type at a time, and it names the entry an operator has
+	// to repair.
 	if len(errs) != 1 {
 		t.Fatalf("ListResources() yielded %d errors, want 1", len(errs))
 	}
@@ -1051,7 +1095,7 @@ func TestOpenStackRefusesAnAccountThatCannotSeeEveryProject(t *testing.T) {
 	// not observe at all, not even through the one listing that would have
 	// refused it loudly.
 	for _, path := range []string{
-		serversPath, volumesPath, floatingIPsPath, imagesPath, loadBalancersPath,
+		serversPath, volumesPath, floatingIPsPath, imagesPath, loadBalancersPath, sharesPath,
 	} {
 		if requests := cloud.requestsTo(path); len(requests) != 0 {
 			t.Errorf("the cloud answered %d requests for %s, want none", len(requests), path)
@@ -1278,7 +1322,8 @@ func TestOpenStackReachesEveryServiceItEnumerates(t *testing.T) {
 	writeCloudsYAML(t, newCloud(t).URL)
 
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true}, nil, time.Now().UTC()))
+		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		nil, time.Now().UTC()))
 
 	if len(errs) != 0 {
 		t.Fatalf("ListResources() errors = %v, want none", errs)
@@ -2474,6 +2519,402 @@ func TestOpenStackEndsTheRunCancelledDuringTheHiddenListing(t *testing.T) {
 	}
 }
 
+// The shares shares.json holds, as the adapter observes them: manila's status
+// as it reads, the share type's name where manila names one, and the instant
+// manila created the share, which its listing also reports as the last change
+// because the listing carries no updated_at.
+var listedShares = []string{
+	`type=share id=5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 ` +
+		`state=available size={"size_gb":100,"type":"default"} created=2026-06-10T09:00:00Z UTC ` +
+		`deleted=none changed=2026-06-10T09:00:00Z UTC transitional=false`,
+	`type=share id=6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 ` +
+		`state=error size={"size_gb":50,"type":"replicated"} created=2026-06-12T14:30:00Z UTC ` +
+		`deleted=none changed=2026-06-12T14:30:00Z UTC transitional=false`,
+	`type=share id=5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 ` +
+		`state=available size={"size_gb":200,"type":"replicated"} created=2026-06-14T16:45:00Z UTC ` +
+		`deleted=none changed=2026-06-14T16:45:00Z UTC transitional=false`,
+	// A null share_type_name and an empty one name no type.
+	`type=share id=7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 ` +
+		`state=available size={"size_gb":20} created=2026-05-02T08:15:00Z UTC ` +
+		`deleted=none changed=2026-05-02T08:15:00Z UTC transitional=false`,
+	`type=share id=8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 ` +
+		`state=available size={"size_gb":10} created=2026-05-03T08:15:00Z UTC ` +
+		`deleted=none changed=2026-05-03T08:15:00Z UTC transitional=false`,
+}
+
+// recycledShare is the share shares_soft_deleted.json holds in manila's recycle
+// bin, observed like any other.
+const recycledShare = `type=share id=9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b ` +
+	`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=available size={"size_gb":30,"type":"default"} ` +
+	`created=2026-06-20T11:00:00Z UTC deleted=none changed=2026-06-20T11:00:00Z UTC transitional=false`
+
+// withManila is the adapter_config of a cloud whose shares are enumerated.
+var withManila = map[string]any{"os_cloud": testCloud, "include_manila": true}
+
+func TestOpenStackObservesSharesOnlyOnRequest(t *testing.T) {
+	t.Run("manila is left alone by default", func(t *testing.T) {
+		cloud := newCloud(t)
+		cloud.serve(t, sharesPath, "shares.json")
+		writeCloudsYAML(t, cloud.URL)
+
+		observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+			map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
+
+		if len(errs) != 0 {
+			t.Fatalf("ListResources() errors = %v, want none", errs)
+		}
+		if len(observed) != 0 {
+			t.Errorf("ListResources() yielded %d observations, want 0", len(observed))
+		}
+		// A deployment that runs no manila must not be asked about it at all.
+		for _, seen := range cloud.requests() {
+			if strings.HasPrefix(seen.path, "/share/") {
+				t.Errorf("the cloud answered a request for %s, want none to the shared file system", seen.path)
+			}
+		}
+	})
+
+	t.Run("manila is enumerated on request", func(t *testing.T) {
+		cloud := newCloud(t)
+		cloud.serve(t, sharesPath, "shares.json")
+		writeCloudsYAML(t, cloud.URL)
+
+		observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+			withManila, nil, time.Now().UTC()))
+		if len(errs) != 0 {
+			t.Fatalf("ListResources() errors = %v, want none", errs)
+		}
+
+		assertObserved(t, observed, listedShares...)
+		if requests := cloud.requestsTo(sharesPath); len(requests) != 2 {
+			t.Errorf("the cloud answered %d requests for %s, want both share listings", len(requests), sharesPath)
+		}
+	})
+}
+
+func TestOpenStackObservesEveryProjectsShares(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, sharesPath, "shares.json")
+	cloud.serveSoftDeleted(t, "shares_empty.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		withManila, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	assertObserved(t, observed, listedShares...)
+
+	// The default listing goes first, so a share soft-deleted between the two
+	// requests is observed twice rather than not at all. Neither asks for a
+	// limit: manila answers an unlimited listing whole, and paging by offset
+	// could skip a share. Both are asked at the microversion that lists the
+	// recycle bin and names a share's type.
+	requests := cloud.requestsTo(sharesPath)
+	if len(requests) != 2 {
+		t.Fatalf("the cloud answered %d requests for %s, want 2", len(requests), sharesPath)
+	}
+	for i, want := range []string{"all_tenants=true", "all_tenants=true&is_soft_deleted=true"} {
+		if got := requests[i].query.Encode(); got != want {
+			t.Errorf("share request %d asked for %q, want %q", i+1, got, want)
+		}
+		if got := requests[i].shareMicroversion; got != "2.69" {
+			t.Errorf("share request %d asked for shared file system microversion %q, want %q",
+				i+1, got, "2.69")
+		}
+	}
+
+	// A manila before 2023.2 names no share type on the bus, so the type is a
+	// member the sync delivers for the first time. Every other member is one the
+	// collector's events report.
+	for _, resource := range observed {
+		if !slices.Equal(resource.Introduced, []string{"type"}) {
+			t.Errorf("share %s is observed with introduced members %#v, want [type]",
+				resource.ResourceID, resource.Introduced)
+		}
+		if resource.Unannounced != nil {
+			t.Errorf("share %s is observed with unannounced members %#v, want none",
+				resource.ResourceID, resource.Unannounced)
+		}
+		if resource.Application != nil {
+			t.Errorf("share %s is observed with the application %q, want none",
+				resource.ResourceID, *resource.Application)
+		}
+	}
+}
+
+func TestOpenStackObservesTheSharesInTheRecycleBin(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, sharesPath, "shares_empty.json")
+	cloud.serveSoftDeleted(t, "shares_soft_deleted.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		withManila, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	// Manila's default listing leaves out the shares in its recycle bin, and a
+	// share there is billed until manila deletes it, so it is observed from the
+	// second listing like any other and the missed-delete pass leaves it alone.
+	assertObserved(t, observed, recycledShare)
+}
+
+func TestOpenStackReportsAShareInTransitionByItsStatus(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, sharesPath, "shares_transitional.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		withManila, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	want := map[string]bool{
+		"creating": true, "deleting": true, "manage_starting": true, "unmanage_starting": true,
+		"extending": true, "shrinking": true, "migrating": true, "migrating_to": true,
+		"restoring": true, "reverting": true, "server_migrating": true, "server_migrating_to": true,
+		"backup_restoring": true, "backup_creating": true, "ensuring": true,
+		"reverting_to_snapshot": true, "creating_from_snapshot": true, "replication_change": true,
+		// A share rests in these, a failed one included, and the run books them
+		// as they read.
+		"available": false, "error": false, "inactive": false, "shrinking_error": false,
+		"awaiting_transfer": false,
+	}
+	if got := transitionalByStatus(ofType(observed, "share")); !reflect.DeepEqual(got, want) {
+		t.Errorf("transitional by status = %v, want %v", got, want)
+	}
+}
+
+func TestOpenStackFailsSharesOnceForSharesWithoutAProject(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, sharesPath, "shares_projectless.json")
+	cloud.serveSoftDeleted(t, "shares_soft_deleted_projectless.json")
+	cloud.serve(t, loadBalancersPath, "loadbalancers.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		nil, time.Now().UTC()))
+
+	// Both listings hold shares manila names no project for, one of them in the
+	// recycle bin, and the run still gives one reason: the type is held back by
+	// the first, so its rows stay out of the missed-delete pass.
+	if len(errs) != 1 {
+		t.Fatalf("ListResources() yielded %d errors (%v), want 1", len(errs), errs)
+	}
+	if failed := enumerationErrorsOf(errs, "share"); len(failed) != 1 {
+		t.Fatalf("ListResources() error = %q, want an EnumerationError for share", errs[0])
+	}
+	const want = "enumerating share: manila reports the share " +
+		"0f1a2b3c-4d5e-4f6a-9b7c-8d9e0f1a2b3c without a project"
+	if errs[0].Error() != want {
+		t.Errorf("ListResources() error = %q, want %q", errs[0], want)
+	}
+
+	// The walk goes on past every ownerless share, into the recycle bin as well,
+	// and observes the owned ones. The load balancers were listed before.
+	var shares []string
+	for _, resource := range ofType(observed, "share") {
+		shares = append(shares, resource.ResourceID)
+	}
+	owned := []string{"1a2b3c4d-5e6f-4a7b-8c8d-9e0f1a2b3c4d", "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a"}
+	if !slices.Equal(shares, owned) {
+		t.Errorf("observed shares = %v, want the owned %v", shares, owned)
+	}
+	if len(ofType(observed, "loadbalancer")) == 0 {
+		t.Error("ListResources() observed no load balancer, want the other types enumerated")
+	}
+}
+
+func TestOpenStackHoldsBackSharesWhenTheRecycleBinListingFails(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serve(t, sharesPath, "shares.json")
+	// No recycle bin page is recorded, so that half of the share listing fails
+	// while the default half answered in full.
+	cloud.serveSoftDeleted(t)
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		withManila, nil, time.Now().UTC()))
+
+	// A share in the recycle bin this run could not read must not be booked
+	// deleted, so the whole type is held back.
+	if len(errs) != 1 {
+		t.Fatalf("ListResources() yielded %d errors, want 1: %v", len(errs), errs)
+	}
+	if failed := enumerationErrorsOf(errs, "share"); len(failed) != 1 {
+		t.Fatalf("ListResources() error = %q, want an EnumerationError for share", errs[0])
+	}
+	var codeErr gophercloud.ErrUnexpectedResponseCode
+	if !errors.As(errs[0], &codeErr) {
+		t.Fatalf("ListResources() error = %q, want it to unwrap to the cloud's response code", errs[0])
+	}
+	if codeErr.Actual != http.StatusInternalServerError {
+		t.Errorf("the reported response code = %d, want %d", codeErr.Actual, http.StatusInternalServerError)
+	}
+	if !strings.Contains(errs[0].Error(), "is_soft_deleted=true") {
+		t.Errorf("ListResources() error = %q, want it to name the recycle bin listing", errs[0])
+	}
+
+	assertObserved(t, observed, listedShares...)
+}
+
+func TestOpenStackWalksTheRecycleBinAfterTheDefaultListingFailed(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.mux.HandleFunc("GET "+sharesPath, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !softDeleted(r.URL.Query()) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error": {"code": 503, "message": "unavailable"}}`)
+			return
+		}
+		_, _ = w.Write(cloud.fixture(t, "shares_soft_deleted.json"))
+	})
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		withManila, nil, time.Now().UTC()))
+
+	if len(errs) != 1 {
+		t.Fatalf("ListResources() yielded %d errors, want 1: %v", len(errs), errs)
+	}
+	if failed := enumerationErrorsOf(errs, "share"); len(failed) != 1 {
+		t.Fatalf("ListResources() error = %q, want an EnumerationError for share", errs[0])
+	}
+	if !strings.Contains(errs[0].Error(), "503") || strings.Contains(errs[0].Error(), "is_soft_deleted") {
+		t.Errorf("ListResources() error = %q, want it to name the default listing's 503", errs[0])
+	}
+
+	// Holding the type back stops the deletes and nothing else, so the recycle
+	// bin is still walked: a share there still has its create or update booked.
+	assertObserved(t, observed, recycledShare)
+}
+
+func TestOpenStackKeepsTheOtherTypesWhenManilaRefusesBothShareListings(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+	}{
+		// What manila answers a microversion it cannot speak, 2.69 among them.
+		{name: "a microversion manila cannot speak", code: http.StatusNotAcceptable},
+		{name: "a credential manila does not accept", code: http.StatusUnauthorized},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serve(t, serversPath, "servers_page1.json", "servers_page2.json")
+			cloud.serve(t, volumesPath, "volumes.json")
+			cloud.serve(t, snapshotsPath, "snapshots.json")
+			cloud.serve(t, backupsPath, "backups.json")
+			cloud.serve(t, loadBalancersPath, "loadbalancers.json")
+			cloud.mux.HandleFunc("GET "+sharesPath, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.code)
+				_, _ = fmt.Fprintf(w, `{"error": {"code": %d, "message": "refused"}}`, tt.code)
+			})
+			writeCloudsYAML(t, cloud.URL)
+
+			observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+				map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+				nil, time.Now().UTC()))
+
+			// Each of the two listings is refused and is one reason, the way a
+			// glance that is down is, and both name share.
+			if len(errs) != 2 {
+				t.Fatalf("ListResources() yielded %d errors (%v), want 2", len(errs), errs)
+			}
+			if failed := enumerationErrorsOf(errs, "share"); len(failed) != 2 {
+				t.Fatalf("ListResources() errors = %v, want two EnumerationErrors for share", errs)
+			}
+			for _, err := range errs {
+				if !strings.Contains(err.Error(), strconv.Itoa(tt.code)) {
+					t.Errorf("ListResources() error = %q, want it to name what manila answered, %d", err, tt.code)
+				}
+				if tt.code != http.StatusUnauthorized {
+					var codeErr gophercloud.ErrUnexpectedResponseCode
+					if !errors.As(err, &codeErr) || codeErr.Actual != tt.code {
+						t.Errorf("ListResources() error = %q, want it to unwrap to manila's %d", err, tt.code)
+					}
+				}
+			}
+
+			seen := map[string]int{}
+			for _, resource := range observed {
+				seen[resource.ResourceType]++
+			}
+			for _, resourceType := range []string{
+				"instance", "volume", "volume_snapshot", "volume_backup", "loadbalancer",
+			} {
+				if seen[resourceType] == 0 {
+					t.Errorf("ListResources() observed no %s, want the types manila's refusal does not touch",
+						resourceType)
+				}
+			}
+			if seen["share"] != 0 {
+				t.Errorf("ListResources() observed %d shares, want none of a refused listing", seen["share"])
+			}
+		})
+	}
+}
+
+func TestOpenStackFailsSharesOnACloudWithoutManila(t *testing.T) {
+	cloud := newCloud(t, "sharev2")
+	cloud.serve(t, volumesPath, "volumes.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		withManila, nil, time.Now().UTC()))
+
+	// The catalog names neither shared-file-system nor sharev2, so building the
+	// client fails, for share alone.
+	if len(errs) != 1 {
+		t.Fatalf("ListResources() yielded %d errors (%v), want 1", len(errs), errs)
+	}
+	if failed := enumerationErrorsOf(errs, "share"); len(failed) != 1 {
+		t.Fatalf("ListResources() error = %q, want an EnumerationError for share", errs[0])
+	}
+	if want := "enumerating share: building the service client: "; !strings.HasPrefix(errs[0].Error(), want) {
+		t.Errorf("ListResources() error = %q, want it to start with %q", errs[0], want)
+	}
+	if len(ofType(observed, "volume")) == 0 {
+		t.Error("ListResources() observed no volume, want the other types enumerated")
+	}
+}
+
+func TestOpenStackEndsTheRunCancelledDuringTheRecycleBinListing(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	cloud := newCloud(t)
+	cloud.serve(t, sharesPath, "shares.json")
+	cloud.cancelDuring(cancel, func(seen request) bool {
+		return seen.path == sharesPath && softDeleted(seen.query)
+	})
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(ctx,
+		withManila, nil, time.Now().UTC()))
+
+	// The second listing ends the run like any other, rather than the type being
+	// held back.
+	assertRunEnded(t, errs)
+	if want := "the run ended while enumerating share: context canceled"; errs[0].Error() != want {
+		t.Errorf("ListResources() error = %q, want %q", errs[0], want)
+	}
+
+	assertObserved(t, observed, listedShares...)
+	// Nothing is attempted once the run ended: the recycle bin request is the
+	// last one the cloud saw.
+	requests := cloud.requests()
+	if last := requests[len(requests)-1]; last.path != sharesPath || !softDeleted(last.query) {
+		t.Errorf("the last request asked for %s?%s, want the recycle bin listing", last.path, last.query.Encode())
+	}
+}
+
 func TestOpenStackObservesLoadBalancersOnlyOnRequest(t *testing.T) {
 	t.Run("octavia is left alone by default", func(t *testing.T) {
 		cloud := newCloud(t)
@@ -2719,15 +3160,18 @@ func TestOpenStackObservesNothingOfAnEmptyCloud(t *testing.T) {
 		snapshotsPath:     "snapshots_empty.json",
 		backupsPath:       "backups_empty.json",
 		loadBalancersPath: "loadbalancers_empty.json",
+		sharesPath:        "shares_empty.json",
 	}
 	for path, fixture := range listings {
 		cloud.serve(t, path, fixture)
 	}
 	cloud.serveHidden(t, "images_empty.json")
+	cloud.serveSoftDeleted(t, "shares_empty.json")
 	writeCloudsYAML(t, cloud.URL)
 
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true}, nil, time.Now().UTC()))
+		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		nil, time.Now().UTC()))
 
 	// A cloud that holds nothing is not a cloud that failed. Every type has to
 	// come back empty and complete, or the missed-delete pass would skip the one
@@ -2739,9 +3183,10 @@ func TestOpenStackObservesNothingOfAnEmptyCloud(t *testing.T) {
 		t.Errorf("ListResources() yielded %d observations, want 0", len(observed))
 	}
 	for path := range listings {
-		// Glance's inventory is two listings, the visible and the hidden one.
+		// Glance's inventory is two listings, the visible and the hidden one, and
+		// manila's is two, the default and the recycle bin.
 		want := 1
-		if path == imagesPath {
+		if path == imagesPath || path == sharesPath {
 			want = 2
 		}
 		if requests := cloud.requestsTo(path); len(requests) != want {
