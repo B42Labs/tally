@@ -224,8 +224,9 @@ catalog pointing back at the address they used.
 Four routes answer a version document, one per service that publishes its
 endpoint without a version in its path: `GET /compute/v2.1/`, `GET /image/`,
 `GET /network/` and `GET /load-balancer/`. Nova's reaches past microversion
-2.47, so a client negotiates the microversion that embeds a server's flavor in
-the server rather than falling back to the flavor catalog.
+2.61, so a client negotiates the microversion that embeds a server's flavor in
+the server rather than falling back to the flavor catalog, and the one that adds
+the extra specs to that catalog.
 
 Twelve routes answer a listing: `GET /compute/v2.1/servers/detail`,
 `GET /compute/v2.1/flavors/detail`, `GET /volume/v3/volumes/detail`,
@@ -237,6 +238,13 @@ Twelve routes answer a listing: `GET /compute/v2.1/servers/detail`,
 `/share/v2`, the way cinder is, so it answers no version document. `GET /volume/v3/types`
 answers the three volume types of the world, `ssd`, `hdd` and `standard`, each
 under an id that is the same in every run.
+
+`GET /compute/v2.1/flavors/detail` answers the six flavors of the world with
+their extra specs, and every server embeds its flavor with them. `bm1.gpu`, the
+flavor of the bare-metal servers, carries `resources:CUSTOM_BAREMETAL_GPU=1`,
+`resources:VCPU=0`, `resources:MEMORY_MB=0` and `resources:DISK_GB=0`. The other
+five carry an empty object. The extra specs are the one thing the API serves
+that tells a bare-metal server from an instance.
 
 The router and port listings answer what the notifications of the month left
 standing, since the oracle states neither: a router from its
@@ -251,7 +259,7 @@ names: a load balancer's address is bound to the balancer's VIP port, and every
 other address to nothing.
 
 Nova's server path serves two listings. A request carrying `deleted=true`
-together with a `changes-since` instant is answered with the instances the month
+together with a `changes-since` instant is answered with the servers the month
 destroyed inside that window, which is the listing that dates a missed delete at
 the instant the platform performed it; a `changes-since` that is not an RFC 3339
 instant answers 400 with `changes-since must be an RFC 3339 instant`. The
@@ -285,7 +293,8 @@ holds notifications and no oracle to answer a listing out of.
 
 With `TALLY_SIM_OTLP_URL` set, a `run` pushes the metrics of the month to it,
 on the grid `--metrics-interval` names: the series of the inventory endpoint
-below, and six Ceilometer series per instance.
+below, and six Ceilometer series per instance. A bare-metal server has none of
+the six, because no hypervisor runs it.
 
 | Series | Kind | `resource_id` | Value |
 | --- | --- | --- | --- |
@@ -319,7 +328,7 @@ and the five aggregate series are pinned by
 [`internal/providers/openstack/simulator/exporter_test.go`](https://github.com/B42Labs/tally/blob/main/internal/providers/openstack/simulator/exporter_test.go)
 against the alert that reads them off a database exporter. A scrape carries one
 gauge per live resource, the limits of every project, and the counts the cloud
-reports about itself.
+reports about itself. The bare-metal servers are in none of them.
 
 | Series | Labels | Value |
 | --- | --- | --- |
@@ -362,7 +371,7 @@ in a burst ahead of the month's own first notification. No notification is added
 dropped. The projection holds the whole history and bills it from the month
 start, and the oracle clips the resource's intervals to that same instant. What
 the switch shows is a resource whose life began before the period, billed over
-the part of it the period holds.
+the part of it the period holds. The switch picks no bare-metal server.
 
 ### `missing-create`
 

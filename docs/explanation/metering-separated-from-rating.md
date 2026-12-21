@@ -187,9 +187,12 @@ the dimension picks the formula.
   touches.
 
 `state_modifier` and `type_modifier` both default to 1.0 and combine
-multiplicatively on time-based costs. A resource type the pricing model does not
-price is skipped and counted as a warning in the run's stats rather than billed
-as free
+multiplicatively on time-based costs. A dimension can carry one hourly price per
+type in place of the single price, which is how a bare-metal server is priced by
+its flavor. The price is then the one the usage's `type` names, and a type
+without a price is billed at 0.00 and counted as a warning in the run's stats. A
+resource type the pricing model does not price is skipped and counted as a
+warning in the run's stats rather than billed as free
 ([`internal/engine/rating`](https://github.com/B42Labs/tally/blob/main/internal/engine/rating/rating.go)).
 
 One run chains metering, counters, rating, attribution, adjustments and

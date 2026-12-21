@@ -26,8 +26,9 @@ recorded in `sync_runs`.
 Every run enumerates the instances, the volumes, the volume snapshots, the
 volume backups, the floating IP addresses, and the images of all projects of the
 cloud, its load balancers where `include_octavia` is set, and its file shares
-where `include_manila` is set. It also asks nova
-for the servers it destroyed since the last completed run, which is the one
+where `include_manila` is set. Where `include_baremetal` is set, it observes the
+bare-metal servers among nova's servers under a type of their own. It also asks
+nova for the servers it destroyed since the last completed run, which is the one
 listing that dates a missed delete at the instant the platform performed it. The
 images come from two glance listings: the images glance shows and the ones it
 hides.
@@ -88,6 +89,49 @@ resources, and something that calls the sync endpoint on a schedule. That the
 reconciliation credentials sit next to the deployment configuration rather than
 in the API's database is decision D6 of
 [the Phase 1 roadmap](https://github.com/B42Labs/tally/blob/main/roadmap/01-phase-1-core-platform-openstack.md).
+
+## How a run tells a bare-metal server from an instance
+
+Nova lists a bare-metal server beside the virtual machines and announces both
+with `compute.instance.*`. The flavor tells them apart. The ironic guide has an
+operator set extra specs on a bare-metal flavor that request a node by its
+resource class and none of the resources a hypervisor offers
+([the guide](https://docs.openstack.org/ironic/latest/install/configure-nova-flavors.html)).
+A run of a cloud whose entry sets `include_baremetal` takes a flavor for a
+bare-metal one when both of these hold:
+
+- The extra spec `resources:VCPU` is `0`.
+- An extra spec whose name starts with `resources:CUSTOM_` is a positive
+  integer.
+
+A custom resource class alone does not make a flavor bare-metal. A flavor that
+gives a virtual machine a device can request one as well, and still requests its
+vCPUs.
+
+Nova embeds the flavor of a server in the server, extra specs included, so one
+listing observes both kinds. A server on a bare-metal flavor is observed as a
+`baremetal_server`. Its size is the size of an instance and `type`, the name of
+its flavor, which is the name a pricing model prices the server by. The flavor
+nova embeds is the copy it took when the server was created or last resized, so
+extra specs set on a flavor later do not reach the servers that already run on
+it.
+
+A notification names the flavor and no extra specs, so nothing in a collector
+event says that its server is a bare-metal one. A run therefore also reads
+nova's flavors, the private ones included, after the volume types, and stores
+the name of every bare-metal one in the `type_rules` table. The Reporting API
+moves a collector's `instance` event that names such a flavor to
+`baremetal_server` when it arrives
+([type rules](/reference/formats/canonical-event#type-rules)). A run replaces the
+rules of its cloud with the flavors nova lists and the flavors of the bare-metal
+servers it observed. A flavor deleted from nova therefore keeps its rule while a
+server runs on it, and loses it at the first run that observes none. A run that
+did not reach the end of the servers deletes no rule, because a server it did not
+see can still run on a flavor nova no longer lists.
+
+A flavor nova gained after the last run has no rule yet. A server created on it
+is booked as an instance until the next run, which moves the server
+([how a resource moves between two types](#how-a-resource-moves-between-two-types)).
 
 ## Where the credentials come from
 
@@ -271,9 +315,10 @@ answered before keystonemiddleware sees the request, so they need none
 [neutron](https://github.com/openstack/neutron/blob/6dc774b25b9cc9b47dee127bfb41d67975677446/etc/api-paste.ini#L1-L15),
 [octavia](https://github.com/openstack/octavia/blob/d3a882b734cdcc176301c77e20cac9f7720451b0/octavia/common/keystone.py#L25-L26)).
 The only `POST` a run sends is the token request, once for the listings, once
-for the volume types, and once for the network of a cloud that observes it. It
-goes to keystone with the credential's secret,
-before a token exists that a rule could apply to.
+for the volume types, once for the flavors of a cloud whose entry sets
+`include_baremetal`, and once for the network of a cloud that observes it. It
+goes to keystone with the credential's secret, before a token exists that a rule
+could apply to.
 
 The role behind the credential is still `admin`, which is why the probe passes
 and all eight listings are complete. The restriction is on the credential: it
@@ -375,6 +420,17 @@ run with `enumerating share: building the service client: ...`. Migration
 `0019_seed_share_type.sql` registers the size schema a share is validated
 against, `size_gb` required and `type` optional, and leaves a row an operator
 registered alone, the way migration 6 does for the load balancer.
+
+`include_baremetal` observes the servers on a bare-metal flavor as
+`baremetal_server`. It is off by default because it asks more of nova than the
+listing of the instances does, compute microversion 2.61 and a credential nova
+shows the extra specs to, and because it moves servers to a type an existing
+pricing model does not price. The adapter enumerates `baremetal_server` whether
+the setting is on or off: a cloud that switched it off again still holds rows of
+the type, and only a run that enumerates the type can end them. Migration
+`0021_seed_baremetal_server_type.sql` registers the size schema, which requires
+`type` alone, and leaves a row an operator registered alone, the way migration 6
+does for the load balancer.
 
 Parsing is strict. A setting the adapter does not know is refused with the key
 named rather than ignored, so an operator who misspells `include_octavia` learns
@@ -487,6 +543,20 @@ running on a flavor the operator has since retired still says what it is made
 of. The microversion is negotiated, not demanded, so an older nova answers the
 listing as it always did and the flavor catalog is read as before.
 
+A cloud whose entry sets `include_baremetal` demands compute microversion 2.61
+instead. A nova that cannot speak it ends `instance` and `baremetal_server` with
+`negotiating the compute microversion 2.61 that reports flavor extra specs: ...`
+and is asked for no server. Nova leaves the extra specs out of a server for a
+credential its policy does not show them to. The rule is
+`os_compute_api:servers:show:flavor-extra-specs`, and before nova 25
+`os_compute_api:os-flavor-extra-specs:index`
+([the rule](https://github.com/openstack/nova/blob/ce37978276744e92d91251210a1d9c2784eea375/nova/policies/servers.py#L109-L138)).
+The stock policy grants it to an admin. The first such server fails both types
+with
+`nova reports the server <id> without flavor extra specs, so it cannot be told from a bare-metal server`,
+and none of them is observed. Observing them as instances would move every
+bare-metal server to the other type for one run.
+
 A volume listing cinder refuses during the instance pass is reported the same
 way, as `enumerating instance: reading the boot volumes: ...`, once per run. The
 servers booted from an image are still observed with their whole size. Every
@@ -544,6 +614,21 @@ stored stay as they are, and collector events go on being resolved by them. A
 credential whose access rules have no rule for `types` is one such case: cinder
 answers its type listing 401 on every run.
 
+The flavor listing behind the type rules is read the same way. Its failure lands
+in `stats.errors` as
+`listing the type rules of os-prod-eu1: listing the flavors: ...`, and the
+stored rules stay as they are. A flavor listed without extra specs fails the
+listing too, with `nova reports the flavor <name> without extra specs`. Nova
+leaves them out for a credential that lacks
+`os_compute_api:os-flavor-extra-specs:index`, and reading such an answer as a
+cloud without a bare-metal flavor would delete its rules.
+
+A run that could not store its rules moves no server between two types and
+creates no bare-metal server. The next notification names such a server an
+instance, and without the rule it would be booked behind the end of the row the
+server left. What the run held back counts as `recent` in `stats.deferred`, and
+the next run that stores its rules books it.
+
 A failure that says nothing about any single resource type ends the whole run
 before a type is observed: an `adapter_config` that does not parse, a
 clouds.yaml entry that cannot be resolved, and a Keystone that refuses the
@@ -566,8 +651,8 @@ these fields:
 
 | Type | In transition | Last changed |
 | --- | --- | --- |
-| `instance` | any `OS-EXT-STS:task_state`, or `OS-EXT-STS:vm_state` `building` | `updated`, else `created` |
-| `instance` from the deleted listing | never | not reported; the deletion carries `terminated_at` |
+| `instance`, `baremetal_server` | any `OS-EXT-STS:task_state`, or `OS-EXT-STS:vm_state` `building` | `updated`, else `created` |
+| `instance`, `baremetal_server` from the deleted listing | never | not reported; the deletion carries `terminated_at` |
 | `volume` | one of the twelve statuses below | `updated_at`, else `created_at` |
 | `volume_snapshot` | one of the six snapshot statuses below | `updated_at`, else `created_at` |
 | `volume_backup` | one of the three backup statuses below | `updated_at`, else `created_at` |
@@ -663,6 +748,57 @@ backup at the instant it accepted the request, so a backup a sync finds is
 booked from its `created_at`, while the collector books one from its
 `backup.create.end`, the instant cinder finished it.
 
+## How a resource moves between two types
+
+The first run of a cloud after its entry gains `include_baremetal` observes
+servers as `baremetal_server` that the projection holds as `instance`. A run
+that observes a resource under one type, and finds a live row of the same id
+under another type of the adapter it did not observe it under, moves the
+resource. A row of a type the adapter does not list belongs to another resource
+that shares the id, and the run leaves it alone. A move books a `sync.create`
+under the type the run observed and a `sync.delete` of the row the resource
+leaves, both at one instant and the create first. The usage of the first type
+ends where the usage of the second begins, so no minute is billed twice and none
+is left out.
+
+The instant is the one the run books its other corrections at, or one
+microsecond past the newest event of either row where that is later. The create
+of a resource the projection holds under another type is never dated at the
+platform's creation instant, because the time before the run is already booked
+under the other type. What was billed before the move stays billed that way: a
+server that ran as an instance for half a month is an instance on that half of
+the statement, and a finalized period does not change.
+
+The two corrections land in one transaction or not at all, because a create
+alone would hold the resource under both types and a delete alone under neither.
+Where the Reporting API refuses the create, which a size schema an operator
+edited can do, the run books no delete either: the resource stays live under the
+type it had, and the run ends `failed` with the refusal in `stats.errors`.
+
+A run holds the pair back for the reasons in the table above, with the newest
+event of either row counted. It also holds the pair back in four other cases:
+
+- It did not reach the end of the type the resource leaves.
+- It observed the resource without a size, which the size schema of the entered
+  type could refuse.
+- It could not store the type rules of the cloud.
+- The row the resource leaves was deleted, or gained an event newer than the
+  move, between the comparison and the booking. A delete dated before that event
+  would leave an update behind the end of the resource. The booking waits for the
+  collector batches in flight, so it sees the events they store.
+
+All four count as `recent` in `stats.deferred`, and a held-back pair counts once.
+The absence pass leaves the row alone as well, so the next run finds the pair as
+this one did.
+
+A run with the setting switched off again moves the servers back the same way.
+It lists no rule and observes no server that carries one, so it deletes the
+stored rules after it moved the servers. While a server it held back is still
+live as a `baremetal_server`, the rules stay: without them the next notification
+would open an `instance` row beside that one. The run that moves the last server
+deletes them. A moved server counts once under `created` and once under `deleted`
+of its run.
+
 ## What a run counts as refreshed
 
 Some size members reach Tally through a sync alone. Octavia notifies on a load
@@ -742,8 +878,9 @@ own.
 ## How a run registers the cloud's projects
 
 A cloud whose entry sets `register_projects` has every run read Keystone's
-project listing once the resource listings and the volume types are done, and
-register what it holds in the project registry. A project the registry does not
+project listing once the resource listings, the volume types and the flavors are
+done, and register what it holds in the project registry. A project the registry
+does not
 hold is registered. A registered one is updated when its name or its facts
 changed, and is left alone otherwise, so a run over an unchanged cloud writes
 nothing. Each row written carries an audit row under the actor `internal`, the
@@ -853,12 +990,17 @@ afterwards, because the diff skips a row it already holds as deleted: the first
 delete correction of a resource is the one that stands.
 
 That is why a failure of the deleted listing costs the instance type its
-completeness even though the live listing succeeded. The absence pass must not
-book those deletes at poll time in a run that could not read the platform's
-instants, and the failed run leaves the window to the next one.
+completeness even though the live listing succeeded, and the bare-metal server
+type with it. The absence pass must not book those deletes at poll time in a run
+that could not read the platform's instants, and the failed run leaves the
+window to the next one.
 
-Instances are the only type a listing of deletions exists for. A missed delete
-of a volume, a volume snapshot, a volume backup, a floating IP, an image, or a
-load balancer is found by absence alone and dated at the poll that found it,
-so the interval between two syncs of a cloud bounds how far such a correction
-can sit past the deletion it records.
+A deleted server's entry is not read for its flavor. Where `include_baremetal`
+is set, each deletion is reported under `instance` and under `baremetal_server`,
+and the run books it for the one the projection holds a live row of.
+
+Nova's servers are the only resources a listing of deletions exists for. A
+missed delete of a volume, a volume snapshot, a volume backup, a floating IP, an
+image, or a load balancer is found by absence alone and dated at the poll that
+found it, so the interval between two syncs of a cloud bounds how far such a
+correction can sit past the deletion it records.

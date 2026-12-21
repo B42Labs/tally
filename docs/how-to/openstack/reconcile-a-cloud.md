@@ -126,6 +126,13 @@ password, called `os-prod-eu1-password` in the steps.
    derived from how keystonemiddleware checks the rules of a request to
    Keystone's own API, not tried on a cloud. Keystone shows the secret once.
 
+   A cloud whose entry sets `include_baremetal` needs no rule of its own: the
+   `servers/detail` and `flavors/detail` rules cover its two requests. Nova also
+   has to show the credential the extra specs of a flavor, which its policy
+   decides, and the stock policy shows them to the `admin` role. Without them, a
+   run ends `failed` and observes no server
+   ([meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers#let-the-sync-read-the-extra-specs)).
+
    Keystone cannot change the rules of an existing credential. A credential
    created without the `types` rule ends every run `failed` on the volume type
    listing, one without the `snapshots/detail` and `backups/detail` rules ends
@@ -135,8 +142,8 @@ password, called `os-prod-eu1-password` in the steps.
    `routers` and `ports` rules ends every run of a cloud that sets
    `observe_network` `failed` on the network listing, and one without the
    `sharev2` rule ends every run of a cloud that sets `include_manila` `failed`
-   on the share listings. Create a new one with every rule your cloud needs,
-   all fifteen at most, and replace the entry with it in step 3.
+   on the share listings. Create a new one with every rule your cloud needs, all
+   fifteen at most, and replace the entry with it in step 3.
 
 3. Replace the entry the Secret carries. `clouds.yaml`:
 
@@ -263,12 +270,16 @@ shows.
 
    [`cloud`, `platform`, `adapter` and `adapter_config`](/reference/configuration/clouds-file#entries)
    are the members of an entry, and
-   [`os_cloud`, `include_octavia`, `include_manila` and `application_key`](/reference/configuration/clouds-file#the-openstack-adapter)
-   are the four settings this adapter takes. `include_manila` belongs to a
-   cloud that runs manila, and has a run list its file shares. Parsing is strict: a key the
-   adapter does not know is refused with the key named. `application_key` names
-   the metadata key whose value an instance or a volume is billed under, and
-   has to be the one the collector is set to, as
+   [`os_cloud`, `include_octavia`, `include_manila`, `include_baremetal` and `application_key`](/reference/configuration/clouds-file#the-openstack-adapter)
+   are the five settings this adapter takes. `include_manila` belongs to a
+   cloud that runs manila, and has a run list its file shares.
+   `include_baremetal` belongs to a cloud that runs bare-metal servers through
+   ironic, and has a run observe them as `baremetal_server`, as
+   [meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers)
+   shows. Parsing is strict: a key the adapter does not know is refused with
+   the key named. `application_key` names the metadata key whose value an
+   instance or a volume is billed under, and has to be the one the collector is
+   set to, as
    [report cost by application](/how-to/openstack/report-cost-by-application)
    shows.
 

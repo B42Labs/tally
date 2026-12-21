@@ -59,6 +59,9 @@ Tally sit together.
 - [Meter file shares](/how-to/openstack/meter-file-shares) upgrades a
   deployment to the release that books manila's file shares, has a sync book
   the ones a cloud already holds, and prices them by share type.
+- [Meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) prices
+  the servers ironic runs by the name of their flavor, and has a sync move them
+  from the resource type `instance` to `baremetal_server`.
 - [Report cost by application](/how-to/openstack/report-cost-by-application)
   names the metadata key that carries the application of an instance or a
   volume, and reads the cost of every project per application.

@@ -38,7 +38,7 @@ database and talks to no API.
    ```
 
    ```text
-   migration 19 applied
+   migration 21 applied
    ```
 
 2. Issue the credential for the cloud the collector reports under:

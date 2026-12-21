@@ -61,7 +61,7 @@ over the same month.
    ```
 
    ```json
-   {"pricing_version":"2026-03","currency":"EUR","period_from":"2026-03-01T00:00:00Z","period_to":"2026-04-01T00:00:00Z","resource_types":10}
+   {"pricing_version":"2026-03","currency":"EUR","period_from":"2026-03-01T00:00:00Z","period_to":"2026-04-01T00:00:00Z","resource_types":12}
    ```
 
    `at` names an instant, and the answer is the model of the UTC calendar month
@@ -91,6 +91,20 @@ over the same month.
    dimension per unit measured. A state modifier multiplies the `time_gauge`
    amounts of a resource in that state, and a state the list does not name is
    priced unmodified.
+
+4. Read the prices of a resource type that is priced by type. Its `time_gauge`
+   dimension carries `price_per_unit_hour_by_type` in place of
+   `price_per_unit_hour`, one price per `type`:
+
+   ```sh
+   curl -sS -H "$auth" \
+     "$TALLY_API/api/v1/pricing/rates?at=2026-03-15T12:00:00Z&platform=openstack&resource_type=baremetal_server" \
+     | jq -c '.resource_types[] | .dimensions[]'
+   ```
+
+   ```json
+   {"metric":"count","price_per_unit_hour_by_type":[{"name":"bm1.gpu","price_per_unit_hour":12.5}],"type":"time_gauge"}
+   ```
 
 ## Estimate a monthly price
 
@@ -159,7 +173,24 @@ over the same month.
    {"total":3.72,"currency":"EUR"}
    ```
 
-5. A resource type the model does not price is refused rather than priced at
+5. Estimate a bare-metal server, which the model prices by its flavor. The
+   request names the flavor under `type`:
+
+   ```sh
+   curl -sS -H "$auth" -H 'Content-Type: application/json' \
+     -d '{"platform":"openstack","resource_type":"baremetal_server","usage":{"type":"bm1.gpu"},"at":"2026-03-15T12:00:00Z"}' \
+     "$TALLY_API/api/v1/pricing/estimates" \
+     | jq -c '{total, currency}'
+   ```
+
+   ```json
+   {"total":9300.00,"currency":"EUR"}
+   ```
+
+   A usage without a `type`, or with one the model does not name, is refused
+   with the detail `the pricing model does not price this type`.
+
+6. A resource type the model does not price is refused rather than priced at
    zero:
 
    ```sh

@@ -51,7 +51,10 @@ and ephemeral disk. Beside the catalog stands `c1.large` with 4 vCPUs, 8192 MB
 of memory, and no root disk. It is the flavor of a worker that boots from a
 volume: a server reports the root disk of its flavor whether it boots from one
 or not, so a flavor without root disk keeps the root volume from being billed
-twice, once as disk and once as volume.
+twice, once as disk and once as volume. `bm1.gpu` stands beside the catalog as
+well, with 64 vCPUs, 524288 MB of memory, and a 960 GB root disk. It is the
+flavor of the bare-metal servers, and the only one of the world with extra
+specs.
 
 A volume carries one of the types `ssd`, `hdd`, and `standard`. The first two
 appear under `type_modifiers` in `pricing/2026-03.yaml` and `standard` does
@@ -66,10 +69,10 @@ of `ssd`. Image sizes are drawn at quarter-gibibyte steps from 1 GiB to 4 GiB,
 which keeps the mapping's division into gibibytes on exact decimals.
 
 Instances run on `compute-01` to `compute-04` and keep the host they were
-created on. Cinder publishes as `storage-01@ceph`, its snapshots as
-`snapshot.storage-01@ceph` and its backups as `backup.storage-01`, manila as
-`share.storage-01@cephfs`, neutron as
-`neutron-01`, and glance as `glance-01`. The services of the noise catalogue
+created on. The bare-metal servers are reported by `compute-ironic-01`. Cinder
+publishes as `storage-01@ceph`, its snapshots as `snapshot.storage-01@ceph` and
+its backups as `backup.storage-01`, manila as `share.storage-01@cephfs`, neutron
+as `neutron-01`, and glance as `glance-01`. The services of the noise catalogue
 publish as `scheduler.controller-01`, `api.controller-01` (nova-api is what
 sends the keypair notifications), `identity.keystone-01`,
 `central.designate-01`, and `barbican.barbican-01`. Floating addresses come from
@@ -106,6 +109,10 @@ Every classic project gets:
   200 GB nine to ten days in and shrunk to 150 GB 17 to 18 days in, and
   outlives the month. `scratch`, of the share type `replicated`, is created at
   50 GB three to four days in and deleted 20 to 21 days in.
+- two bare-metal servers on `bm1.gpu`. `gpu-01` is created two to three days
+  into the month, powered off 12 to 13 days in and on again 13 to 14 days in,
+  and outlives the month. `gpu-02` is created five to six days in and deleted 22
+  to 23 days in.
 
 ### The Gardener projects
 
@@ -337,6 +344,18 @@ leaving. Every notification of a resize carries the `image_ref_url` of the
 create, because a resize keeps the image. `volume.transfer.accept.start` comes one second before its `.end`. That
 the catalogue carries both halves of every such step is the author's decision of
 2026-08-30.
+
+### The bare-metal servers
+
+Nova announces a bare-metal server with the notifications of an instance, so the
+two servers of a project add no type to the month. A create is announced by
+`compute.instance.create.start` 20 seconds before its `.end`, and a power-off, a
+power-on and a delete by their `.start` five seconds before theirs. The boot of
+an instance is not repeated around them: the month carries no scheduler
+decision, no `compute.instance.update` and no port for such a server, and no
+volume is attached to one. It is audited every midnight like an instance. What
+the notifications leave out is that the flavor is a bare-metal one, which only
+the extra specs the fake OpenStack API serves say.
 
 ### The volumes and the images
 
@@ -574,19 +593,19 @@ describes.
 Billable here means the collector books the notification as an event, not that
 the engine prices it. `pricing/2026-03.yaml`, the model `tally-engine pricing
 import` loads, prices `instance`, `volume`, `volume_snapshot`, `volume_backup`,
-`share`, and `floating_ip` and no `loadbalancer`, so a rated month counts every balancer
-of it under `runs.stats.unpriced` instead of billing it. Pricing the resource
-type is a change to that model and not to this simulator.
+`share`, `baremetal_server`, and `floating_ip` and no `loadbalancer`, so a rated
+month counts every balancer of it under `runs.stats.unpriced` instead of billing
+it. Pricing the resource type is a change to that model and not to this
+simulator.
 
 The forced steps of the classic tenants and of the shoots (the resize on the
 first instance with its revert in the first project and its confirm in the
-others, the shelve on the second, the resize and retype of the second
-instance's first volume, the snapshots and the backups, the file shares, the
-rolling update of
-`api-prod`, the tear-down of `batch`, and the load balancers) are what make
-every seed render every type
-rather than most of them. The test suite holds seeds 1 to 5 over July 2026
-against the recorded samples under
+others, the shelve on the second, the resize and retype of the second instance's
+first volume, the snapshots and the backups, the file shares, the bare-metal
+servers, the rolling update of `api-prod`, the tear-down of `batch`, and the
+load balancers) are what make every seed render every type rather than most of
+them. The test suite holds seeds 1 to 5 over July 2026 against the recorded
+samples under
 [`internal/providers/openstack/testdata/golden/notifications/`](https://github.com/B42Labs/tally/tree/main/internal/providers/openstack/testdata/golden/notifications),
 so a sample the catalog does not render fails the suite. The check holds the
 octavia types against every seed as well, because every seed's `batch` tears its
@@ -636,19 +655,26 @@ moved. Their `.start` halves are noise and take their message ids from the
 third stream, so the noise of the month after the first share's `.start`
 carries other message ids than before; no collector books one of them.
 
+The bare-metal servers of the classic tenants draw from two more generators, a
+bare-metal shape stream and a bare-metal identifier stream, seeded and salted
+the way the two share streams are. They joined the month after the shares and
+moved nothing the month booked before them. Their `.start` halves and their
+audits take their message ids from the third stream, as every noise
+notification does.
+
 The fault switches draw from streams of their own, one per switch, seeded by the
 seed together with the switch's name. A fault stream carries neither the cloud
 nor the month: what it hands out is which resource or notification the switch
 reaches, and the message id of a refused twin, which no collector stores. None
 of them draws from the stream the month's shape comes from, so a run with every
-switch off consumes the seven streams above the way a run without the switches
+switch off consumes the nine streams above the way a run without the switches
 consumes them.
 
 The traffic jitter is drawn from a fourth stream, seeded by the seed together
 with a salt of its own, `metrics\x00traffic`. It never touches the shape stream,
-the identifier stream, the noise stream, the two copy streams, or the two share
-streams, so a month whose traffic was placed consumes those seven exactly as
-one whose traffic was not, and the notifications
+the identifier stream, the noise stream, the two copy streams, the two share
+streams, or the two bare-metal streams, so a month whose traffic was placed
+consumes those nine exactly as one whose traffic was not, and the notifications
 of a month are the same bytes whatever its metrics say. The metrics interval
 joins the seed, the period, and the cloud among the inputs the oracle depends
 on: a coarser grid rounds each step's integer division differently, so two runs
@@ -730,10 +756,13 @@ a parent and `full` otherwise; a file share `size_gb` and `type`, the name of
 its share type, so the `data` share of a project holds three intervals, at 100,
 200 and 150 GB; a floating IP `ip_version` 4. A load balancer
 holds `listeners` and `pools`: 0 and 0 from its create and, from its update on,
-the counts the cloud holds, which no notification states. It is the one resource
-type whose oracle says more than the bus does:
-`TestOracleAgreesWithTheEngineFold` holds it to the zero counts of its create,
-and `compare` leaves one a model prices uncompared.
+the counts the cloud holds, which no notification states. A bare-metal server is
+stated as a `baremetal_server` with the size of an instance and `type`, the name
+of its flavor, while every notification about it says it is an instance. These
+are the two resource types whose oracle says more than the bus does.
+`TestOracleAgreesWithTheEngineFold` holds a load balancer to the zero counts of
+its create and a bare-metal server to the instance the bus books, and `compare`
+leaves both uncompared where a model prices them.
 
 The fold splits an interval where the state, the size, or the project changes,
 closes it on a delete, keeps two consecutive facts of equal state, size, and
@@ -805,8 +834,9 @@ not read, and one that leaves a member it does read unstated. The last of the
 three is the one nothing else would catch, because JSON leaves an absent member
 at its zero value: an oracle without its sizes would be compared, and every
 `time_gauge` dimension of every priced resource would come out as a difference
-the engine did not cause. This build is at format 8, which books file shares,
-so a file an earlier build wrote at format 7 is refused rather than compared.
+the engine did not cause. This build is at format 9, which books bare-metal
+servers, so a file an earlier build wrote at format 8 is refused rather than
+compared.
 
 ## The fault switches
 
@@ -841,10 +871,11 @@ is what a drill's write-up decides. A difference no mark names is a finding
 about the engine.
 
 The two pre-existing switches work on the classic tenants' instances alone, with
-the volumes and the floating address of a picked instance. The shoots and the CI
-runners are left out of them by decision: their servers are created and deleted
-inside the month, and a classic instance is the one whose life a lead of up to
-30 days moves behind the period start without changing anything else about it.
+the volumes and the floating address of a picked instance. They pick no
+bare-metal server. The shoots and the CI runners are left out of them by
+decision: their servers are created and deleted inside the month, and a classic
+instance is the one whose life a lead of up to 30 days moves behind the period
+start without changing anything else about it.
 
 ## The metric series
 
@@ -969,8 +1000,8 @@ The inventory is the world of the month as it stands at one instant: one gauge
 per live resource, the limits of every project, and the counts the cloud reports
 about itself. The series it holds are on
 [the simulator reference page](/reference/command-line/tally-openstack-simulator#the-inventory-endpoint).
-A volume snapshot, a volume backup or a file share has no gauge, because Tally
-meters them from events and reconciliation alone.
+A volume snapshot, a volume backup, a file share or a bare-metal server has no
+gauge, because Tally meters them from events and reconciliation alone.
 
 The names and the label spellings are the exporter's own. A name this endpoint
 spelled its own way is a panel that stays empty against a simulated cloud and
@@ -1026,34 +1057,35 @@ being one request per step.
 
 ## What a month renders
 
-Seed 1 over `2026-07` renders 15807 notifications, 2234 of them billable. Nine
-of the other 13573 are the unsized `image.create`, one per image: two per
+Seed 1 over `2026-07` renders 15975 notifications, 2249 of them billable. Nine
+of the other 13726 are the unsized `image.create`, one per image: two per
 classic project, one per Gardener tenant, and one for the CI tenant. The
-remaining 13564 are the noise catalogue. The month carries 103 distinct
-`event_type` values. The fleet holds six file shares, three of which are live
-at the end of the month. The shape of a month is the seed's alone, so the counts
-below hold on every cloud. They are those of a run with every fault switch off.
+remaining 13717 are the noise catalogue. The month carries 103 distinct
+`event_type` values. The fleet holds six file shares and six bare-metal servers,
+and three of each are live at the end of the month. The shape of a month is the
+seed's alone, so the counts below hold on every cloud. They are those of a run
+with every fault switch off.
 What each switch changes about them is on
 [the simulator reference page](/reference/command-line/tally-openstack-simulator#the-fault-switches).
 
-`tally_collector_skipped_total` ends the month at these values. Of the 1753
-`compute.instance.exists`, 1094 are daily audits and 659 are the audit nova
+`tally_collector_skipped_total` ends the month at these values. Of the 1891
+`compute.instance.exists`, 1232 are daily audits and 659 are the audit nova
 sends before a delete.
 
 | `event_type` | Value |
 | --- | --- |
 | `compute.instance.update` | 2672 |
-| `compute.instance.exists` | 1753 |
+| `compute.instance.exists` | 1891 |
+| `compute.instance.create.start` | 677 |
 | `port.create.start` | 676 |
 | `port.create.end` | 676 |
-| `compute.instance.create.start` | 671 |
 | `scheduler.select_destinations.start` | 671 |
 | `scheduler.select_destinations.end` | 671 |
 | `port.update.start` | 671 |
 | `port.update.end` | 671 |
+| `compute.instance.delete.start` | 662 |
 | `port.delete.start` | 660 |
 | `port.delete.end` | 660 |
-| `compute.instance.delete.start` | 659 |
 | `compute.instance.shutdown.start` | 659 |
 | `compute.instance.shutdown.end` | 659 |
 | `volume.attach.start` | 203 |
@@ -1061,8 +1093,8 @@ sends before a delete.
 | `volume.create.start` | 169 |
 | `identity.authenticate` | 158 |
 | `volume.delete.start` | 146 |
-| `compute.instance.power_off.start` | 29 |
-| `compute.instance.power_on.start` | 29 |
+| `compute.instance.power_off.start` | 32 |
+| `compute.instance.power_on.start` | 32 |
 | `volume.resize.start` | 18 |
 | `compute.instance.shelve_offload.start` | 10 |
 | `compute.instance.unshelve.start` | 10 |

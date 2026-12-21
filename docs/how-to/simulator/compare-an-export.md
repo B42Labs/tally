@@ -64,13 +64,20 @@ month the oracle describes is in
    loadbalancer: 5 resources are not priced by pricing model 2026-03 and were not compared
    ```
 
-   A model that prices `loadbalancer` gets this line instead, because the
-   oracle states the listeners and pools the cloud holds and the engine bills
-   what the create and the syncs booked:
+   A resource type of which the oracle states something only a sync books is
+   counted on a line of its own as well, once the model prices it. That model
+   prices the bare-metal servers:
 
    ```text
-   loadbalancer: 5 resources are sized by reconciliation and were not compared
+   baremetal_server: 6 resources are completed by reconciliation and were not compared
    ```
+
+   The notifications name such a server an instance, so an export books it as an
+   `instance` up to the sync that moved it and as a `baremetal_server` from it,
+   and no record of either type is reported as `not in the oracle`. A model that
+   prices `loadbalancer` gets the same line for its 5 load balancers, because
+   the oracle states the listeners and pools the cloud holds and the engine
+   bills what the create and the syncs booked.
 
    Rated records of another cloud or another platform are skipped and counted on
    one more line, `skipped N rated records of other clouds or platforms`, which

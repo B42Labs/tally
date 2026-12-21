@@ -80,7 +80,7 @@ stages do is in
    ```text
    run <run id> completed for 2026-07 with pricing model 2026-03
    metered <n> candidates into <n> usage records, <n> rated records and <n> project statements
-   warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 0 unregistered projects
+   warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unpriced types, 0 unreadable fields, 0 unregistered projects
    ```
 
 2. Where an hourly tick metered the month first, a `superseded run <run id>`
@@ -102,11 +102,11 @@ stages do is in
 
 ## Check the result
 
-1. Read the last line of the run. Each of its seven counts is one class of
+1. Read the last line of the run. Each of its eight counts is one class of
    finding the run stored in `runs.stats`:
 
    ```text
-   warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 0 unregistered projects
+   warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unpriced types, 0 unreadable fields, 0 unregistered projects
    ```
 
    - metering: resources metered on incomplete data, such as a candidate with
@@ -119,6 +119,11 @@ stages do is in
      not a partner.
    - unpriced resource types: `(platform, resource_type)` pairs the model
      prices nothing for, with the resources of each.
+   - unpriced types: types a dimension with `price_per_unit_hour_by_type` names
+     no price for, such as a bare-metal flavor the model does not list. The
+     usage is billed at 0.00. `runs.stats.unpriced_types` holds them as
+     `{platform, resource_type, type, count}`, and `count` counts drafts. A
+     draft that carries no type is counted with an empty `type`.
    - unreadable fields: usage fields a value was stored under that no quantity
      could be read from. The field is billed the way an absent one is, at zero.
    - unregistered projects: project ids the drafts carried that the registry
