@@ -1,0 +1,21 @@
+{
+  "event_id": "d3f40516-2738-494a-8cb5-6e7f8091a2b3",
+  "timestamp": "2026-03-02T10:00:05Z",
+  "event_type": "share.create.end",
+  "platform": "openstack",
+  "cloud": "os-dev",
+  "resource_type": "share",
+  "resource_id": "3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9",
+  "project_id": "9c4a1b2d3e4f5061728394a5b6c7d8e9",
+  "source": "collector",
+  "payload": {
+    "state": "available",
+    "size": {
+      "size_gb": 100,
+      "type": "default"
+    },
+    "provider": {
+      "oslo_event_type": "share.create.end"
+    }
+  }
+}

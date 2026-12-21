@@ -1,0 +1,4 @@
+{
+  "oslo.version": "2.0",
+  "oslo.message": "{\"message_id\": \"f5162738-495a-4b6c-aed7-8091a2b3c4d5\", \"event_type\": \"share.shrink.end\", \"publisher_id\": \"share.storage-01@cephfs\", \"priority\": \"INFO\", \"timestamp\": \"2026-03-18 10:00:03.000000\", \"_context_project_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"_context_tenant_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"payload\": {\"share_id\": \"3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9\", \"user_id\": \"1f0e9d8c7b6a5948372615043f2e1d0c\", \"project_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"snapshot_id\": null, \"share_group_id\": null, \"size\": 150, \"name\": \"data\", \"description\": null, \"proto\": \"NFS\", \"is_public\": false, \"availability_zone\": \"nova\", \"host\": \"storage-01@cephfs#cephfs\", \"status\": \"shrinking\", \"share_type_id\": \"d0c1b2a3-9485-4766-a7b8-c9d0e1f2a3b4\", \"share_type\": \"default\"}}"
+}
