@@ -669,6 +669,20 @@ func (s *snapshot) applyPayload(p event.PayloadEnvelope) error {
 	return nil
 }
 
+// Lock takes the transaction-scoped advisory locks on keys in the order of
+// CompareKey, for a caller that reads rows before it folds onto them or that folds
+// in more than one call. The locks are reentrant, so Apply pays nothing for a key
+// that is held.
+func Lock(ctx context.Context, tx pgx.Tx, keys []Key) error {
+	q := sqlcgen.New(tx)
+	for _, key := range slices.SortedFunc(slices.Values(keys), CompareKey) {
+		if err := lock(ctx, q, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // lock takes the transaction-scoped advisory lock on key. It blocks until every
 // other transaction folding the same resource has committed or rolled back.
 func lock(ctx context.Context, q *sqlcgen.Queries, key Key) error {

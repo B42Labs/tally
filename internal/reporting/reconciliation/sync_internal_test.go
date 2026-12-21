@@ -3,9 +3,15 @@ package reconciliation
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/b42labs/tally/internal/core/event"
+	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
 )
 
 // TestChangedRecently pins where the settle window ends. A change on its edge
@@ -200,4 +206,233 @@ func TestRefreshOnly(t *testing.T) {
 			t.Errorf("refreshOnly() error = %v, want one starting %q", err, prefix)
 		}
 	})
+}
+
+// TestDiffMovesAResourceBetweenTypes holds the diff to booking a resource the
+// platform reports under another type than the projection holds it under once:
+// one create and one delete at one instant, or neither.
+func TestDiffMovesAResourceBetweenTypes(t *testing.T) {
+	const (
+		instance  = "instance"
+		bareMetal = "baremetal_server"
+		server    = "server-1"
+	)
+	var (
+		at       = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		booted   = at.Add(-40 * 24 * time.Hour)
+		lastSeen = at.Add(-time.Hour)
+		size     = map[string]any{"vcpus": 64, "flavor": "bm1.gpu", "type": "bm1.gpu"}
+		both     = map[string]bool{instance: true, bareMetal: true}
+	)
+	row := func(resourceType, state string, lastEvent time.Time) sqlcgen.ListCurrentResourcesByCloudRow {
+		return sqlcgen.ListCurrentResourcesByCloudRow{
+			ResourceType: resourceType, ResourceID: server, ProjectID: "owner-of-" + resourceType, State: state,
+			Size: []byte(`{"vcpus": 64, "flavor": "bm1.gpu"}`), LastEventAt: pgtype.Timestamptz{Time: lastEvent, Valid: true},
+		}
+	}
+	observed := func(resourceType string, edit func(*ObservedResource)) ObservedResource {
+		obs := ObservedResource{
+			ResourceType: resourceType, ResourceID: server, ProjectID: "project-now", State: "active",
+			Size: size, CreatedAt: &booted,
+		}
+		if edit != nil {
+			edit(&obs)
+		}
+		return obs
+	}
+	// booking is one correction as the cases compare it.
+	type booking struct {
+		eventType, resourceType, projectID string
+		at                                 time.Time
+	}
+	pair := func(from, to string, ts time.Time) []booking {
+		return []booking{
+			{"sync.create", to, "project-now", ts},
+			{"sync.delete", from, "owner-of-" + from, ts},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		rows       []sqlcgen.ListCurrentResourcesByCloudRow
+		observed   []ObservedResource
+		enumerated map[string]bool
+		// unruled says that the run could not store the type rules of the cloud.
+		unruled  bool
+		settle   time.Duration
+		want     []booking
+		deferred Deferred
+	}{
+		"a live row of the other type makes a pair at poll time": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", lastSeen)},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both,
+			want:       pair(instance, bareMetal, at),
+		},
+		"the move goes the other way as well": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(bareMetal, "active", lastSeen)},
+			observed:   []ObservedResource{observed(instance, nil)},
+			enumerated: both,
+			want:       pair(bareMetal, instance, at),
+		},
+		"a deleted row of the other type dates the create at poll time": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, stateDeleted, lastSeen)},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both,
+			want:       []booking{{"sync.create", bareMetal, "project-now", at}},
+		},
+		"no row of another type leaves the create at the platform's instant": {
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both,
+			want:       []booking{{"sync.create", bareMetal, "project-now", booted}},
+		},
+		"an event of the other row after the poll moves both past it": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", at.Add(time.Minute))},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both,
+			want:       pair(instance, bareMetal, at.Add(time.Minute+time.Microsecond)),
+		},
+		"a later delete held under the observed type moves both past it": {
+			rows: []sqlcgen.ListCurrentResourcesByCloudRow{
+				row(instance, "active", at.Add(time.Minute)),
+				row(bareMetal, stateDeleted, at.Add(time.Hour)),
+			},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both,
+			want:       pair(instance, bareMetal, at.Add(time.Hour+time.Microsecond)),
+		},
+		"a recent event of the other row defers both once": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", at.Add(-time.Minute))},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both, settle: 5 * time.Minute,
+			deferred: Deferred{Recent: 1},
+		},
+		"a resource in transition defers both once": {
+			rows: []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", at.Add(-time.Minute))},
+			observed: []ObservedResource{
+				observed(bareMetal, func(o *ObservedResource) { o.Transitional = true }),
+			},
+			enumerated: both, settle: 5 * time.Minute,
+			deferred: Deferred{Transitional: 1},
+		},
+		"a type that stayed incomplete holds the pair back": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", lastSeen)},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: map[string]bool{bareMetal: true, instance: false},
+			deferred:   Deferred{Recent: 1},
+		},
+		"type rules the run could not store hold the pair back": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", lastSeen)},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both, unruled: true,
+			deferred: Deferred{Recent: 1},
+		},
+		"type rules the run could not store hold the move back to an instance back": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(bareMetal, "active", lastSeen)},
+			observed:   []ObservedResource{observed(instance, nil)},
+			enumerated: both, unruled: true,
+			deferred: Deferred{Recent: 1},
+		},
+		"type rules the run could not store hold a create that needs one back": {
+			observed: []ObservedResource{
+				observed(bareMetal, func(o *ObservedResource) { o.TypeRule = &TypeRule{Becomes: bareMetal} }),
+			},
+			enumerated: both, unruled: true,
+			deferred: Deferred{Recent: 1},
+		},
+		"type rules the run could not store cost no other create": {
+			observed:   []ObservedResource{observed(instance, nil)},
+			enumerated: both, unruled: true,
+			want: []booking{{"sync.create", instance, "project-now", booted}},
+		},
+		"a row of a type the adapter does not list moves nothing": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row("licence", "active", lastSeen)},
+			observed:   []ObservedResource{observed(instance, nil)},
+			enumerated: both,
+			want:       []booking{{"sync.create", instance, "project-now", booted}},
+		},
+		"a server live under both types loses the row the platform does not name": {
+			rows: []sqlcgen.ListCurrentResourcesByCloudRow{
+				row(instance, "active", lastSeen),
+				row(bareMetal, "active", lastSeen),
+			},
+			observed: []ObservedResource{observed(instance, func(o *ObservedResource) {
+				o.ProjectID = "owner-of-" + instance
+				o.Size = map[string]any{"vcpus": 64, "flavor": "bm1.gpu"}
+			})},
+			enumerated: both,
+			want:       []booking{{"sync.delete", bareMetal, "owner-of-" + bareMetal, at}},
+		},
+		"an observation without a size holds the pair back": {
+			rows:       []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", lastSeen)},
+			observed:   []ObservedResource{observed(bareMetal, func(o *ObservedResource) { o.Size = nil })},
+			enumerated: both,
+			deferred:   Deferred{Recent: 1},
+		},
+		"a row the observation names under both types is no pair": {
+			rows: []sqlcgen.ListCurrentResourcesByCloudRow{row(instance, "active", lastSeen)},
+			observed: []ObservedResource{
+				observed(bareMetal, nil),
+				{ResourceType: instance, ResourceID: server, DeletedAt: &lastSeen},
+			},
+			enumerated: both,
+			want: []booking{
+				{"sync.create", bareMetal, "project-now", at},
+				{"sync.delete", instance, "owner-of-" + instance, lastSeen},
+			},
+		},
+		"another resource's row is left to the absence pass": {
+			rows: []sqlcgen.ListCurrentResourcesByCloudRow{func() sqlcgen.ListCurrentResourcesByCloudRow {
+				other := row(instance, "active", lastSeen)
+				other.ResourceID = "server-2"
+				return other
+			}()},
+			observed:   []ObservedResource{observed(bareMetal, nil)},
+			enumerated: both,
+			want: []booking{
+				{"sync.create", bareMetal, "project-now", booted},
+				{"sync.delete", instance, "owner-of-" + instance, at},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inventory := map[resourceKey]ObservedResource{}
+			for _, obs := range tc.observed {
+				inventory[resourceKey{ResourceType: obs.ResourceType, ResourceID: obs.ResourceID}] = obs
+			}
+
+			found, err := diff("run-1", CloudConfig{Cloud: "os-move", Platform: "openstack"},
+				inventory, tc.rows, tc.enumerated, !tc.unruled, func() time.Time { return at }, at, tc.settle)
+			if err != nil {
+				t.Fatalf("diff() error = %v, want nil", err)
+			}
+
+			// The delete of a move is listed behind the create it is booked with.
+			var events []event.Event
+			for _, e := range found.events {
+				events = append(events, e)
+				if left, ok := found.leaving[e.EventID]; ok {
+					events = append(events, left)
+				}
+			}
+			var got []booking
+			for _, e := range events {
+				got = append(got, booking{e.EventType, e.ResourceType, e.ProjectID, e.Timestamp})
+				if want := (event.PayloadEnvelope{}); e.EventType == "sync.delete" && !reflect.DeepEqual(e.Payload, want) {
+					t.Errorf("the delete carries the payload %+v, want none", e.Payload)
+				}
+				if e.EventType == "sync.create" && !reflect.DeepEqual(e.Payload.Size, size) {
+					t.Errorf("the create carries the size %v, want %v", e.Payload.Size, size)
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("diff() booked %+v, want %+v", got, tc.want)
+			}
+			if found.deferred != tc.deferred {
+				t.Errorf("diff() deferred %+v, want %+v", found.deferred, tc.deferred)
+			}
+			if len(found.refreshes) != 0 {
+				t.Errorf("diff() counted %v as refreshes, want none", found.refreshes)
+			}
+		})
+	}
 }
