@@ -60,6 +60,7 @@ No other property is allowed.
 | `metric` | string | yes | minLength 1 |
 | `type` | enum | yes | `time_gauge`, `counter` |
 | `price_per_unit_hour` | [price](#price) | no | none |
+| `price_per_unit_hour_by_type` | object | no | minProperties 1; values [price](#price) |
 | `price_per_unit` | [price](#price) | no | none |
 
 No other property is allowed.
@@ -67,6 +68,7 @@ No other property is allowed.
 Exactly one of these alternatives holds:
 
 - `price_per_unit_hour` is required, `price_per_unit` is absent, `type` is `time_gauge`
+- `price_per_unit_hour_by_type` is required, `price_per_unit` is absent, `type` is `time_gauge`
 - `price_per_unit` is required, `price_per_unit_hour` is absent, `type` is `counter`
 
 #### `price`
@@ -81,10 +83,20 @@ A `time_gauge` dimension is priced per unit and hour. The usage record carries
 hours times the quantity times `price_per_unit_hour`, times the state modifier
 and the type modifier.
 
+A `time_gauge` dimension carries one price, or one price per type under
+`price_per_unit_hour_by_type`. The second form takes the price the usage's
+`type` names, exactly as it is spelled, and multiplies it by the hours, the
+quantity and the state modifier. A usage that carries no type, or one the map
+does not name, is billed at `0.00` for that dimension and counted per platform,
+resource type and type as `unpriced_types` in the run's stats. A resource type
+that sets `type_modifiers` beside such a dimension is refused, because a type is
+priced once.
+
 A `counter` dimension is priced per unit. The amount is the counter's value
 times `price_per_unit`, whatever state the resource was in. Neither modifier
 applies to a counter: a gigabyte of egress costs what it costs however the
-resource it left was running.
+resource it left was running. A counter carries neither
+`price_per_unit_hour` nor `price_per_unit_hour_by_type`.
 
 `state_modifiers` is keyed by the state a usage record was in. A state the map
 does not name is billed at `1`, and so is every state where the entry names no
@@ -126,8 +138,9 @@ refuses:
 - an anchor that holds itself.
 
 The reader that follows the parser refuses a document the schema rejects, a
-`valid_from` that is not RFC 3339, and a resource type that prices one metric
-twice, which would bill that metric twice under one name. The refusals live in
+`valid_from` that is not RFC 3339, a resource type that prices one metric twice,
+which would bill that metric twice under one name, and a resource type that sets
+`type_modifiers` beside a dimension priced by type. The refusals live in
 [`internal/engine/pricing/parse.go`](https://github.com/B42Labs/tally/blob/main/internal/engine/pricing/parse.go)
 and the file beside it.
 

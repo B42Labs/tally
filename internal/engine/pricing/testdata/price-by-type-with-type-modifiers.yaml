@@ -1,0 +1,15 @@
+# The resource type prices a dimension by type and modifies by type as well.
+version: "2026-03"
+valid_from: "2026-03-01T00:00:00Z"
+currency: "EUR"
+
+pricing:
+  openstack:
+    baremetal_server:
+      dimensions:
+        - metric: "count"
+          type: "time_gauge"
+          price_per_unit_hour_by_type:
+            bm1.gpu: "12.50"
+      type_modifiers:
+        bm1.gpu: "2.0"

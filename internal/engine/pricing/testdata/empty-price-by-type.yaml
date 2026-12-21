@@ -1,0 +1,12 @@
+# The time_gauge dimension is priced by type and names no type.
+version: "2026-03"
+valid_from: "2026-03-01T00:00:00Z"
+currency: "EUR"
+
+pricing:
+  openstack:
+    baremetal_server:
+      dimensions:
+        - metric: "count"
+          type: "time_gauge"
+          price_per_unit_hour_by_type: {}

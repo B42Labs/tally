@@ -2,6 +2,7 @@ package pricing_test
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -52,6 +53,22 @@ pricing:
           price_per_unit: "0.09"
       state_modifiers:
         shutoff: "0.50"
+`
+
+// pricedByType is a model whose one dimension carries a price per type. The
+// equality test varies one of the two prices.
+const pricedByType = `version: "2026-03"
+valid_from: "2026-03-01T00:00:00Z"
+currency: "EUR"
+pricing:
+  openstack:
+    baremetal_server:
+      dimensions:
+        - metric: "count"
+          type: "time_gauge"
+          price_per_unit_hour_by_type:
+            bm1.gpu: "12.50"
+            bm1.cpu: 3.10
 `
 
 // readFile reads a file the test parses. It takes a testing.TB so that the fuzz
@@ -236,6 +253,36 @@ func TestPriceSpellings(t *testing.T) {
 	}
 }
 
+func TestParsePricesByType(t *testing.T) {
+	dimension := mustParse(t, pricedByType).Pricing["openstack"]["baremetal_server"].Dimensions[0]
+
+	want := map[string]string{"bm1.gpu": "12.50", "bm1.cpu": "3.1"}
+	if len(dimension.PricePerUnitHourByType) != len(want) {
+		t.Errorf("PricePerUnitHourByType = %v, want %v", dimension.PricePerUnitHourByType, want)
+	}
+	for name, text := range want {
+		got, ok := dimension.PricePerUnitHourByType[name]
+		if !ok {
+			t.Errorf("PricePerUnitHourByType has no %q, want %s", name, text)
+			continue
+		}
+		if !got.Equal(dec(t, text)) {
+			t.Errorf("PricePerUnitHourByType[%q] = %s, want %s", name, got, text)
+		}
+	}
+	if !dimension.PricePerUnitHour.IsZero() || !dimension.PricePerUnit.IsZero() {
+		t.Errorf("the single prices are %s and %s, want both zero beside prices per type",
+			dimension.PricePerUnitHour, dimension.PricePerUnit)
+	}
+
+	// Rating tells the two forms apart by the nil map, so a dimension with one
+	// price may not carry an empty one.
+	single := mustParse(t, fmt.Sprintf(oneDimension, `"0.02"`)).Pricing["openstack"]["instance"].Dimensions[0]
+	if single.PricePerUnitHourByType != nil {
+		t.Errorf("PricePerUnitHourByType = %v on a dimension with one price, want nil", single.PricePerUnitHourByType)
+	}
+}
+
 func TestCanonicalDocumentRoundTrip(t *testing.T) {
 	data := readFile(t, examplePath)
 
@@ -345,7 +392,55 @@ func TestParseFailures(t *testing.T) {
 		{
 			name: "a time_gauge that carries neither price",
 			file: "time-gauge-missing-price.yaml",
-			want: []string{schemaFailed, "missing property 'price_per_unit_hour'"},
+			want: []string{
+				schemaFailed,
+				"at '/pricing/openstack/instance/dimensions/0': 'oneOf' failed",
+				"missing property 'price_per_unit_hour'",
+				"missing property 'price_per_unit_hour_by_type'",
+			},
+		},
+		{
+			name: "a time_gauge that carries a single price and one per type",
+			file: "time-gauge-with-both-prices.yaml",
+			want: []string{
+				schemaFailed,
+				"at '/pricing/openstack/baremetal_server/dimensions/0': 'oneOf' failed, subschemas 0, 1 matched",
+			},
+		},
+		{
+			name: "a counter that carries a price per type beside its own",
+			file: "counter-with-price-by-type.yaml",
+			want: []string{schemaFailed, "at '/pricing/openstack/baremetal_server/dimensions/0': 'oneOf' failed"},
+		},
+		{
+			name:     "a counter that carries a price per type alone",
+			document: strings.Replace(pricedByType, `type: "time_gauge"`, `type: "counter"`, 1),
+			want:     []string{schemaFailed, "at '/pricing/openstack/baremetal_server/dimensions/0': 'oneOf' failed"},
+		},
+		{
+			name: "a dimension priced by type that names no type",
+			file: "empty-price-by-type.yaml",
+			want: []string{
+				schemaFailed,
+				"at '/pricing/openstack/baremetal_server/dimensions/0/price_per_unit_hour_by_type'",
+				"minProperties: got 0, want 1",
+			},
+		},
+		{
+			name:     "a negative price per type",
+			document: strings.Replace(pricedByType, `bm1.gpu: "12.50"`, `bm1.gpu: -12.50`, 1),
+			want: []string{
+				schemaFailed,
+				"at '/pricing/openstack/baremetal_server/dimensions/0/price_per_unit_hour_by_type/bm1.gpu'",
+				"minimum: got -12.5, want 0",
+			},
+		},
+		{
+			name: "type modifiers beside a dimension priced by type",
+			file: "price-by-type-with-type-modifiers.yaml",
+			want: []string{
+				"openstack/baremetal_server prices count by type and sets type_modifiers, and a type is priced once",
+			},
 		},
 		{
 			name: "a counter that carries both prices",
@@ -495,10 +590,31 @@ pricing: &a
 
 func TestModelEqual(t *testing.T) {
 	tests := []struct {
-		name  string
+		name string
+		// base is the model other is compared with, twoDimensions where it is
+		// empty.
+		base  string
 		other string
 		equal bool
 	}{
+		{
+			name:  "a price per type respelled as a number",
+			base:  pricedByType,
+			other: strings.Replace(pricedByType, `bm1.gpu: "12.50"`, "bm1.gpu: 12.5", 1),
+			equal: true,
+		},
+		{
+			name:  "a changed price per type",
+			base:  pricedByType,
+			other: strings.Replace(pricedByType, `bm1.gpu: "12.50"`, `bm1.gpu: "12.51"`, 1),
+			equal: false,
+		},
+		{
+			name:  "a type the other model does not price",
+			base:  pricedByType,
+			other: strings.Replace(pricedByType, "            bm1.cpu: 3.10\n", "", 1),
+			equal: false,
+		},
 		{
 			name:  "a modifier respelled as a number",
 			other: strings.Replace(twoDimensions, `shutoff: "0.50"`, "shutoff: 0.5", 1),
@@ -615,9 +731,9 @@ pricing:
 		},
 	}
 
-	base := mustParse(t, twoDimensions)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			base := mustParse(t, cmp.Or(tc.base, twoDimensions))
 			other := mustParse(t, tc.other)
 
 			if got := base.Equal(other); got != tc.equal {
@@ -782,6 +898,7 @@ func FuzzParse(f *testing.F) {
 	f.Add(readFile(f, examplePath))
 	f.Add([]byte(twoDimensions))
 	f.Add([]byte(anchoredModifiers))
+	f.Add([]byte(pricedByType))
 	f.Add([]byte(fmt.Sprintf(oneDimension, `"0.02"`)))
 	f.Add([]byte(""))
 	f.Add([]byte("not yaml: ["))
