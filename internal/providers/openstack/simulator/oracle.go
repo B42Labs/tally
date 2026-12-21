@@ -1,6 +1,7 @@
 package simulator
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,6 +131,14 @@ func sizeOfInstance(inst *instance) map[string]any {
 	return instanceSizeOf(inst.flavor, bootImageOf(inst))
 }
 
+// bareMetalSizeOf describes a bare-metal server by the size a server has and by
+// its type, which is the name of the flavor it is priced by.
+func bareMetalSizeOf(server *instance) map[string]any {
+	size := sizeOfInstance(server)
+	size["type"] = server.flavor.name
+	return size
+}
+
 // volumeSizeOf describes a volume by its size in gibibytes and its cinder type.
 func volumeSizeOf(vol *volume) map[string]any {
 	return map[string]any{
@@ -203,22 +212,35 @@ func loadBalancerSizeOf(listeners, pools int) map[string]any {
 // a sync against the cloud's API. Whatever holds the oracle against what the
 // bus alone booked asks this first.
 //
-// It names the load balancer alone, and Report.Reconciled, Report.Lines and
-// asTheBusBooksIt rely on that: a second type needs Reconciled counted per
-// type, the way Unpriced is, and its own zero size in asTheBusBooksIt.
+// It names the load balancer alone, and asTheBusBooksIt relies on that: a second
+// type needs its own zero size there.
 func sizedByReconciliation(resourceType string) bool {
 	return resourceType == typeLoadBalancer
+}
+
+// typedByReconciliation reports whether a resource type is one no notification
+// states. Nova announces a bare-metal server as it announces every server, so
+// the bus alone books it as an instance, and the type the ledger states reaches
+// Tally through a sync against the cloud's API: the rules it stores re-type the
+// events that follow, and its corrections move the server at the instant it ran.
+// Whatever holds the oracle against what the bus alone booked asks this beside
+// sizedByReconciliation.
+func typedByReconciliation(resourceType string) bool {
+	return resourceType == typeBareMetalServer
 }
 
 // fact is one booked transition and the effect it had. The generator appends
 // one per emit whose effect is booked, in the order the month is generated in.
 type fact struct {
-	at         time.Time
-	eventType  string
-	resourceID string
-	projectID  string
-	workload   string
-	effect     effect
+	at        time.Time
+	eventType string
+	// resourceType is what the resource is booked under where the event type does
+	// not say it, and empty where billableTypes does.
+	resourceType string
+	resourceID   string
+	projectID    string
+	workload     string
+	effect       effect
 	// dropped marks a transition the bus never carried, which is what the
 	// missing-create switch does to the ones before the month. The collector
 	// records no event for it, so no count states it. The fold still reads it: a
@@ -313,15 +335,16 @@ var billableTypes = map[string]billableType{
 // the next billable notification about it. Format 6 adds image_id to the size
 // of an instance booted from an image, and name, os_distro and os_version to
 // the size of an image. Format 7 books volume snapshots and volume backups.
-// Format 8 books file shares.
-const oracleFormat = 8
+// Format 8 books file shares. Format 9 books bare-metal servers.
+const oracleFormat = 9
 
 // Oracle is the generator's statement of what a month contained: for every
 // billable resource the intervals of constant state, size and project it
 // intended, clipped to the month, and the count of events it expects the
 // collector to record per project and Tally event type. The size of a load
 // balancer is the listeners and pools the cloud holds, which no notification
-// carries and only a reconciliation sync books.
+// carries and only a reconciliation sync books, and so is the type of a
+// bare-metal server.
 type Oracle struct {
 	Format     int              `json:"format"`
 	Cloud      string           `json:"cloud"`
@@ -420,7 +443,8 @@ type countKey struct {
 // The counts are the events the collector is expected to record: one per booked
 // fact, under the project the request ran in and the Tally event type the
 // mapping gives its oslo type. The transfer of the spare volume therefore
-// counts under the accepting project.
+// counts under the accepting project, and the steps of a bare-metal server
+// under the same event types as an instance's.
 //
 // A dropped fact is folded with every other one and counted with none of them.
 // The intervals state what the cloud did, and a create the bus never carried is
@@ -441,7 +465,9 @@ func buildOracle(facts []fact, seed uint64, cloud string, from, to time.Time,
 		if !ok {
 			return Oracle{}, fmt.Errorf("the oracle knows no resource type for %s", f.eventType)
 		}
-		key := resourceKey{resourceType: billable.resourceType, resourceID: f.resourceID}
+		key := resourceKey{
+			resourceType: cmp.Or(f.resourceType, billable.resourceType), resourceID: f.resourceID,
+		}
 		grouped[key] = append(grouped[key], f)
 		if f.dropped {
 			continue

@@ -112,7 +112,10 @@ func observeMonth(t *testing.T, oracle Oracle, at, since time.Time) enumeration 
 
 	var run enumeration
 	stream := adapters.NewOpenStack(slog.New(slog.DiscardHandler)).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		map[string]any{
+			"os_cloud": testCloud, "include_octavia": true, "include_manila": true,
+			"include_baremetal": true,
+		},
 		&since, at)
 	for resource, err := range stream {
 		if err != nil {
@@ -266,10 +269,13 @@ func TestFakeAPIObservesThroughTheRealAdapterWhatTheOracleStates(t *testing.T) {
 		alreadyGone++
 		// Of the eight listings a run reads, nova's is the one that names its
 		// deletions, and it names the ones inside the window the run carries, so
-		// the instances of that window are the whole of what a run observes as
-		// deleted.
-		if key.resourceType == typeInstance && end.After(since) {
-			statedGone[key] = end
+		// the servers of that window are the whole of what a run observes as
+		// deleted. The entry of a deleted server carries no flavor the adapter
+		// reads, so each is reported under both types a server has.
+		if slices.Contains(serverTypes, key.resourceType) && end.After(since) {
+			for _, resourceType := range serverTypes {
+				statedGone[resourceKey{resourceType: resourceType, resourceID: key.resourceID}] = end
+			}
 		}
 	}
 
@@ -555,5 +561,125 @@ func TestFakeAPINamesTheVolumeTypesThroughTheRealAdapter(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"hdd", "ssd", "standard"}; !slices.Equal(got, want) {
 		t.Errorf("SizeNames() names %v, want %v", got, want)
+	}
+}
+
+// TestFakeAPIObservesABareMetalServerThroughTheRealAdapter follows the servers
+// of one project's month at three instants: both live, the kept one powered off,
+// and the scrapped one deleted. Each is observed as a baremetal_server with the
+// size the oracle states, the type member included, which is what a sync books
+// the correction of an instance the bus announced from.
+func TestFakeAPIObservesABareMetalServerThroughTheRealAdapter(t *testing.T) {
+	oracle := syncMonth(t).Oracle
+
+	var kept, scrapped OracleResource
+	for _, resource := range oracle.Resources {
+		if resource.ResourceType != typeBareMetalServer {
+			continue
+		}
+		if len(resource.Intervals) == 3 {
+			kept = resource
+			continue
+		}
+		scrapped = resource
+	}
+	if len(kept.Intervals) != 3 || len(scrapped.Intervals) != 1 {
+		t.Fatalf("the oracle states the servers over %d and %d intervals, want the kept one over the "+
+			"three its power cycle splits it into and the scrapped one over one",
+			len(kept.Intervals), len(scrapped.Intervals))
+	}
+
+	for _, tc := range []struct {
+		name  string
+		at    time.Time
+		state string
+	}{
+		{name: "both live", at: oracle.PeriodFrom.AddDate(0, 0, 10), state: stateActive},
+		{name: "the kept one powered off", at: kept.Intervals[1].From.Add(time.Minute), state: stateShutoff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := observeMonth(t, oracle, tc.at, tc.at.Add(-syncWindow))
+			if len(run.errs) != 0 {
+				t.Fatalf("the enumeration reported %v, want no error", run.errs)
+			}
+			live, _ := partition(run.resources)
+
+			for _, server := range []OracleResource{kept, scrapped} {
+				key := resourceKey{resourceType: typeBareMetalServer, resourceID: server.ResourceID}
+				interval, ok := statedAt(server, tc.at)
+				if !ok {
+					t.Fatalf("the oracle states no interval of %s at %s", server.ResourceID, instantText(tc.at))
+				}
+				observedAsStated(t, live, key, interval, tc.at)
+				if got := live[key].Size["type"]; got != bareMetalFlavor.name {
+					t.Errorf("%s is observed with type = %v, want %q", server.ResourceID, got, bareMetalFlavor.name)
+				}
+				key.resourceType = typeInstance
+				if observed, ok := live[key]; ok {
+					t.Errorf("%s is observed as an instance as well, %+v, want one type", server.ResourceID, observed)
+				}
+			}
+			key := resourceKey{resourceType: typeBareMetalServer, resourceID: kept.ResourceID}
+			if got := live[key].State; got != tc.state {
+				t.Errorf("%s is observed as %q, want %q", kept.ResourceID, got, tc.state)
+			}
+		})
+	}
+
+	t.Run("the scrapped one deleted", func(t *testing.T) {
+		end := scrapped.Intervals[0].To
+		at := end.Add(time.Hour)
+		run := observeMonth(t, oracle, at, at.Add(-syncWindow))
+		if len(run.errs) != 0 {
+			t.Fatalf("the enumeration reported %v, want no error", run.errs)
+		}
+		live, gone := partition(run.resources)
+
+		key := resourceKey{resourceType: typeBareMetalServer, resourceID: scrapped.ResourceID}
+		if _, ok := live[key]; ok {
+			t.Errorf("%s is observed live at %s, and the oracle deletes it at %s", scrapped.ResourceID,
+				instantText(at), instantText(end))
+		}
+		observed, ok := gone[key]
+		if !ok {
+			t.Fatalf("%s is not observed as deleted, and the oracle deletes it at %s", scrapped.ResourceID,
+				instantText(end))
+		}
+		if !observed.DeletedAt.Equal(end) {
+			t.Errorf("%s is observed as deleted at %s, want the %s the oracle states", scrapped.ResourceID,
+				instantText(*observed.DeletedAt), instantText(end))
+		}
+	})
+}
+
+// TestFakeAPINamesTheBareMetalFlavorThroughTheRealAdapter reads the rules a sync
+// of the simulated cloud stores off the flavor catalog: one, for the one flavor
+// whose extra specs name a custom resource class. The five other flavors are
+// listed with an empty object, so a rule about one of them would re-type the
+// instances of the month.
+func TestFakeAPINamesTheBareMetalFlavorThroughTheRealAdapter(t *testing.T) {
+	api, err := NewCloudAPI(NewClock(cloudDay(1), 0, time.Now), syncMonth(t).Oracle, nil)
+	if err != nil {
+		t.Fatalf("NewCloudAPI() error = %v, want nil", err)
+	}
+	server := httptest.NewServer(api)
+	t.Cleanup(server.Close)
+	writeSyncCloudsYAML(t, server.URL)
+
+	retyper, ok := adapters.NewOpenStack(slog.New(slog.DiscardHandler)).(reconciliation.Retyper)
+	if !ok {
+		t.Fatal("the OpenStack adapter names no type rules, want it to name the bare-metal flavors")
+	}
+	rules, err := retyper.TypeRules(t.Context(), map[string]any{
+		"os_cloud": testCloud, "include_baremetal": true,
+	})
+	if err != nil {
+		t.Fatalf("TypeRules() error = %v, want nil", err)
+	}
+	want := []reconciliation.TypeRule{{
+		ResourceType: typeInstance, Member: "flavor", Value: bareMetalFlavor.name, Becomes: typeBareMetalServer,
+	}}
+	if !slices.Equal(rules, want) {
+		t.Errorf("TypeRules() = %+v, want %+v", rules, want)
 	}
 }

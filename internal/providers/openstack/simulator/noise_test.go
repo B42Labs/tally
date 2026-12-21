@@ -158,10 +158,7 @@ func buildWorld(t *testing.T, seed uint64) *generator {
 
 	g := newGenerator(shape, identifiers, noiseIdentifiers(seed, testCloud, july2026),
 		july2026, july2026.AddDate(0, 1, 0), testCloud)
-	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
-	g.copyIDs = copyIdentifiers(seed, testCloud, july2026)
-	g.shareShape = rand.New(rand.NewPCG(seed, shareShapeStream))
-	g.shareIDs = shareIdentifiers(seed, testCloud, july2026)
+	g.seedStreams(seed, testCloud, july2026)
 	return g
 }
 
@@ -398,6 +395,12 @@ func TestInstancesBootAndDieInSequence(t *testing.T) {
 			}
 
 			for _, transition := range schedule {
+				// A bare-metal server boots and dies without the scheduler, the
+				// builds and the port of a virtual machine. baremetal_test.go holds
+				// its steps.
+				if transition.bareMetal {
+					continue
+				}
 				switch transition.EventType {
 				case "compute.instance.create.end":
 					requireBoot(t, byID, ports, transition)
@@ -823,13 +826,10 @@ func TestExistsAuditsCoverEveryDayAnInstanceExisted(t *testing.T) {
 func flavorIDNamed(t *testing.T, name string) string {
 	t.Helper()
 
-	for _, f := range flavors {
+	for _, f := range allFlavors {
 		if f.name == name {
 			return f.flavorID
 		}
-	}
-	if bootVolumeFlavor.name == name {
-		return bootVolumeFlavor.flavorID
 	}
 	t.Fatalf("the catalog holds no flavor named %q", name)
 	return ""

@@ -2,6 +2,7 @@ package simulator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,6 +18,9 @@ type flavor struct {
 	ephemeralGB int
 	typeID      int
 	flavorID    string
+	// extraSpecs are the extra specs of the flavor. No notification carries
+	// them; the fake nova API does.
+	extraSpecs map[string]string
 }
 
 // flavors is the catalog every simulated instance runs on. The four are the
@@ -68,18 +72,39 @@ var bootVolumeFlavor = flavor{
 	typeID: 9, flavorID: "e2d4b6a8-0c1e-4f3a-95b7-6d8f0a2c4e61",
 }
 
+// bareMetalFlavor is the flavor the bare-metal servers run on, with the extra
+// specs the ironic install guide has an operator set: one node of a custom
+// resource class, and none of the resources a hypervisor offers. The three
+// dimensions still state the hardware, the way the guide has them match the
+// node. It sits outside flavors for the reason bootVolumeFlavor does.
+var bareMetalFlavor = flavor{
+	name: "bm1.gpu", vcpus: 64, memoryMB: 524288, rootGB: 960, ephemeralGB: 0,
+	typeID: 11, flavorID: "f7a1c3e5-9b2d-4f48-8c60-1e3a5b7d9f02",
+	extraSpecs: map[string]string{
+		"resources:CUSTOM_BAREMETAL_GPU": "1",
+		"resources:VCPU":                 "0",
+		"resources:MEMORY_MB":            "0",
+		"resources:DISK_GB":              "0",
+	},
+}
+
+// undrawnFlavors are the flavors no draw picks. A workload names the one it runs
+// on.
+var undrawnFlavors = []flavor{bootVolumeFlavor, bareMetalFlavor}
+
+// allFlavors is every flavor of this world: the ones a draw picks from and the
+// ones a workload names.
+var allFlavors = slices.Concat(flavors, undrawnFlavors)
+
 // flavorByTypeID returns the catalog entry a nova instance_type_id names, and
 // false for an id no flavor of this world carries. It is what nova's own
 // flavor table stands for: a notification that reports the type id without the
 // flavor's uuid leaves the uuid to be looked up.
 func flavorByTypeID(typeID int) (flavor, bool) {
-	for _, f := range flavors {
+	for _, f := range allFlavors {
 		if f.typeID == typeID {
 			return f, true
 		}
-	}
-	if bootVolumeFlavor.typeID == typeID {
-		return bootVolumeFlavor, true
 	}
 	return flavor{}, false
 }
@@ -89,13 +114,10 @@ func flavorByTypeID(typeID int) (flavor, bool) {
 // names the flavor an instance runs on, and the dimensions behind that name are
 // what nova reports about the server.
 func flavorByName(name string) (flavor, bool) {
-	for _, f := range flavors {
+	for _, f := range allFlavors {
 		if f.name == name {
 			return f, true
 		}
-	}
-	if bootVolumeFlavor.name == name {
-		return bootVolumeFlavor, true
 	}
 	return flavor{}, false
 }
@@ -145,6 +167,10 @@ const quarterGiB = 268435456
 // on. An instance keeps the host it was created on for its whole life, which is
 // what a deployment without live migration looks like.
 var computeHosts = []string{"compute-01", "compute-02", "compute-03", "compute-04"}
+
+// bareMetalHost is the nova compute that drives ironic. The bare-metal servers
+// of the simulated cloud are all reported by it.
+const bareMetalHost = "compute-ironic-01"
 
 // The publishers and hosts the other three services report. They are the ones
 // the recorded notifications carry, so a rendered notification names the same
@@ -259,6 +285,10 @@ type project struct {
 
 	images    []*image
 	instances []*instance
+	// bareMetal are the project's bare-metal servers (baremetal.go). They are
+	// kept apart from instances, so no step written for a virtual machine reaches
+	// them.
+	bareMetal []*instance
 	// spare is the volume that is never attached and changes hands inside the
 	// month, which is the only way a resource moves between two projects.
 	spare *volume

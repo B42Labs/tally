@@ -54,6 +54,11 @@ type Transition struct {
 	// transition's message id to the share identifier stream, for the reason
 	// volumeCopy sends a copy's to the copy identifier stream.
 	share bool
+	// bareMetal marks a booked transition of a bare-metal server (baremetal.go).
+	// It sends the transition's message id to the bare-metal identifier stream,
+	// for the same reason, and it is what tells the server from an instance:
+	// nova announces both with the same types.
+	bareMetal bool
 	// truncated marks a transition that is rendered as an envelope whose
 	// oslo.message is cut in half, so the collector's ParseEnvelope refuses it.
 	// Nothing on the wire names it: it is set on the truncated twin of the
@@ -300,9 +305,15 @@ type GardenerProject struct {
 // joined the month after the copies, and nothing the month booked before them
 // moved.
 //
+// The bare-metal servers of the classic tenants (baremetal.go) draw from two
+// more streams of their own again: the bare-metal shape stream, seeded by the
+// seed alone, and the bare-metal identifier stream, salted like the identifier
+// stream. They joined the month after the shares, and nothing the month booked
+// before them moved.
+//
 // The fault switches (faults.go) draw from streams of their own, one per switch
 // and seeded by the seed together with the switch's name. None of them draws
-// from the shape stream, so a month with every switch off consumes the seven
+// from the shape stream, so a month with every switch off consumes the nine
 // streams above exactly as it would without the switches, and missing-create
 // draws from the pre-existing stream, which is what makes the two pick the same
 // instances for one seed.
@@ -320,10 +331,7 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 	g := newGenerator(shape, identifiers, noiseIdentifiers(seed, cloud, start),
 		start, start.AddDate(0, 1, 0), cloud)
 	g.faults = faults
-	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
-	g.copyIDs = copyIdentifiers(seed, cloud, start)
-	g.shareShape = rand.New(rand.NewPCG(seed, shareShapeStream))
-	g.shareIDs = shareIdentifiers(seed, cloud, start)
+	g.seedStreams(seed, cloud, start)
 	// missing-create draws from the pre-existing stream on purpose: the two
 	// exclude each other, and one stream between them means both pick the same
 	// instances with the same leads for one seed.
@@ -341,12 +349,13 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 	slices.SortStableFunc(g.schedule, func(a, b Transition) int { return a.At.Compare(b.At) })
 	// The message ids come last so that they run in publication order, which is
 	// what a dumped month reads like when it is compared against a real bus.
-	// Each of the three streams hands out its own: a noise message id drawn from
+	// Each identifier stream hands out its own: a noise message id drawn from
 	// the identifier stream would tie the ids of the billable month to how much
 	// noise stands beside it, and a catalogue one transition longer would
 	// renumber every event the collector books for every seed. The copies take
-	// theirs from the copy identifier stream for the same reason, and the shares
-	// theirs from the share identifier stream.
+	// theirs from the copy identifier stream for the same reason, the shares
+	// theirs from the share identifier stream, and the bare-metal servers theirs
+	// from the bare-metal identifier stream.
 	for i := range g.schedule {
 		if g.schedule[i].noise {
 			g.schedule[i].MessageID = g.noiseIDs.nextUUID()
@@ -358,6 +367,10 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 		}
 		if g.schedule[i].share {
 			g.schedule[i].MessageID = g.shareIDs.nextUUID()
+			continue
+		}
+		if g.schedule[i].bareMetal {
+			g.schedule[i].MessageID = g.bareMetalIDs.nextUUID()
 			continue
 		}
 		g.schedule[i].MessageID = identifiers.nextUUID()
@@ -377,6 +390,17 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 		Tenants: tenants, GardenerProjects: gardenerProjects,
 		Oracle: oracle,
 	}, nil
+}
+
+// seedStreams gives the workloads that draw from streams of their own their
+// shape and identifier streams.
+func (g *generator) seedStreams(seed uint64, cloud string, month time.Time) {
+	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
+	g.copyIDs = copyIdentifiers(seed, cloud, month)
+	g.shareShape = rand.New(rand.NewPCG(seed, shareShapeStream))
+	g.shareIDs = shareIdentifiers(seed, cloud, month)
+	g.bareMetalShape = rand.New(rand.NewPCG(seed, bareMetalShapeStream))
+	g.bareMetalIDs = bareMetalIdentifiers(seed, cloud, month)
 }
 
 // identifierSalt mixes the cloud and the billing month into the identifier
@@ -454,6 +478,10 @@ type generator struct {
 	// (shares.go), split the way the copy streams are.
 	shareShape *rand.Rand
 	shareIDs   idReader
+	// bareMetalShape and bareMetalIDs are the two streams the bare-metal servers
+	// draw from (baremetal.go), split the way the copy streams are.
+	bareMetalShape *rand.Rand
+	bareMetalIDs   idReader
 
 	// networkID is the external network the month's addresses come from. There
 	// is one per month, the way a deployment has one.
@@ -646,13 +674,13 @@ func (g *generator) tenants() ([]Tenant, []GardenerProject) {
 // The classic tenants come first. Their phases are ordered the way a tenant
 // works: the images come first because an instance boots from one, the volumes
 // and addresses follow the instances they belong to, and the tear-down comes
-// last. The snapshots and the backups of a tenant's volumes and then its file
-// shares close its block, because they are drawn from streams of their own and
-// change nothing the phases before them draw. The Gardener projects follow,
-// each shoot walking its own days, and the CI tenant comes last, bursting its
-// runners through the working days of the month. The daily existence audits
-// close the month, once every workload has put its instances into the
-// schedule.
+// last. The snapshots and the backups of a tenant's volumes, its file shares and
+// then its bare-metal servers close its block, because they are drawn from
+// streams of their own and change nothing the phases before them draw. The
+// Gardener projects follow, each shoot walking its own days, and the CI tenant
+// comes last, bursting its runners through the working days of the month. The
+// daily existence audits close the month, once every workload has put its
+// instances into the schedule.
 func (g *generator) run() {
 	g.workload = workloadClassic
 	for index, p := range g.projects {
@@ -665,6 +693,7 @@ func (g *generator) run() {
 		g.spareVolume(p, accepting)
 		g.copies(p, accepting)
 		g.shares(p)
+		g.bareMetal(p)
 	}
 
 	g.workload = workloadGardener

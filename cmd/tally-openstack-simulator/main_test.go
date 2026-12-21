@@ -1002,8 +1002,8 @@ func TestReplayRefusesBadInput(t *testing.T) {
 	})
 }
 
-// testModel prices three of the eight resource types a month holds and leaves
-// the other five unpriced. It is the simulator package's comparison fixture
+// testModel prices three of the nine resource types a month holds and leaves
+// the other six unpriced. It is the simulator package's comparison fixture
 // without its volume snapshot, volume backup and share entries, repeated here
 // because a test binary reaches no other package's test files.
 const testModel = `

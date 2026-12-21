@@ -43,7 +43,8 @@ import (
 // another pricing model is refused rather than compared: each of the three
 // would otherwise report the engine for a month it never billed. A load
 // balancer the model prices is counted on a line of its own for another
-// reason: its size is one the bus never states.
+// reason: its size is one the bus never states. So is a bare-metal server, whose
+// type the bus never states.
 
 // platformOpenStack is the platform a simulated month is booked under. A rated
 // record of another platform belongs to another collector, and one of another
@@ -119,20 +120,31 @@ type UnpricedType struct {
 	Resources    int
 }
 
+// ReconciledType is a resource type the oracle states something about that only
+// a reconciliation sync books, and the number of resources of it the oracle
+// states.
+type ReconciledType struct {
+	ResourceType string
+	Resources    int
+}
+
 // Report is what one comparison found.
 type Report struct {
 	// Compared counts every resource examined: the oracle's resources of a
-	// priced type whose size a notification states, and the resources the
-	// export books that the oracle does not hold.
+	// priced type whose size and type a notification states, and the resources
+	// the export books that the oracle does not hold.
 	Compared int
 	// Unpriced counts the oracle's resources per type the model does not price,
 	// sorted by type.
 	Unpriced []UnpricedType
-	// Reconciled counts the oracle's load balancers when the model prices
-	// them. They are counted rather than compared: the oracle states the size
-	// the cloud holds, the engine bills what the create and the syncs booked,
-	// and the two part ways at instants a drill does not control.
-	Reconciled int
+	// Reconciled counts the oracle's load balancers and its bare-metal servers
+	// when the model prices them, sorted by type. They are counted rather than
+	// compared: the oracle states the size a balancer has and the type a server
+	// is of in the cloud, the engine bills what the notifications and the syncs
+	// booked, and the two part ways at instants a drill does not control. An
+	// export books a bare-metal server as an instance up to the first sync that
+	// moved it, so none of its records counts as one the oracle does not hold.
+	Reconciled []ReconciledType
 	// Skipped counts the rated records of another cloud or another platform,
 	// which an export of a deployment that bills more than the simulated cloud
 	// carries beside the ones this oracle is about.
@@ -157,7 +169,7 @@ type Report struct {
 // difference and counts as one: whether it is the one the switch was turned on
 // for is what the drill's write-up decides.
 func (r Report) Lines() []string {
-	lines := make([]string, 0, len(r.Differences)+len(r.Unpriced)+4)
+	lines := make([]string, 0, len(r.Differences)+len(r.Unpriced)+len(r.Reconciled)+3)
 	for _, difference := range r.Differences {
 		line := fmt.Sprintf("%s %s: %s", difference.ResourceType, difference.ResourceID, difference.Detail)
 		if difference.More > 0 {
@@ -173,9 +185,9 @@ func (r Report) Lines() []string {
 			"%s: %d resources are not priced by pricing model %s and were not compared",
 			entry.ResourceType, entry.Resources, r.PricingVersion))
 	}
-	if r.Reconciled > 0 {
-		lines = append(lines, fmt.Sprintf("%s: %d resources are sized by reconciliation and were not compared",
-			typeLoadBalancer, r.Reconciled))
+	for _, entry := range r.Reconciled {
+		lines = append(lines, fmt.Sprintf("%s: %d resources are completed by reconciliation and were not compared",
+			entry.ResourceType, entry.Resources))
 	}
 	if r.Skipped > 0 {
 		lines = append(lines, fmt.Sprintf("skipped %d rated records of other clouds or platforms", r.Skipped))
@@ -495,19 +507,26 @@ func compare(oracle Oracle, rows []ratedRow, model pricing.Model) (Report, error
 
 	differences := make(found)
 	unpriced := make(map[string]int)
+	reconciled := make(map[string]int)
 	faultsOf := make(map[resourceKey][]string, len(oracle.Resources))
+	// The ids of the resources the export may book under another type than the
+	// oracle does, whether or not the model prices the oracle's.
+	retyped := make(map[string]bool)
 
 	for _, resource := range oracle.Resources {
 		key := resourceKey{resourceType: resource.ResourceType, resourceID: resource.ResourceID}
 		faultsOf[key] = resource.Faults
+		if typedByReconciliation(resource.ResourceType) {
+			retyped[resource.ResourceID] = true
+		}
 
 		entry, ok := entries[resource.ResourceType]
 		if !ok {
 			unpriced[resource.ResourceType]++
 			continue
 		}
-		if sizedByReconciliation(resource.ResourceType) {
-			report.Reconciled++
+		if sizedByReconciliation(resource.ResourceType) || typedByReconciliation(resource.ResourceType) {
+			reconciled[resource.ResourceType]++
 			continue
 		}
 		report.Compared++
@@ -529,7 +548,7 @@ func compare(oracle Oracle, rows []ratedRow, model pricing.Model) (Report, error
 	}
 
 	for key := range exported {
-		if _, ok := faultsOf[key]; ok {
+		if _, ok := faultsOf[key]; ok || retyped[key.resourceID] {
 			continue
 		}
 		report.Compared++
@@ -557,6 +576,10 @@ func compare(oracle Oracle, rows []ratedRow, model pricing.Model) (Report, error
 	slices.SortFunc(report.Unpriced, func(a, b UnpricedType) int {
 		return strings.Compare(a.ResourceType, b.ResourceType)
 	})
+	for _, resourceType := range slices.Sorted(maps.Keys(reconciled)) {
+		report.Reconciled = append(report.Reconciled,
+			ReconciledType{ResourceType: resourceType, Resources: reconciled[resourceType]})
+	}
 	return report, nil
 }
 
