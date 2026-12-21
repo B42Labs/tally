@@ -155,8 +155,8 @@ is the model the repository ships.
 # (docs/explanation/worked-examples.md). A price may be written as a number or as a string: either
 # way it keeps the digits spelled here and is read with decimal.NewFromString,
 # never through a float. `tally-engine pricing import` loads this file.
-# The volume_snapshot, volume_backup and share entries are not part of the
-# worked examples.
+# The volume_snapshot, volume_backup, share and baremetal_server entries are not
+# part of the worked examples.
 version: "2026-03"
 valid_from: "2026-03-01T00:00:00Z"
 currency: "EUR"
@@ -209,6 +209,12 @@ pricing:
       type_modifiers:
         default: "1.0"
         replicated: "2.0"
+    baremetal_server:
+      dimensions:
+        - metric: "count"
+          type: "time_gauge"
+          price_per_unit_hour_by_type:
+            bm1.gpu: "12.50"
     floating_ip:
       dimensions:
         - metric: "count"
