@@ -52,7 +52,7 @@ PayloadEnvelope is the normalized payload every event carries. Collectors map pr
 | `state` | string or null | omitted when empty | State is the resource state at or after the event. It is required on every event except a delete, where the core sets "deleted" itself. |
 | `size` | object | omitted when empty | Size is the full replacement size object, required on create and on any size-changing event. Absent means the size did not change. |
 | `application` | string or null | omitted when empty | Application is the value of the metadata key the operator configured for the cloud. Absent means the application did not change, and the empty string means the resource carries no such tag. |
-| `provider` | object | omitted when empty | Provider is free-form raw provider data, kept for debugging and audit. Core logic never reads it. The Reporting API writes size_as_reported into it, holding the value each size member arrived with that it replaced with a stored name. |
+| `provider` | object | omitted when empty | Provider is free-form raw provider data, kept for debugging and audit. Core logic never reads it. The Reporting API writes two members into it: size_as_reported, holding the value each size member arrived with that it replaced with a stored name, and resource_type_as_reported, holding the resource type an event arrived under that it moved to another one. |
 <!-- refdoc:end event -->
 
 ## Bounds

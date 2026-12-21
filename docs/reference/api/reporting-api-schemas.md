@@ -263,7 +263,7 @@ One canonical event. The members below are described rather than constrained; th
 | `platform` | any | no | The platform the resource lives on, openstack for example. `meta` and `partner` name the two kinds of virtual project, which own no resources; an item carrying either refuses the item. |
 | `project_id` | any | no | The project owning the resource at or after this event. |
 | `resource_id` | any | no | The resource this event is about. |
-| `resource_type` | any | no | The kind of resource, instance or volume for example. |
+| `resource_type` | any | no | The kind of resource, instance or volume for example. On a cloud with stored type rules, a collector event can be stored under another type: an `instance` whose flavor is a bare-metal one is stored as `baremetal_server`. |
 | `source` | any | no | Where the event came from. The stored event always reports the pipeline that ingested it, so a collector cannot mark its events as reconciliation output. The member may be left out; a value outside `collector` and `reconciliation` refuses the item. |
 | `timestamp` | any | no | When the event happened, ISO 8601 with a timezone. |
 
@@ -1177,7 +1177,7 @@ One attributed project's costs on the statement of the project they are billed u
 
 ### `StoredEvent`
 
-One event as the events table holds it: what was submitted, plus the instant this API stored it.
+One event as the events table holds it: what was submitted, with the resource type and the size names the server resolved, plus the instant this API stored it.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1189,7 +1189,7 @@ One event as the events table holds it: what was submitted, plus the instant thi
 | `project_id` | string | yes | The project owning the resource at or after this event. |
 | `received_at` | string, `date-time` | yes | When this API stored the event. |
 | `resource_id` | string | yes | The resource the event is about. |
-| `resource_type` | string | yes | The kind of resource the event is about. |
+| `resource_type` | string | yes | The kind of resource the event is about. An event the server moved to another type carries the one it arrived under in `payload.provider.resource_type_as_reported`. |
 | `source` | string | yes | Which pipeline produced the event, collector or reconciliation. It is what the server recorded rather than what the submitter claimed. |
 | `timestamp` | string, `date-time` | yes | When the event happened. |
 
