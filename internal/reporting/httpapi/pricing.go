@@ -35,6 +35,9 @@ const (
 	// unpricedDetail answers an estimate of a resource type the model does not
 	// price on the platform.
 	unpricedDetail = "the pricing model does not price this resource type"
+	// unpricedTypeDetail answers an estimate whose usage carries no type, or one
+	// the model names no price for, where the type selects the price.
+	unpricedTypeDetail = "the pricing model does not price this type"
 	// estimateUsageDetail answers an estimate whose usage holds a value the
 	// rating cannot bill: a field the engine derives, a value no quantity is
 	// read from, or a negative quantity.
@@ -146,18 +149,33 @@ func pricedResourceTypes(model pricing.Model, platform, resourceType *string) []
 }
 
 // pricedDimension carries the price the dimension's type quotes and leaves the
-// other one out: a counter has no price per hour, a time gauge none per unit.
+// other ones out: a counter has no price per hour, a time gauge none per unit,
+// and a time gauge priced by type no price that holds for every type.
 func pricedDimension(dimension pricing.Dimension) PricedDimension {
 	priced := PricedDimension{Metric: dimension.Metric, Type: PricedDimensionType(dimension.Type)}
 	switch dimension.Type {
 	case pricing.TypeTimeGauge:
-		price := money.NewExact(dimension.PricePerUnitHour)
-		priced.PricePerUnitHour = &price
+		if dimension.PricePerUnitHourByType != nil {
+			prices := typePrices(dimension.PricePerUnitHourByType)
+			priced.PricePerUnitHourByType = &prices
+		} else {
+			price := money.NewExact(dimension.PricePerUnitHour)
+			priced.PricePerUnitHour = &price
+		}
 	case pricing.TypeCounter:
 		price := money.NewExact(dimension.PricePerUnit)
 		priced.PricePerUnit = &price
 	}
 	return priced
+}
+
+// typePrices sorts the prices of a dimension priced by type by name.
+func typePrices(prices map[string]decimal.Decimal) []TypePrice {
+	sorted := make([]TypePrice, 0, len(prices))
+	for _, name := range slices.Sorted(maps.Keys(prices)) {
+		sorted = append(sorted, TypePrice{Name: name, PricePerUnitHour: money.NewExact(prices[name])})
+	}
+	return sorted
 }
 
 // priceModifiers sorts a modifier map by name. It is empty, never nil, where
@@ -275,12 +293,13 @@ func (s *server) EstimatePrice(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// writeEstimateError answers what rating one resource refused. The three
+// writeEstimateError answers what rating one resource refused. The four
 // refusals a request can cause are 422s with the place in the body at fault;
 // anything else is logged against the request and answered 500.
 func writeEstimateError(ctx context.Context, w http.ResponseWriter, err error) {
 	var reserved *metering.ReservedFieldError
 	var unreadable *rating.UnreadableError
+	var unpricedType *rating.UnpricedTypeError
 	switch {
 	case errors.Is(err, rating.ErrUnpriced):
 		problem.Write(w, http.StatusUnprocessableEntity, problem.TypeValidation, "Validation failed", unpricedDetail,
@@ -295,6 +314,9 @@ func writeEstimateError(ctx context.Context, w http.ResponseWriter, err error) {
 		}
 		problem.Write(w, http.StatusUnprocessableEntity, problem.TypeValidation, "Validation failed",
 			estimateUsageDetail, fields...)
+	case errors.As(err, &unpricedType):
+		problem.Write(w, http.StatusUnprocessableEntity, problem.TypeValidation, "Validation failed", unpricedTypeDetail,
+			problem.FieldError{Loc: "body.usage.type", Msg: "names no type this dimension prices"})
 	default:
 		writeInternal(ctx, w, "rating an estimate", err, "the estimate could not be computed")
 	}

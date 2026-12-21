@@ -57,14 +57,21 @@ type pricingRates struct {
 		Platform     string `json:"platform"`
 		ResourceType string `json:"resource_type"`
 		Dimensions   []struct {
-			Metric           string       `json:"metric"`
-			Type             string       `json:"type"`
-			PricePerUnitHour *json.Number `json:"price_per_unit_hour"`
-			PricePerUnit     *json.Number `json:"price_per_unit"`
+			Metric                 string       `json:"metric"`
+			Type                   string       `json:"type"`
+			PricePerUnitHour       *json.Number `json:"price_per_unit_hour"`
+			PricePerUnitHourByType []typePrice  `json:"price_per_unit_hour_by_type"`
+			PricePerUnit           *json.Number `json:"price_per_unit"`
 		} `json:"dimensions"`
 		StateModifiers []priceModifier `json:"state_modifiers"`
 		TypeModifiers  []priceModifier `json:"type_modifiers"`
 	} `json:"resource_types"`
+}
+
+// typePrice is one price per type of a rates answer.
+type typePrice struct {
+	Name             string      `json:"name"`
+	PricePerUnitHour json.Number `json:"price_per_unit_hour"`
 }
 
 // priceModifier is one modifier of a rates answer.
@@ -272,6 +279,38 @@ func TestPricing(t *testing.T) {
 		}
 	})
 
+	t.Run("lists the prices per type of a bare-metal server", func(t *testing.T) {
+		rec := a.rates(t, a.project, "?platform=openstack&resource_type=baremetal_server")
+		got := ratesOf(t, rec)
+		if len(got.ResourceTypes) != 1 || len(got.ResourceTypes[0].Dimensions) != 1 {
+			t.Fatalf("resource types = %+v, want the bare-metal server with one dimension", got.ResourceTypes)
+		}
+
+		count := got.ResourceTypes[0].Dimensions[0]
+		if count.Metric != "count" || count.Type != "time_gauge" {
+			t.Errorf("dimension = %s %s, want count time_gauge", count.Metric, count.Type)
+		}
+		want := []typePrice{{Name: "bm1.gpu", PricePerUnitHour: "12.5"}}
+		if !slices.Equal(count.PricePerUnitHourByType, want) {
+			t.Errorf("price_per_unit_hour_by_type = %v, want %v", count.PricePerUnitHourByType, want)
+		}
+		if count.PricePerUnitHour != nil || count.PricePerUnit != nil {
+			t.Errorf("the dimension carries %v and %v, want no price beside the ones per type",
+				count.PricePerUnitHour, count.PricePerUnit)
+		}
+
+		// Every other dimension of the model carries one price, and an empty
+		// list beside it would read as a dimension without any.
+		for _, entry := range ratesOf(t, a.rates(t, a.project, "")).ResourceTypes {
+			for _, dimension := range entry.Dimensions {
+				if entry.ResourceType != "baremetal_server" && dimension.PricePerUnitHourByType != nil {
+					t.Errorf("%s/%s %s carries price_per_unit_hour_by_type, want the member left out",
+						entry.Platform, entry.ResourceType, dimension.Metric)
+				}
+			}
+		}
+	})
+
 	t.Run("answers empty modifier lists rather than null", func(t *testing.T) {
 		got := ratesOf(t, a.rates(t, a.project, "?platform=openstack&resource_type=floating_ip"))
 		if len(got.ResourceTypes) != 1 {
@@ -468,6 +507,29 @@ func TestPricing(t *testing.T) {
 		assertFieldError(t, rec, "body.resource_type", "is not priced on this platform")
 		if got := problemDetail(t, rec); got != unpricedDetail {
 			t.Errorf("detail = %q, want %q", got, unpricedDetail)
+		}
+	})
+
+	t.Run("estimates a bare-metal server at the price of its type", func(t *testing.T) {
+		got := estimateOf(t, a.estimate(t, a.project,
+			`{"platform":"openstack","resource_type":"baremetal_server","state":"shutoff",`+
+				`"usage":{"type":"bm1.gpu"},"at":"2026-03-15T12:00:00Z"}`))
+		if got.amounts() != "count=9300.00" || got.Total != "9300.00" {
+			t.Errorf("estimate = %s in total %s, want 744 hours at 12.50", got.amounts(), got.Total)
+		}
+	})
+
+	t.Run("refuses a type the model does not price", func(t *testing.T) {
+		for _, usage := range []string{`{"type":"bm1.hpc"}`, `{"type":null}`, `{}`} {
+			rec := a.estimate(t, a.project,
+				`{"platform":"openstack","resource_type":"baremetal_server","usage":`+usage+`}`)
+			assertProblem(t, rec, http.StatusUnprocessableEntity, problem.TypeValidation)
+			assertFieldErrors(t, rec, []problem.FieldError{
+				{Loc: "body.usage.type", Msg: "names no type this dimension prices"},
+			})
+			if got := problemDetail(t, rec); got != unpricedTypeDetail {
+				t.Errorf("%s: detail = %q, want %q", usage, got, unpricedTypeDetail)
+			}
 		}
 	})
 

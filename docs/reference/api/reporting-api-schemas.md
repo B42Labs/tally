@@ -248,7 +248,7 @@ The resource to price over one billing period.
 | `platform` | string | yes | The platform the resource lives on, openstack for example. |
 | `resource_type` | string | yes | The resource type, instance for example. |
 | `state` | string | no | The state the resource holds over the period, active for example. Leaving it out rates the resource unmodified by any state. |
-| `usage` | object | no | The quantities the resource holds over the period, under the metric names of the pricing model, and its `type` where the model sets type modifiers. Leaving it out is the empty object. |
+| `usage` | object | no | The quantities the resource holds over the period, under the metric names of the pricing model, and its `type` where the model sets type modifiers or prices a dimension by type. A dimension priced by type needs a `type` it names a price for. Leaving `usage` out is the empty object. |
 
 ### `EventInput`
 
@@ -671,13 +671,14 @@ The factor one state or one type is rated at.
 
 ### `PricedDimension`
 
-One priced metric of a resource type. A `time_gauge` dimension carries `price_per_unit_hour`, a `counter` dimension `price_per_unit`.
+One priced metric of a resource type. A `time_gauge` dimension carries `price_per_unit_hour`, or `price_per_unit_hour_by_type` in its place when the `type` a usage carries selects the price. A `counter` dimension carries `price_per_unit`.
 
 | Property | Type | Required | Description |
 | --- | --- | --- | --- |
 | `metric` | string | yes | The usage member the dimension is rated from. |
 | `price_per_unit` | number | no | What one unit costs, at every digit the model carries. |
 | `price_per_unit_hour` | number | no | What one unit costs per hour, at every digit the model carries. |
+| `price_per_unit_hour_by_type` | array of [TypePrice](#typeprice) | no | What one unit costs per hour for each `type` a usage carries, ordered by name. A type the list does not name has no price: a run bills it at 0.00 and an estimate refuses it. |
 | `type` | `time_gauge`, `counter` | yes | `time_gauge` is rated per unit and hour held, `counter` per unit measured. |
 
 ### `PricedResourceType`
@@ -1219,6 +1220,15 @@ The tally of one sync run, which is one that finished clean.
 | `deleted` | integer | yes | How many it reported as gone. |
 | `refreshed` | integer | yes | How many it corrected only in what no platform event reports, such as the listener and pool counts of a load balancer or the name of an image, only by size members an older collector did not book that the stored size did not hold, such as the image of an instance, or only in the application, whose change no platform event announces. Such a correction is no sign of a lost event. |
 | `updated` | integer | yes | How many it corrected the state, size, or owner of, where a platform event could have reported the difference. |
+
+### `TypePrice`
+
+What one unit of one type costs per hour.
+
+| Property | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | The type, the server model bm1.gpu for example. |
+| `price_per_unit_hour` | number | yes | What one unit costs per hour, at every digit the model carries. |
 
 ### `UnattachedVolume`
 

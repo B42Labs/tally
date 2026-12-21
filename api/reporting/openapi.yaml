@@ -2907,7 +2907,8 @@ paths:
 
         `usage` carries the quantities the model prices, under their metric
         names: `vcpus`, `ram_gb` and `disk_gb` for a flavor, `size_gb` and
-        `type` for a volume, nothing for a floating IP. A member no dimension
+        `type` for a volume, `type` for a bare-metal server, nothing for a
+        floating IP. A member no dimension
         prices is ignored, a priced metric the usage leaves out is rated at
         0.00 and still listed, and a counter dimension is rated from the
         quantity the usage carries under its metric. `type` selects a type
@@ -2917,7 +2918,10 @@ paths:
         rounded to two places, and `total` is the sum of the rounded amounts.
 
         A resource type the model does not price on the platform is answered
-        422 with an error at `body.resource_type`. A usage that carries
+        422 with an error at `body.resource_type`. A dimension priced by type
+        needs a `type` it names a price for, and a usage with another one or
+        with none is answered 422 with an error at `body.usage.type`. A usage
+        that carries
         `minutes` or `count`, which the engine derives, a member a dimension or
         the type modifier reads no value from, and a negative quantity are
         answered 422 with an error at `body.usage.<member>`.
@@ -6140,7 +6144,9 @@ components:
       type: object
       description: >-
         One priced metric of a resource type. A `time_gauge` dimension carries
-        `price_per_unit_hour`, a `counter` dimension `price_per_unit`.
+        `price_per_unit_hour`, or `price_per_unit_hour_by_type` in its place
+        when the `type` a usage carries selects the price. A `counter`
+        dimension carries `price_per_unit`.
       required: [metric, type]
       properties:
         metric:
@@ -6159,12 +6165,36 @@ components:
             path: github.com/b42labs/tally/internal/core/money
           description: >-
             What one unit costs per hour, at every digit the model carries.
+        price_per_unit_hour_by_type:
+          type: array
+          description: >-
+            What one unit costs per hour for each `type` a usage carries,
+            ordered by name. A type the list does not name has no price: a run
+            bills it at 0.00 and an estimate refuses it.
+          items:
+            $ref: "#/components/schemas/TypePrice"
         price_per_unit:
           type: number
           x-go-type: money.Exact
           x-go-type-import:
             path: github.com/b42labs/tally/internal/core/money
           description: What one unit costs, at every digit the model carries.
+
+    TypePrice:
+      type: object
+      description: What one unit of one type costs per hour.
+      required: [name, price_per_unit_hour]
+      properties:
+        name:
+          type: string
+          description: The type, the server model bm1.gpu for example.
+        price_per_unit_hour:
+          type: number
+          x-go-type: money.Exact
+          x-go-type-import:
+            path: github.com/b42labs/tally/internal/core/money
+          description: >-
+            What one unit costs per hour, at every digit the model carries.
 
     PriceModifier:
       type: object
@@ -6209,7 +6239,9 @@ components:
           description: >-
             The quantities the resource holds over the period, under the metric
             names of the pricing model, and its `type` where the model sets
-            type modifiers. Leaving it out is the empty object.
+            type modifiers or prices a dimension by type. A dimension priced by
+            type needs a `type` it names a price for. Leaving `usage` out is
+            the empty object.
         at:
           type: string
           format: date-time

@@ -16,7 +16,7 @@ const realContract = "../../api/reporting/openapi.yaml"
 // without a section on the page is noticed here rather than by a reader.
 const (
 	realOperations = 50
-	realComponents = 107
+	realComponents = 108
 )
 
 // loadDocument reads a contract the way the caller of these renderers does:
