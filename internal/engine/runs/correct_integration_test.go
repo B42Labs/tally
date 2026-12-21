@@ -1191,6 +1191,61 @@ func TestCorrect(t *testing.T) {
 		f.assertNothingCorrected(t, settled)
 	})
 
+	// A server model that went into service before its price went into the
+	// model. The month closes with it at 0.00 beside the model that is priced,
+	// and both the run and a correction of it say which one the file lacks.
+	t.Run("records the server models without a price", func(t *testing.T) {
+		from, to := month(-30)
+		const cloud = "os-correct-unpriced-type"
+		f.seedProject(t, cloud, "proj-456")
+		for id, model := range map[string]string{"bm-priced": "bm1.gpu", "bm-unpriced": "bm1.hpc"} {
+			server := instance(cloud, id, "proj-456", from,
+				`{"vcpus":64,"ram_gb":512,"disk_gb":960,"flavor":"`+model+`","type":"`+model+`"}`)
+			server.resourceType = "baremetal_server"
+			f.seedResource(t, server)
+		}
+		finalized := f.closedMonth(t, from, to, cloud)
+
+		result, err := f.correct(t, runs.CorrectOptions{PeriodFrom: from, PeriodTo: to})
+		if err != nil {
+			t.Fatalf("Correct() error = %v, want nil", err)
+		}
+		f.assertNothingCorrected(t, result)
+
+		for run, id := range map[string]uuid.UUID{"regular": finalized, "correction": result.RunID} {
+			stats := f.readStats(t, id)
+			assertAbsent(t, stats, "unpriced", "unreadable")
+			unpriced := list(t, stats, "unpriced_types")
+			if len(unpriced) != 1 {
+				t.Fatalf("the %s run stored unpriced_types = %v, want bm1.hpc alone", run, unpriced)
+			}
+			for key, want := range map[string]string{
+				"platform": platform, "resource_type": "baremetal_server", "type": "bm1.hpc",
+			} {
+				if got := text(t, unpriced[0], key); got != want {
+					t.Errorf("the %s run stored unpriced_types %s = %q, want %q", run, key, got, want)
+				}
+			}
+			if got := number(t, unpriced[0], "count"); got != "1" {
+				t.Errorf("the %s run stored unpriced_types count = %s, want 1", run, got)
+			}
+		}
+
+		// 48 hours at 12.50 are 600.00, and the line names the server rather
+		// than an instance.
+		lines := list(t, f.readStatementDocument(t, finalized, cloud+"/proj-456"), "line_items")
+		totals := make(map[string]string, len(lines))
+		for _, line := range lines {
+			if got := text(t, line, "resource_type"); got != "baremetal_server" {
+				t.Errorf("a line item is of the type %q, want baremetal_server", got)
+			}
+			totals[text(t, line, "resource_id")] = number(t, line, "total")
+		}
+		if want := map[string]string{"bm-priced": "600.00", "bm-unpriced": "0.00"}; !maps.Equal(totals, want) {
+			t.Errorf("line item totals = %v, want %v", totals, want)
+		}
+	})
+
 	// A month the release before migration 10 closed. Its usage records carry no
 	// application until the migration adds the column, and the correction rates
 	// the same usage under untagged, so the two have to be one key. The database

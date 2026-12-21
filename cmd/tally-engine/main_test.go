@@ -29,6 +29,7 @@ import (
 	"github.com/b42labs/tally/internal/engine/export"
 	"github.com/b42labs/tally/internal/engine/period"
 	"github.com/b42labs/tally/internal/engine/pricing"
+	"github.com/b42labs/tally/internal/engine/rating"
 	"github.com/b42labs/tally/internal/engine/runs"
 	"github.com/b42labs/tally/internal/engine/scheduler"
 	"github.com/b42labs/tally/internal/engine/source"
@@ -3270,6 +3271,47 @@ func TestDetectLateLinesCountsWhatItDidNotName(t *testing.T) {
 		if lines[i] != want[i] {
 			t.Errorf("detectLateLines()[%d] = %q, want %q", i, lines[i], want[i])
 		}
+	}
+}
+
+// TestRecordedWarningsLineCountsEveryList pins the line an operator reads the
+// findings of a run off. A list the line left out would be one nobody opens
+// runs.stats for.
+func TestRecordedWarningsLineCountsEveryList(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stats runs.Stats
+		want  string
+	}{
+		{name: "a run whose passes found nothing"},
+		{
+			// Seven drafts of one type are one finding of the line.
+			name: "a type without a price alone",
+			stats: runs.Stats{UnpricedTypes: []rating.UnpricedType{
+				{Platform: "openstack", ResourceType: "baremetal_server", Type: "bm1.hpc", Count: 7},
+			}},
+			want: "warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, " +
+				"0 unpriced resource types, 1 unpriced types, 0 unreadable fields, 0 unregistered projects",
+		},
+		{
+			name: "a resource type and two types without a price",
+			stats: runs.Stats{
+				Unpriced: []rating.UnpricedResourceType{{Platform: "openstack", ResourceType: "image", Count: 9}},
+				UnpricedTypes: []rating.UnpricedType{
+					{Platform: "openstack", ResourceType: "baremetal_server", Count: 1},
+					{Platform: "openstack", ResourceType: "baremetal_server", Type: "bm1.hpc", Count: 7},
+				},
+			},
+			want: "warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, " +
+				"1 unpriced resource types, 2 unpriced types, 0 unreadable fields, 0 unregistered projects",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line, recorded := recordedWarningsLine(tc.stats)
+			if recorded != (tc.want != "") || line != tc.want {
+				t.Errorf("recordedWarningsLine() = %q, %t, want %q", line, recorded, tc.want)
+			}
+		})
 	}
 }
 

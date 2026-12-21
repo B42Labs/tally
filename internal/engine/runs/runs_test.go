@@ -104,6 +104,9 @@ func TestStatsJSONShape(t *testing.T) {
 		Unpriced: []rating.UnpricedResourceType{{
 			Platform: metered.Platform, ResourceType: "volume", Count: 1,
 		}},
+		UnpricedTypes: []rating.UnpricedType{{
+			Platform: metered.Platform, ResourceType: "baremetal_server", Type: "bm1.hpc", Count: 3,
+		}},
 		Unreadable: []rating.UnreadableQuantity{{
 			Platform: metered.Platform, ResourceType: metered.ResourceType, Field: "vcpus", Count: 2,
 		}},
@@ -139,6 +142,8 @@ func TestStatsJSONShape(t *testing.T) {
 		`"relation_id":"` + adjustedRelation + `",` +
 		`"target_platform":"meta","target_id":"customer-alpha"}],` +
 		`"unpriced":[{"platform":"openstack","resource_type":"volume","count":1}],` +
+		`"unpriced_types":[{"platform":"openstack","resource_type":"baremetal_server",` +
+		`"type":"bm1.hpc","count":3}],` +
 		`"unreadable":[{"platform":"openstack","resource_type":"instance","field":"vcpus","count":2}],` +
 		`"unregistered_projects":[{"cloud":"os-prod-eu1","project_id":"proj-456","resources":1}],` +
 		`"violations":[{"cloud":"os-prod-eu1","resource_type":"instance","resource_id":"def-456",` +
