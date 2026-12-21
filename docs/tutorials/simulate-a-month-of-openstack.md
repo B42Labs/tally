@@ -4,7 +4,7 @@ description: Start the simulator stack beside the dev cluster, publish one gener
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-17 from commit d11bf92 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-21 from commit ac41a84 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Simulate a month of OpenStack
 
@@ -61,7 +61,7 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
 
    ```text
    ==> issuing an ingest credential for os-sim
-   created ingest_credentials 9689ee7f-f0eb-400b-a711-86855f8c767f
+   created ingest_credentials a6a93f51-da17-4470-b3ad-73fa7c96ea9a
    the token above is printed this one time: store it now, it will not be shown again
    docker compose -f deploy/compose/compose.yaml up -d
    ```
@@ -106,7 +106,7 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    Three containers now run beside the cluster. The month of July 2026 of seed
    1 on the cloud `os-sim`, with its six tenants, goes onto the bus at factor
    744, which puts the 31 days on the bus in an hour. The `held-back` switch
-   keeps 96 of the month's 2219 billable notifications off the bus, and the
+   keeps 96 of the month's 2234 billable notifications off the bus, and the
    simulator holds them until a release.
 
    The collector and the simulator start together once the broker answers. The
@@ -137,7 +137,7 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"virtual_now":"2026-07-05T10:19:55Z","factor":744,"published":2056,"total":15777,"held":96,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-05T11:16:07Z","factor":744,"published":2068,"total":15807,"held":96,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
    A minute later the same call answers:
@@ -147,10 +147,10 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"virtual_now":"2026-07-06T00:50:25Z","factor":744,"published":2081,"total":15777,"held":96,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-05T22:59:34Z","factor":744,"published":2076,"total":15807,"held":96,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
-   `factor` 744, `total` 15777, `held` 96, `period_from` `2026-07-01T00:00:00Z`
+   `factor` 744, `total` 15807, `held` 96, `period_from` `2026-07-01T00:00:00Z`
    and `period_to` `2026-08-01T00:00:00Z` have to match. `virtual_now` and
    `published` are your own and grow between the two reads, by about twelve
    virtual hours for every minute between them. `holding` is false while the month publishes.
@@ -185,7 +185,7 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"items":[{"cloud":"os-sim","count":13,"resource_type":"floating_ip"},{"cloud":"os-sim","count":9,"resource_type":"image"},{"cloud":"os-sim","count":21,"resource_type":"instance"},{"cloud":"os-sim","count":2,"resource_type":"loadbalancer"},{"cloud":"os-sim","count":27,"resource_type":"volume"},{"cloud":"os-sim","count":3,"resource_type":"volume_backup"},{"cloud":"os-sim","count":3,"resource_type":"volume_snapshot"}]}
+   {"items":[{"cloud":"os-sim","count":13,"resource_type":"floating_ip"},{"cloud":"os-sim","count":9,"resource_type":"image"},{"cloud":"os-sim","count":20,"resource_type":"instance"},{"cloud":"os-sim","count":2,"resource_type":"loadbalancer"},{"cloud":"os-sim","count":6,"resource_type":"share"},{"cloud":"os-sim","count":27,"resource_type":"volume"},{"cloud":"os-sim","count":3,"resource_type":"volume_backup"},{"cloud":"os-sim","count":3,"resource_type":"volume_snapshot"}]}
    ```
 
    A minute later:
@@ -195,12 +195,12 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"items":[{"cloud":"os-sim","count":13,"resource_type":"floating_ip"},{"cloud":"os-sim","count":9,"resource_type":"image"},{"cloud":"os-sim","count":21,"resource_type":"instance"},{"cloud":"os-sim","count":2,"resource_type":"loadbalancer"},{"cloud":"os-sim","count":27,"resource_type":"volume"},{"cloud":"os-sim","count":3,"resource_type":"volume_backup"},{"cloud":"os-sim","count":3,"resource_type":"volume_snapshot"}]}
+   {"items":[{"cloud":"os-sim","count":13,"resource_type":"floating_ip"},{"cloud":"os-sim","count":9,"resource_type":"image"},{"cloud":"os-sim","count":20,"resource_type":"instance"},{"cloud":"os-sim","count":2,"resource_type":"loadbalancer"},{"cloud":"os-sim","count":6,"resource_type":"share"},{"cloud":"os-sim","count":27,"resource_type":"volume"},{"cloud":"os-sim","count":3,"resource_type":"volume_backup"},{"cloud":"os-sim","count":3,"resource_type":"volume_snapshot"}]}
    ```
 
    The counts are your own. They are the resources the collector has delivered
    at the moment of the call and that are not deleted, so they rise and fall
-   with the workload's day while the month goes out. The seven resource types
+   with the workload's day while the month goes out. The eight resource types
    are the month's. An empty `items` list two minutes after the start means
    the collector has delivered nothing yet, which the counter read of the step
    "Wait for the collector to deliver" diagnoses.
@@ -231,7 +231,7 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"virtual_now":"2026-07-06T01:00:22Z","factor":0,"published":2081,"total":15777,"held":96,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-06T01:45:07Z","factor":0,"published":2090,"total":15807,"held":96,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
    The route rebases the clock on the virtual instant it has reached and
@@ -246,14 +246,14 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    curl -s http://127.0.0.1:8091/clock
    ```
 
-   On the run the answer below came 136 seconds after the factor changed. A
-   slower machine takes a few minutes.
+   On the run the answer below came 633 seconds after the factor changed, on a
+   machine busy with other work. An idle one takes about two minutes.
 
    ```json
-   {"virtual_now":"2026-07-06T01:00:22Z","factor":0,"published":15681,"total":15777,"held":96,"holding":true,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-06T01:45:07Z","factor":0,"published":15711,"total":15807,"held":96,"holding":true,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
-   `published` 15681, `held` 96, `holding` true and `total` 15777 have to
+   `published` 15711, `held` 96, `holding` true and `total` 15807 have to
    match. `virtual_now` is your own: at factor 0 the clock no longer advances,
    so it stays at the instant the factor became 0 while the rest of the month
    goes out at once. The simulator now waits for a release the billing track
@@ -273,12 +273,12 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```text
-   consumed 2123 skipped 13558 unparseable 0 depth 0
+   consumed 2138 skipped 13573 unparseable 0 depth 0
    ```
 
    Repeat the read until `depth` reads 0, at most a few minutes after the
-   month went out. The four numbers have to match. 2123 is the month's 2219 billable
-   notifications minus the 96 held ones, 13558 is the notifications the mapping
+   month went out. The four numbers have to match. 2138 is the month's 2234 billable
+   notifications minus the 96 held ones, 13573 is the notifications the mapping
    claims nothing for, and the depth is the outbox the collector drains into
    the Reporting API.
 
@@ -289,10 +289,10 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```text
-   tally_collector_delivered_total{cloud="os-sim",platform="openstack"} 2123
+   tally_collector_delivered_total{cloud="os-sim",platform="openstack"} 2138
    ```
 
-   The 2123 delivered are the 2123 consumed. A depth that does not fall while a
+   The 2138 delivered are the 2138 consumed. A depth that does not fall while a
    `tally_collector_delivered_total` stays at 0 means the Reporting API refuses
    the batches, and
    `docker compose -f deploy/compose/compose.yaml logs collector` shows the
@@ -309,13 +309,14 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"items":[{"cloud":"os-sim","count":16,"resource_type":"floating_ip"},{"cloud":"os-sim","count":9,"resource_type":"image"},{"cloud":"os-sim","count":668,"resource_type":"instance"},{"cloud":"os-sim","count":5,"resource_type":"loadbalancer"},{"cloud":"os-sim","count":169,"resource_type":"volume"},{"cloud":"os-sim","count":6,"resource_type":"volume_backup"},{"cloud":"os-sim","count":6,"resource_type":"volume_snapshot"}]}
+   {"items":[{"cloud":"os-sim","count":16,"resource_type":"floating_ip"},{"cloud":"os-sim","count":9,"resource_type":"image"},{"cloud":"os-sim","count":671,"resource_type":"instance"},{"cloud":"os-sim","count":5,"resource_type":"loadbalancer"},{"cloud":"os-sim","count":6,"resource_type":"share"},{"cloud":"os-sim","count":169,"resource_type":"volume"},{"cloud":"os-sim","count":6,"resource_type":"volume_backup"},{"cloud":"os-sim","count":5,"resource_type":"volume_snapshot"}]}
    ```
 
    Every count has to match. They are the seed's: 16 floating IPs, 9 images,
-   668 instances, 5 load balancers, 169 volumes, 6 volume backups and 6 volume
-   snapshots. `status=all` counts the deleted resources too, which the default
-   `active` leaves out.
+   671 instances, 5 load balancers, 6 shares, 169 volumes, 6 volume backups and
+   5 volume snapshots. The seed holds one floating IP and one volume snapshot
+   more, whose every notification is among the 96 held ones. `status=all`
+   counts the deleted resources too, which the default `active` leaves out.
 
 2. Read the first event the month stored:
 
@@ -324,7 +325,7 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"items":[{"cloud":"os-sim","event_id":"7d16f9f3-740a-4670-9898-bc32b30fd3f9","event_type":"image.create","payload":{"provider":{"oslo_event_type":"image.upload"},"size":{"name":"gardenlinux-1592.4","os_distro":"gardenlinux","os_version":"1592.4","size_gb":3.5},"state":"active"},"platform":"openstack","project_id":"005be5adeef3d87e280d03d9d57c38b4","received_at":"2026-12-17T17:13:08.909893Z","resource_id":"d45cc80a-b7ea-4988-8873-16b54ec1a39d","resource_type":"image","source":"collector","timestamp":"2026-07-01T00:21:32Z"}],"next_cursor":"WyIyMDI2LTA3LTAxVDAwOjIxOjMyWiIsIjdkMTZmOWYzLTc0MGEtNDY3MC05ODk4LWJjMzJiMzBmZDNmOSJd"}
+   {"items":[{"cloud":"os-sim","event_id":"7d16f9f3-740a-4670-9898-bc32b30fd3f9","event_type":"image.create","payload":{"provider":{"oslo_event_type":"image.upload"},"size":{"name":"gardenlinux-1592.4","os_distro":"gardenlinux","os_version":"1592.4","size_gb":3.5},"state":"active"},"platform":"openstack","project_id":"005be5adeef3d87e280d03d9d57c38b4","received_at":"2026-12-21T13:07:17.46003Z","resource_id":"d45cc80a-b7ea-4988-8873-16b54ec1a39d","resource_type":"image","source":"collector","timestamp":"2026-07-01T00:21:32Z"}],"next_cursor":"WyIyMDI2LTA3LTAxVDAwOjIxOjMyWiIsIjdkMTZmOWYzLTc0MGEtNDY3MC05ODk4LWJjMzJiMzBmZDNmOSJd"}
    ```
 
    It is an `image.create` at `2026-07-01T00:21:32Z` with its `size`.
@@ -341,7 +342,7 @@ says. `make simulator-up` writes `tally-ca.crt` again if the file is missing.
    ```
 
    ```json
-   {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1785542400,"667"]}]},"stats":{"seriesFetched": "667","executionTimeMsec":10}}
+   {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1785542400,"667"]}]},"stats":{"seriesFetched": "667","executionTimeMsec":39}}
    ```
 
    667 has to match, the instances of the month that pushed traffic. A smaller
