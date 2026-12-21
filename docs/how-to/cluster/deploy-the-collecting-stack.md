@@ -205,7 +205,11 @@ replaces the add-on and the deploy steps.
    `secrets/clouds.yaml` that the Reporting API authenticates with, which
    [write the secrets](#write-the-secrets) fills. Set `include_octavia: true`
    when `TALLY_OSC_EXCHANGES` lists `octavia`, so the sync lists the load
-   balancers the events book. A third setting, `application_key`, belongs to a
+   balancers the events book. Set `include_manila: true` when the cloud runs
+   manila, so the sync lists the file shares the events book; manila publishes
+   on `openstack`, which the default `TALLY_OSC_EXCHANGES` binds already, and
+   [meter file shares](/how-to/openstack/meter-file-shares) is the upgrade
+   that goes with it. Another setting, `application_key`, belongs to a
    deployment that sets `TALLY_OSC_APPLICATION_KEY` and has to name the same
    metadata key. Leave the line out otherwise: an empty value fails every sync.
 
@@ -386,6 +390,7 @@ replaces the add-on and the deploy steps.
    [pod/tally-migrate-twtkd/reporting] applied migration 16
    [pod/tally-migrate-twtkd/reporting] applied migration 17
    [pod/tally-migrate-twtkd/reporting] applied migration 18
+   [pod/tally-migrate-twtkd/reporting] applied migration 19
    [pod/tally-migrate-twtkd/engine] applied migration 1
    [pod/tally-migrate-twtkd/engine] applied migration 2
    [pod/tally-migrate-twtkd/engine] applied migration 3

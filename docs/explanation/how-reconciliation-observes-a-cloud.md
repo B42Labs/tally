@@ -25,7 +25,8 @@ recorded in `sync_runs`.
 
 Every run enumerates the instances, the volumes, the volume snapshots, the
 volume backups, the floating IP addresses, and the images of all projects of the
-cloud, and its load balancers where `include_octavia` is set. It also asks nova
+cloud, its load balancers where `include_octavia` is set, and its file shares
+where `include_manila` is set. It also asks nova
 for the servers it destroyed since the last completed run, which is the one
 listing that dates a missed delete at the instant the platform performed it. The
 images come from two glance listings: the images glance shows and the ones it
@@ -55,6 +56,21 @@ lists the backup as `is_incremental`, and `full` otherwise. Cinder names a
 backup's project only from block storage microversion 3.18 on
 ([the project attribute](https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/api/v3/backups.py#L84-L101)),
 so the backup listing asks for that microversion and no other listing does.
+
+A file share is observed with the `size` manila lists for it, as `size_gb`, and
+with `type`, the name of its share type, where manila names one. Manila's
+default listing leaves out the shares in its recycle bin
+([the filter](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/db/sqlalchemy/api.py#L2709-L2712)),
+while a share there still holds its storage and is billed until manila deletes
+it. A run therefore sends two share listings, the default one first and then
+the recycle bin with `is_soft_deleted=true`, which manila answers from shared
+file system microversion 2.69 on
+([the member](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/api/views/shares.py#L206-L208)).
+Both ask for that microversion, which also names the share type by name, and a
+manila that cannot speak it refuses both. Neither sets a `limit`: manila
+answers an unlimited listing whole, and paging by offset would let a share
+deleted between two pages shift the next one and leave a share out of a
+listing the missed-delete pass takes for complete.
 
 After the listings, a run reads cinder's volume types, the private ones
 included, and stores each type's id with its name in the `size_names` table.
@@ -113,8 +129,8 @@ stray one retargets all of them. `OS_CLOUD` has no such effect, because the
 
 ## The account an entry names
 
-The account has to be admin-scoped. The instance, volume, snapshot and backup
-listings ask for `all_tenants`, and the deleted-servers listing asks nova for
+The account has to be admin-scoped. The instance, volume, snapshot, backup and
+share listings ask for `all_tenants`, and the deleted-servers listing asks nova for
 `deleted=true`. Both are admin operations in the stock policies. The floating IP
 listing passes no project filter at all: neutron answers with every row the
 account's policy lets it see, which for an admin-scoped account is the whole
@@ -126,9 +142,12 @@ ends the run with an error naming the clouds.yaml entry. Not one listing
 follows. This is not a formality: only nova answers a lesser account with a 403,
 which the run would report as an enumeration error for that one resource type.
 Cinder accepts `all_tenants` on its volume, snapshot and backup listings and
-ignores it for an account that is not admin, and neutron, glance and octavia
-have no such flag at all, so all four narrow the listing to the caller's own
-project and answer `200 OK`. A narrowed listing is a complete listing as far as
+ignores it for an account that is not admin, manila accepts it on its share
+listings and ignores it for an account its `list_all_projects` policy does not
+admit
+([the flag](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/api.py#L2541-L2545)),
+and neutron, glance and octavia have no such flag at all, so all five narrow
+the listing to the caller's own project and answer `200 OK`. A narrowed listing is a complete listing as far as
 the framework can tell, so every resource of every other project would be a
 projection row the run did not name, and the missed-delete pass would book a
 delete for each one. That correction is permanent: the diff skips a row it
@@ -140,7 +159,7 @@ needs no setting here: the cloud answers an account that holds that role and
 refuses one that does not, whatever it is called. A setting naming the role
 would establish nothing either way. It would only say which name to compare
 against, so naming a role the token already carries would pass the check while
-the six silent listings still narrowed.
+the seven silent listings still narrowed.
 
 Losing the reach is not a hypothetical. It is what a credential rotation that
 recreates an application credential without its role assignment leaves behind,
@@ -201,13 +220,21 @@ Glance treats every context that is not admin as a regular user
 [`is_admin`](https://github.com/openstack/glance/blob/a160d42e94dc5ea70cf3aa6d76e6bfaa39e47069/glance/api/policy.py#L93-L100)).
 An account without the admin context is answered `200 OK` with its own project.
 
+Manila has a policy rule for it, `share:list_all_projects`, and the stock
+policy resolves it to `context_is_admin`, which is `role:admin`
+([the rule](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/policies/shares.py#L696-L712),
+[`context_is_admin`](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/policies/base.py#L112-L117)).
+An account the rule does not admit is answered `200 OK` with its own project's
+shares as well.
+
 The probe proves nova's rule and nothing else. Under the stock policies that is
 enough, because the role nova's rule asks for is the role the other services
 treat as admin. A deployment that grants nova's two rules to a role of its own
 in `policy.yaml`, and leaves the other services alone, hands that role a probe
-it passes and six listings that narrow. The missed-delete pass then books a
+it passes and seven listings that narrow. The missed-delete pass then books a
 delete for every volume, volume snapshot, volume backup, floating IP address,
-image and load balancer of every other project, and no later run undoes it.
+image, load balancer and file share of every other project, and no later run
+undoes it.
 Such a role is not supported. A role a deployment makes `context_is_admin` in
 every service is an admin by another name.
 
@@ -226,17 +253,18 @@ credential's token against them and answers 401 when none matches
 Rules for `GET` that name the requests a run sends leave the credential those
 requests and nothing else.
 
-A run sends `compute`, `block-storage`, `network`, `image` and `load-balancer`
-nothing but `GET`. Ten paths need a rule: `servers/detail` for the probe and
-both instance listings, `flavors/detail`, nova's version document, which the
-run reads to negotiate the microversion, `volumes/detail`, `snapshots/detail`,
-`backups/detail`, `types` for cinder's volume type listing, `floatingips`,
-`images` and `lbaas/loadbalancers`. A cloud whose entry sets `observe_network`
-adds `routers` and `ports`, and the `floatingips` rule covers the second
-listing of the addresses. A rule matches a request's path alone,
-because keystonemiddleware compares `request.path`
+A run sends `compute`, `block-storage`, `network`, `image`, `load-balancer` and
+`sharev2` nothing but `GET`. Eleven paths need a rule: `servers/detail` for the
+probe and both instance listings, `flavors/detail`, nova's version document,
+which the run reads to negotiate the microversion, `volumes/detail`,
+`snapshots/detail`, `backups/detail`, `types` for cinder's volume type listing,
+`floatingips`, `images`, `lbaas/loadbalancers` and `shares/detail`. A cloud
+whose entry sets `observe_network` adds `routers` and `ports`, and the
+`floatingips` rule covers the second listing of the addresses. A rule matches a
+request's path alone, because keystonemiddleware compares `request.path`
 ([the match](https://github.com/openstack/keystonemiddleware/blob/9401c513219f86008d1df380a10d57464bb20b2d/keystonemiddleware/auth_token/__init__.py#L586)),
-so the `images` rule covers both image listings. The version documents
+so the `images` rule covers both image listings and the `shares/detail` rule
+both share listings. The version documents
 gophercloud reads from glance, neutron and octavia before it uses them are
 answered before keystonemiddleware sees the request, so they need none
 ([glance](https://github.com/openstack/glance/blob/a160d42e94dc5ea70cf3aa6d76e6bfaa39e47069/etc/glance-api-paste.ini#L42),
@@ -248,7 +276,7 @@ goes to keystone with the credential's secret,
 before a token exists that a rule could apply to.
 
 The role behind the credential is still `admin`, which is why the probe passes
-and all seven listings are complete. The restriction is on the credential: it
+and all eight listings are complete. The restriction is on the credential: it
 cannot write, and keystone does not let it create further credentials unless it
 was created `--unrestricted`
 ([restricted credentials](https://github.com/openstack/keystone/blob/537e65b2b1d4b8e0fe1faa09c8f882a6b2899b21/doc/source/user/application_credentials.rst?plain=1#L144-L153)).
@@ -265,6 +293,12 @@ cinder
 and registers cinder in the catalog as `block-storage` and `volumev3`
 ([the catalog entries](https://github.com/openstack/kolla-ansible/blob/570f2b77142d7145e55f39126e3987002afe7494/ansible/roles/cinder/defaults/main.yml#L346-L355)),
 so cinder refuses the credential there until the setting is overridden.
+Kolla renders `service_type = share` for manila
+([the template](https://github.com/openstack/kolla-ansible/blob/570f2b77142d7145e55f39126e3987002afe7494/ansible/roles/manila/templates/manila.conf.j2#L34))
+and registers manila as `share` and `sharev2`
+([the catalog entries](https://github.com/openstack/kolla-ansible/blob/570f2b77142d7145e55f39126e3987002afe7494/ansible/roles/manila/defaults/main.yml#L289-L301)),
+while a run reaches manila through `sharev2`, so manila refuses the `sharev2`
+rule there until the setting is overridden as well.
 
 A cloud that misses a condition fails the run with an error, never with a
 narrowed listing. A nova that cannot validate the rules answers the probe 401,
@@ -284,9 +318,16 @@ the project ID, and on some a prefix the API is served under. `**` matches
 across `/`, at the start of a pattern too
 ([the match](https://github.com/openstack/keystonemiddleware/blob/9401c513219f86008d1df380a10d57464bb20b2d/keystonemiddleware/auth_token/__init__.py#L280-L297)),
 so `/**/servers/detail` matches the server listing in each of those shapes, and
-`/**/` matches nova's version document in each of them. None of the ten
-matches an image's data, a port or a backup's export record: a leaked
-credential reads what a run reads and nothing more.
+`/**/` matches nova's version document in each of them. None of the eleven
+matches an image's data, a port or a backup's export record, and ten of them
+let a leaked credential read what a run reads and nothing more. The
+`shares/detail` rule is the exception, because a rule cannot pin manila's
+microversion header: below microversion 2.9 manila's share listing carries
+every share's export locations
+([the view](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/api/views/shares.py#L134-L137)),
+which a run never reads, because it asks for 2.69. A credential of a cloud
+whose entry sets `include_manila` therefore tells whoever holds it where every
+project's shares are exported.
 
 The steps are in
 [restrict the account to read requests](/how-to/openstack/reconcile-a-cloud#restrict-the-account-to-read-requests).
@@ -326,6 +367,14 @@ document the migration wrote, marker included. A document that was edited
 through `PUT /resource-types/openstack/loadbalancer` is the operator's and
 survives the rollback, because the marker is part of what a `GET` answers and
 rides along unless it is removed.
+
+`include_manila` adds `share` to the enumerated types, and it is off by default
+for the same reason: a cloud without manila has no shared file system service
+in its catalog, and a sync of an entry that sets it fails the type on every
+run with `enumerating share: building the service client: ...`. Migration
+`0019_seed_share_type.sql` registers the size schema a share is validated
+against, `size_gb` required and `type` optional, and leaves a row an operator
+registered alone, the way migration 6 does for the load balancer.
 
 Parsing is strict. A setting the adapter does not know is refused with the key
 named rather than ignored, so an operator who misspells `include_octavia` learns
@@ -474,6 +523,18 @@ alone. A policy that narrows who may read the project attribute is what
 produces one. A cinder that cannot speak microversion 3.18 refuses the backup
 listing, which costs the run its backups and nothing else.
 
+A share manila lists without a project costs the run its shares the same way.
+The first one fails the type with
+`enumerating share: manila reports the share <id> without a project`, once
+however many there are in either listing, both listings are walked to their
+end, and every share that names a project is observed. A recycle bin listing
+that fails after the default one succeeded costs the type as well, because a
+share in the recycle bin left out would be booked deleted while it still holds
+its storage, and the recycle bin is still walked after the default listing
+failed. A manila that cannot speak microversion 2.69 refuses both listings,
+and a 401 refuses both too, which is two reasons in `stats.errors` for the one
+type, and costs the run its shares and nothing else.
+
 A volume type listing that fails costs no resource type its completeness,
 because the names describe no resource. The reason lands in `stats.errors` as
 `listing the size names of os-prod-eu1: listing the volume types: ...`. The run
@@ -513,6 +574,7 @@ these fields:
 | `floating_ip` | never | `updated_at`, else `created_at` |
 | `image` | never | `updated_at`, else `created_at` |
 | `loadbalancer` | a `provisioning_status` that starts with `PENDING_` | `updated_at`, else `created_at` |
+| `share` | one of the eighteen share statuses below | `created_at`, because manila lists no `updated_at` |
 
 Nova sets a task state for every operation in flight and clears it when the
 operation ends
@@ -547,6 +609,20 @@ A load balancer in `PENDING_DELETE` is observed for that reason: left out of the
 listing, its row would be a live row the run did not name, and the absence pass
 would book its delete before octavia sends `delete.end`. A `DELETED` one is not
 observed.
+
+Manila holds a share in `creating`, `deleting`, `manage_starting`,
+`unmanage_starting`, `extending`, `shrinking`, `migrating`, `migrating_to`,
+`restoring`, `reverting`, `server_migrating`, `server_migrating_to`,
+`backup_restoring`, `backup_creating`, `ensuring` or `reverting_to_snapshot`
+while an operation on it is in flight
+([`TRANSITIONAL_STATUSES`](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/common/constants.py#L154-L164)),
+and in `creating_from_snapshot` while it copies a snapshot into a new share and
+`replication_change` while it promotes a replica. Its other statuses are
+statuses a share rests in, `error`, `shrinking_error` and `awaiting_transfer`
+among them, and they are observed as manila reads them, so a price list can
+bill them through its `state_modifiers`. Manila's share view names no
+`updated_at`, so a share's last change is read at its creation: a share
+changed inside the window is deferred only through the row's newest event.
 
 The framework decides per correction, once it found the difference:
 
@@ -603,7 +679,10 @@ none.
 Other members reach Tally through the collector's events, but not through the
 events of an older collector. A collector up to v0.9.0 did not book `image_id`
 on an instance, so the adapter reports `image_id` of every instance as a member
-an older collector did not book.
+an older collector did not book. A manila older than 2023.2 names no share type
+in its notifications, so the adapter reports `type` of every share the same
+way: the sync that books the type of a share such a manila announced counts as
+`refreshed`.
 
 The application is the third case. The events of an instance or a volume do carry
 it, but neither nova nor cinder sends a notification the collector books when a

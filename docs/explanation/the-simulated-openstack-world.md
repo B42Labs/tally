@@ -67,7 +67,8 @@ which keeps the mapping's division into gibibytes on exact decimals.
 
 Instances run on `compute-01` to `compute-04` and keep the host they were
 created on. Cinder publishes as `storage-01@ceph`, its snapshots as
-`snapshot.storage-01@ceph` and its backups as `backup.storage-01`, neutron as
+`snapshot.storage-01@ceph` and its backups as `backup.storage-01`, manila as
+`share.storage-01@cephfs`, neutron as
 `neutron-01`, and glance as `glance-01`. The services of the noise catalogue
 publish as `scheduler.controller-01`, `api.controller-01` (nova-api is what
 sends the keypair notifications), `identity.keystone-01`,
@@ -100,6 +101,11 @@ Every classic project gets:
   it eight to nine days in, deleted 15 to 16 days in. The spare volume is
   snapshotted 20 to 21 days in by the project it went to, and that snapshot
   outlives the month. Every copy takes the size its volume holds.
+- two NFS file shares on `storage-01@cephfs#cephfs`. `data`, of the share type
+  `default`, is created at 100 GB one to two days into the month, extended to
+  200 GB nine to ten days in and shrunk to 150 GB 17 to 18 days in, and
+  outlives the month. `scratch`, of the share type `replicated`, is created at
+  50 GB three to four days in and deleted 20 to 21 days in.
 
 ### The Gardener projects
 
@@ -243,7 +249,7 @@ than `min_days` ago, the report then reads:
 
 ## The noise
 
-Beside the 28 types the mapping knows, a month renders 67 the collector bills
+Beside the 32 types the mapping knows, a month renders 71 the collector bills
 nothing for. They are what a real bus carries around every billable transition:
 the scheduler's placement decisions, the ports of every server, the networks,
 subnets, routers and security groups underneath them, the keypairs, keystone's
@@ -352,6 +358,15 @@ announced one second before its `.end`, by `snapshot.delete.start` or
 `backup.delete.start`. The four `.start` halves are noise, and the collector
 books the four `.end`s.
 
+A share is announced by `share.create.start` five seconds before its `.end`,
+which is the `created_at` the share keeps, an extend by `share.extend.start` and
+a shrink by `share.shrink.start` three seconds before theirs, and a delete by
+`share.delete.start` two seconds before its `.end`. Each `.start` carries the
+status its `.end` carries, `creating`, `extending`, `shrinking` or `deleting`,
+and the size the share holds before the step, so the `.start` of an extend
+names the old size and its `.end` the new one. The four `.start` halves are
+noise, and the collector books the four `.end`s.
+
 An image is prepared before its upload and activated after it. `image.prepare`
 at -1 is the image while its content is still arriving, the one notification
 about it that carries neither a size nor a checksum, and `image.activate` at +1
@@ -449,6 +464,10 @@ endpoint the audit records name is `https://barbican.<cloud>.example:9311`.
 | `snapshot.delete.start` | `openstack` | volume copy |
 | `backup.create.start` | `openstack` | volume copy |
 | `backup.delete.start` | `openstack` | volume copy |
+| `share.create.start` | `openstack` | file share |
+| `share.extend.start` | `openstack` | file share |
+| `share.shrink.start` | `openstack` | file share |
+| `share.delete.start` | `openstack` | file share |
 | `network.create.start` | `neutron` | shoot infrastructure, tenant |
 | `network.create.end` | `neutron` | shoot infrastructure, tenant |
 | `network.delete.start` | `neutron` | shoot tear-down |
@@ -486,7 +505,7 @@ endpoint the audit records name is `https://barbican.<cloud>.example:9311`.
 | `audit.http.request` | `barbican` | load balancer |
 | `audit.http.response` | `barbican` | load balancer |
 
-Of the 67, only `compute.instance.resize.end` has a recorded sample, the 2025.1
+Of the 71, only `compute.instance.resize.end` has a recorded sample, the 2025.1
 shape the collector skips. The fixtures under
 [`internal/providers/openstack/testdata/golden/notifications/`](https://github.com/B42Labs/tally/tree/main/internal/providers/openstack/testdata/golden/notifications)
 are the collector's, and it maps none of these types, so a real deployment never
@@ -499,14 +518,14 @@ whole list, so a type that leaves the catalogue fails the suite.
 The collector's label limiter admits 128 distinct `event_type` values, which is
 `LabelValueLimit` in
 [`internal/providers/openstack/metrics.go`](https://github.com/B42Labs/tally/blob/main/internal/providers/openstack/metrics.go),
-and the consumed and the skipped series share that bound. The 95 types of a
+and the consumed and the skipped series share that bound. The 103 types of a
 month stay inside it, so no series of a simulated month lands under
 `event_type="other"`. `TestAMonthStaysInsideTheCollectorsLabelBudget` holds the
 month to the bound, so a catalogue or a mapping that grows past it fails the
 suite rather than silently folding the types that arrive last.
 
-The workload renders 95 oslo notification types: the 28 of the table below,
-which the collector's mapping knows, and the 67 of the catalogue above, which it
+The workload renders 103 oslo notification types: the 32 of the table below,
+which the collector's mapping knows, and the 71 of the catalogue above, which it
 skips.
 
 | Notification | Exchange | Billable |
@@ -531,6 +550,10 @@ skips.
 | `snapshot.delete.end` | `openstack` | yes |
 | `backup.create.end` | `openstack` | yes |
 | `backup.delete.end` | `openstack` | yes |
+| `share.create.end` | `openstack` | yes |
+| `share.extend.end` | `openstack` | yes |
+| `share.shrink.end` | `openstack` | yes |
+| `share.delete.end` | `openstack` | yes |
 | `floatingip.create.end` | `neutron` | yes |
 | `floatingip.delete.end` | `neutron` | yes |
 | `image.create` | `glance` | no |
@@ -551,14 +574,15 @@ describes.
 Billable here means the collector books the notification as an event, not that
 the engine prices it. `pricing/2026-03.yaml`, the model `tally-engine pricing
 import` loads, prices `instance`, `volume`, `volume_snapshot`, `volume_backup`,
-and `floating_ip` and no `loadbalancer`, so a rated month counts every balancer
+`share`, and `floating_ip` and no `loadbalancer`, so a rated month counts every balancer
 of it under `runs.stats.unpriced` instead of billing it. Pricing the resource
 type is a change to that model and not to this simulator.
 
 The forced steps of the classic tenants and of the shoots (the resize on the
 first instance with its revert in the first project and its confirm in the
 others, the shelve on the second, the resize and retype of the second
-instance's first volume, the snapshots and the backups, the rolling update of
+instance's first volume, the snapshots and the backups, the file shares, the
+rolling update of
 `api-prod`, the tear-down of `batch`, and the load balancers) are what make
 every seed render every type
 rather than most of them. The test suite holds seeds 1 to 5 over July 2026
@@ -603,19 +627,28 @@ out the message ids of their booked transitions. They joined the month after
 the rest of it, and keeping them off the first two streams is what leaves every
 instant, id, and message id the rest of the month books where it was.
 
+The file shares of the classic tenants draw from two more generators, for the
+same reason. A share shape stream, seeded by the seed alone, decides when they
+happen, and a share identifier stream, salted with the cloud and the period,
+names them and hands out the message ids of their booked transitions. They
+joined the month after the copies, and nothing the month booked before them
+moved. Their `.start` halves are noise and take their message ids from the
+third stream, so the noise of the month after the first share's `.start`
+carries other message ids than before; no collector books one of them.
+
 The fault switches draw from streams of their own, one per switch, seeded by the
 seed together with the switch's name. A fault stream carries neither the cloud
 nor the month: what it hands out is which resource or notification the switch
 reaches, and the message id of a refused twin, which no collector stores. None
 of them draws from the stream the month's shape comes from, so a run with every
-switch off consumes the five streams above the way a run without the switches
+switch off consumes the seven streams above the way a run without the switches
 consumes them.
 
 The traffic jitter is drawn from a fourth stream, seeded by the seed together
 with a salt of its own, `metrics\x00traffic`. It never touches the shape stream,
-the identifier stream, the noise stream, or the two copy streams, so a month
-whose traffic was placed consumes those five exactly as one whose traffic was
-not, and the notifications
+the identifier stream, the noise stream, the two copy streams, or the two share
+streams, so a month whose traffic was placed consumes those seven exactly as
+one whose traffic was not, and the notifications
 of a month are the same bytes whatever its metrics say. The metrics interval
 joins the seed, the period, and the cloud among the inputs the oracle depends
 on: a coarser grid rounds each step's integer division differently, so two runs
@@ -681,8 +714,8 @@ volume books `available` on its create, which is the state the mapping fixes on
 volume attached at its create, and `available` on a `volume.detach.end`. On a
 resize, a retype, and a transfer it books `in-use` when the world holds it
 attached and `available` otherwise. A floating IP, an image, and a load balancer
-are `active` from their create to their delete, and a volume snapshot and a
-volume backup `available`.
+are `active` from their create to their delete, and a volume snapshot, a
+volume backup and a file share `available`.
 
 The size is the simulator's own view of the resource, written as JSON numbers
 that carry every digit. An instance holds `vcpus`, `ram_gb` (the reported memory
@@ -693,7 +726,9 @@ leaves out; a volume `size_gb` and `type`; an image `size_gb`, its bytes over
 gibibytes, its `name`, and the `os_distro` and `os_version` its upload names; a
 volume snapshot `size_gb`, the size of the volume it was taken of; a volume
 backup `size_gb` the same way and `type`, `incremental` for a backup that names
-a parent and `full` otherwise; a floating IP `ip_version` 4. A load balancer
+a parent and `full` otherwise; a file share `size_gb` and `type`, the name of
+its share type, so the `data` share of a project holds three intervals, at 100,
+200 and 150 GB; a floating IP `ip_version` 4. A load balancer
 holds `listeners` and `pools`: 0 and 0 from its create and, from its update on,
 the counts the cloud holds, which no notification states. It is the one resource
 type whose oracle says more than the bus does:
@@ -770,9 +805,8 @@ not read, and one that leaves a member it does read unstated. The last of the
 three is the one nothing else would catch, because JSON leaves an absent member
 at its zero value: an oracle without its sizes would be compared, and every
 `time_gauge` dimension of every priced resource would come out as a difference
-the engine did not cause. This build is at format 7, which books volume
-snapshots and volume backups, so a file an earlier build wrote at format 6 is
-refused rather than compared.
+the engine did not cause. This build is at format 8, which books file shares,
+so a file an earlier build wrote at format 7 is refused rather than compared.
 
 ## The fault switches
 
@@ -935,8 +969,8 @@ The inventory is the world of the month as it stands at one instant: one gauge
 per live resource, the limits of every project, and the counts the cloud reports
 about itself. The series it holds are on
 [the simulator reference page](/reference/command-line/tally-openstack-simulator#the-inventory-endpoint).
-A volume snapshot or a volume backup has no gauge, because Tally meters both
-from events and reconciliation alone.
+A volume snapshot, a volume backup or a file share has no gauge, because Tally
+meters them from events and reconciliation alone.
 
 The names and the label spellings are the exporter's own. A name this endpoint
 spelled its own way is a panel that stays empty against a simulated cloud and
@@ -992,11 +1026,12 @@ being one request per step.
 
 ## What a month renders
 
-Seed 1 over `2026-07` renders 15777 notifications, 2219 of them billable. Nine
-of the other 13558 are the unsized `image.create`, one per image: two per
+Seed 1 over `2026-07` renders 15807 notifications, 2234 of them billable. Nine
+of the other 13573 are the unsized `image.create`, one per image: two per
 classic project, one per Gardener tenant, and one for the CI tenant. The
-remaining 13549 are the noise catalogue. The month carries 95 distinct
-`event_type` values. The shape of a month is the seed's alone, so the counts
+remaining 13564 are the noise catalogue. The month carries 103 distinct
+`event_type` values. The fleet holds six file shares, three of which are live
+at the end of the month. The shape of a month is the seed's alone, so the counts
 below hold on every cloud. They are those of a run with every fault switch off.
 What each switch changes about them is on
 [the simulator reference page](/reference/command-line/tally-openstack-simulator#the-fault-switches).
@@ -1044,6 +1079,7 @@ sends before a delete.
 | `dns.recordset.create` | 6 |
 | `security_group_rule.create.start` | 6 |
 | `security_group_rule.create.end` | 6 |
+| `share.create.start` | 6 |
 | `snapshot.create.start` | 6 |
 | `network.create.start` | 4 |
 | `network.create.end` | 4 |
@@ -1059,6 +1095,9 @@ sends before a delete.
 | `keypair.import.end` | 3 |
 | `security_group.create.start` | 3 |
 | `security_group.create.end` | 3 |
+| `share.delete.start` | 3 |
+| `share.extend.start` | 3 |
+| `share.shrink.start` | 3 |
 | `snapshot.delete.start` | 3 |
 | `volume.transfer.accept.start` | 3 |
 | `dns.zone.create` | 2 |

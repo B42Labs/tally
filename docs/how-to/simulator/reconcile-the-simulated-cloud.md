@@ -38,9 +38,10 @@ the generator built, which is described in
    ConfigMap and the clouds.yaml into a Secret, because that one carries the
    cloud's password, and the two are projected together at `/etc/tally/clouds`.
    The [clouds file example](/reference/configuration/clouds-file#example) is the
-   entry that directory carries. It sets `observe_network`, so every sync also
-   stores the simulated cloud's floating IPs and routers for the network usage
-   report.
+   entry that directory carries. It sets `include_octavia` and
+   `include_manila`, so every sync lists the load balancers and the file shares
+   the fake API serves, and `observe_network`, so every sync also stores the
+   simulated cloud's floating IPs and routers for the network usage report.
 
 2. Take the three values the overlay sets. It sets
    `TALLY_REPORTING_SYNC_ALLOW_AT` to true, so the `at` member of a sync body is
@@ -115,8 +116,11 @@ the generator built, which is described in
    under `refreshed` rather than `updated`, because no notification carries
    the counts
    ([what a run counts as refreshed](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed)).
-   Zero in all four is what a sync answers when the outbox was empty at its
-   instant and no balancer changed since the sync before.
+   A file share needs no such correction: its notifications carry its size and
+   its share type, so a sync corrects a share only while the collector has not
+   posted its event yet. Zero in all four is what a sync answers when the
+   outbox was empty at its instant and no balancer changed since the sync
+   before.
 
 2. Read a `409` with `a sync for this cloud is already running` as the previous
    iteration's run still holding the cloud. The next iteration waits it out.

@@ -227,12 +227,14 @@ endpoint without a version in its path: `GET /compute/v2.1/`, `GET /image/`,
 2.47, so a client negotiates the microversion that embeds a server's flavor in
 the server rather than falling back to the flavor catalog.
 
-Eleven routes answer a listing: `GET /compute/v2.1/servers/detail`,
+Twelve routes answer a listing: `GET /compute/v2.1/servers/detail`,
 `GET /compute/v2.1/flavors/detail`, `GET /volume/v3/volumes/detail`,
 `GET /volume/v3/snapshots/detail`, `GET /volume/v3/backups/detail`,
 `GET /volume/v3/types`, `GET /network/v2.0/floatingips`,
-`GET /network/v2.0/routers`, `GET /network/v2.0/ports`, `GET /image/v2/images`
-and `GET /load-balancer/v2.0/lbaas/loadbalancers`. `GET /volume/v3/types`
+`GET /network/v2.0/routers`, `GET /network/v2.0/ports`, `GET /image/v2/images`,
+`GET /load-balancer/v2.0/lbaas/loadbalancers` and
+`GET /share/v2/shares/detail`. Manila is published versioned in its path, at
+`/share/v2`, the way cinder is, so it answers no version document. `GET /volume/v3/types`
 answers the three volume types of the world, `ssd`, `hdd` and `standard`, each
 under an id that is the same in every run.
 
@@ -261,6 +263,12 @@ it observes anything included.
 Glance's image path serves two listings as well. A request carrying
 `os_hidden=true` is answered with no image, because no image of the world is
 hidden. Every other request is the live listing.
+
+Manila's share path serves two listings too. A request whose `is_soft_deleted`
+is `true`, in any case, is answered with no share, because no share of the
+world is in the recycle bin. Every other request is the live listing, each
+share with its size, its share type by id and by name, and `is_soft_deleted`
+false.
 
 Every document is answered at the instant the run's virtual clock stands at,
 clamped to the end of the month, so a clock that ran past the month still serves
