@@ -228,7 +228,7 @@ func TestPricing(t *testing.T) {
 		}
 		want := []string{
 			"gardener/shoot", "harbor/repository", "hetzner/server", "ionos/server",
-			"openstack/floating_ip", "openstack/instance", "openstack/volume",
+			"openstack/floating_ip", "openstack/instance", "openstack/share", "openstack/volume",
 			"openstack/volume_backup", "openstack/volume_snapshot", "stackit/server",
 		}
 		if !slices.Equal(names, want) {

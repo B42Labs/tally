@@ -157,7 +157,7 @@ func TestParseExampleModel(t *testing.T) {
 		}
 	})
 
-	t.Run("the openstack volume copies are priced by size", func(t *testing.T) {
+	t.Run("the openstack volume copies and shares are priced by size", func(t *testing.T) {
 		tests := []struct {
 			resourceType string
 			price        string
@@ -168,6 +168,11 @@ func TestParseExampleModel(t *testing.T) {
 				resourceType: "volume_backup",
 				price:        "0.00006",
 				modifiers:    map[string]string{"full": "1.0", "incremental": "0.5"},
+			},
+			{
+				resourceType: "share",
+				price:        "0.00012",
+				modifiers:    map[string]string{"default": "1.0", "replicated": "2.0"},
 			},
 		}
 		for _, tc := range tests {
