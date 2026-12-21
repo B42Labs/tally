@@ -743,6 +743,11 @@ func TestOpenStackRefusesAnUnusableConfig(t *testing.T) {
 			want: "include_manila",
 		},
 		{
+			name: "include_baremetal is not a boolean",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_baremetal": "yes"},
+			want: "include_baremetal must be a boolean, got string",
+		},
+		{
 			name: "application_key is not a string",
 			cfg:  map[string]any{"os_cloud": testCloud, "application_key": 42},
 			want: "application_key must be a string, got int",
@@ -836,35 +841,52 @@ func TestOpenStackReportsTheResourceTypesItEnumerates(t *testing.T) {
 		{
 			name: "octavia is left out by default",
 			cfg:  map[string]any{"os_cloud": testCloud},
-			want: []string{"floating_ip", "image", "instance", "volume", "volume_backup", "volume_snapshot"},
+			want: []string{
+				"baremetal_server", "floating_ip", "image", "instance", "volume", "volume_backup",
+				"volume_snapshot",
+			},
 		},
 		{
 			name: "octavia is enumerated on request",
 			cfg:  map[string]any{"os_cloud": testCloud, "include_octavia": true},
 			want: []string{
-				"floating_ip", "image", "instance", "loadbalancer", "volume", "volume_backup",
-				"volume_snapshot",
+				"baremetal_server", "floating_ip", "image", "instance", "loadbalancer", "volume",
+				"volume_backup", "volume_snapshot",
 			},
 		},
 		{
 			name: "manila is enumerated on request",
 			cfg:  map[string]any{"os_cloud": testCloud, "include_manila": true},
 			want: []string{
-				"floating_ip", "image", "instance", "share", "volume", "volume_backup", "volume_snapshot",
+				"baremetal_server", "floating_ip", "image", "instance", "share", "volume",
+				"volume_backup", "volume_snapshot",
 			},
 		},
 		{
 			name: "manila is enumerated beside octavia",
 			cfg:  map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
 			want: []string{
-				"floating_ip", "image", "instance", "loadbalancer", "share", "volume", "volume_backup",
-				"volume_snapshot",
+				"baremetal_server", "floating_ip", "image", "instance", "loadbalancer", "share", "volume",
+				"volume_backup", "volume_snapshot",
 			},
 		},
 		{
 			name: "manila is left out where the setting is false",
 			cfg:  map[string]any{"os_cloud": testCloud, "include_manila": false},
-			want: []string{"floating_ip", "image", "instance", "volume", "volume_backup", "volume_snapshot"},
+			want: []string{
+				"baremetal_server", "floating_ip", "image", "instance", "volume", "volume_backup",
+				"volume_snapshot",
+			},
+		},
+		{
+			// The type is listed either way, so the absence pass deletes the rows a
+			// cloud that switched the detection off again still holds of it.
+			name: "bare-metal servers are enumerated where the setting is true",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_baremetal": true},
+			want: []string{
+				"baremetal_server", "floating_ip", "image", "instance", "volume", "volume_backup",
+				"volume_snapshot",
+			},
 		},
 	}
 
@@ -875,8 +897,12 @@ func TestOpenStackReportsTheResourceTypesItEnumerates(t *testing.T) {
 				t.Fatalf("ResourceTypes() error = %v, want nil", err)
 			}
 
-			// The framework builds a set out of the answer, so only the members
-			// are the adapter's promise, not the order they arrive in.
+			// The type the server listing observes beside instances follows every
+			// type a listing is named for. The framework builds a set out of the
+			// answer, so the order of those is not the adapter's promise.
+			if at := slices.Index(got, "baremetal_server"); at != len(got)-1 {
+				t.Errorf("ResourceTypes() = %v, want baremetal_server after every other type", got)
+			}
 			slices.Sort(got)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("ResourceTypes() = %v, want %v", got, tt.want)
@@ -1468,16 +1494,7 @@ func TestOpenStackReportsAFailedFlavorListingForInstancesAlone(t *testing.T) {
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
 		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
 
-	if len(errs) != 1 {
-		t.Fatalf("ListResources() yielded %d errors, want 1", len(errs))
-	}
-	var enumErr *reconciliation.EnumerationError
-	if !errors.As(errs[0], &enumErr) {
-		t.Fatalf("ListResources() error = %q, want an EnumerationError", errs[0])
-	}
-	if enumErr.ResourceType != "instance" {
-		t.Errorf("EnumerationError.ResourceType = %q, want %q", enumErr.ResourceType, "instance")
-	}
+	assertServersHeldBack(t, errs, "500")
 
 	// The failure is reported once and the instances keep streaming: the cloud
 	// said which ones exist, and only what they are made of stayed unknown.
@@ -1540,6 +1557,26 @@ func enumerationErrorsOf(errs []error, resourceType string) []*reconciliation.En
 		}
 	}
 	return found
+}
+
+// assertServersHeldBack holds errs to one EnumerationError per resource type the
+// server listing speaks for, each naming reason.
+func assertServersHeldBack(t *testing.T, errs []error, reason string) {
+	t.Helper()
+
+	if len(errs) != 2 {
+		t.Fatalf("ListResources() yielded %d errors, want one per type of the server listing: %v", len(errs), errs)
+	}
+	for _, resourceType := range []string{"instance", "baremetal_server"} {
+		failed := enumerationErrorsOf(errs, resourceType)
+		if len(failed) != 1 {
+			t.Errorf("ListResources() yielded %d errors for %s, want 1: %v", len(failed), resourceType, errs)
+			continue
+		}
+		if !strings.Contains(failed[0].Error(), reason) {
+			t.Errorf("EnumerationError = %q, want one containing %q", failed[0], reason)
+		}
+	}
 }
 
 func TestOpenStackBooksTheImageOfEveryInstance(t *testing.T) {
@@ -3206,20 +3243,11 @@ func TestOpenStackHoldsBackOnlyTheTypeWhoseListingBreaks(t *testing.T) {
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
 		map[string]any{"os_cloud": testCloud}, nil, time.Now().UTC()))
 
-	if len(errs) != 1 {
-		t.Fatalf("ListResources() yielded %d errors, want 1", len(errs))
-	}
-	var enumErr *reconciliation.EnumerationError
-	if !errors.As(errs[0], &enumErr) {
-		t.Fatalf("ListResources() error = %q, want an EnumerationError", errs[0])
-	}
-	if enumErr.ResourceType != "instance" {
-		t.Errorf("EnumerationError.ResourceType = %q, want %q", enumErr.ResourceType, "instance")
-	}
+	assertServersHeldBack(t, errs, "500")
 
 	// What the broken listing did report stays reported, and the types after it
-	// are enumerated as if nothing had happened: only instances are the type the
-	// missed-delete pass has to leave alone.
+	// are enumerated as if nothing had happened: the types the server listing
+	// speaks for are the only ones the missed-delete pass has to leave alone.
 	assertObserved(t, observed,
 		`type=instance id=7f3a1c58-9d2b-4e17-8c6a-2b5d0e9f4a31 `+
 			`project=4c9d2f6b81e34a7f9b3c5d8e0a1f2b34 state=active `+
@@ -3556,20 +3584,11 @@ func TestOpenStackHoldsBackInstancesWhenTheDeletedListingFails(t *testing.T) {
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
 		map[string]any{"os_cloud": testCloud}, &since, time.Now().UTC()))
 
-	if len(errs) != 1 {
-		t.Fatalf("ListResources() yielded %d errors, want 1", len(errs))
-	}
 	// The instances are incomplete even though every live one was observed. A
 	// delete this run could not read must not be booked at poll time by the
 	// absence pass: that date can never be corrected, while the next run walks
 	// the same window again and books nova's own instant.
-	var enumErr *reconciliation.EnumerationError
-	if !errors.As(errs[0], &enumErr) {
-		t.Fatalf("ListResources() error = %q, want an EnumerationError", errs[0])
-	}
-	if enumErr.ResourceType != "instance" {
-		t.Errorf("EnumerationError.ResourceType = %q, want %q", enumErr.ResourceType, "instance")
-	}
+	assertServersHeldBack(t, errs, "500")
 	if requests := cloud.requestsTo(serversPath); len(requests) != 3 {
 		t.Errorf("the cloud answered %d requests for %s, want 3: two live pages and the deleted one",
 			len(requests), serversPath)
@@ -3601,6 +3620,210 @@ func TestOpenStackHoldsBackInstancesWhenTheDeletedListingFails(t *testing.T) {
 			`project=8a1b7c6d5e4f40398271a6b5c4d3e2f1 state=error_deleting `+
 			`size={"size_gb":25,"type":"hdd"} created=2026-06-11T21:03:44Z UTC deleted=none `+
 			`changed=2026-08-05T02:41:18Z UTC transitional=false`)
+}
+
+// The servers servers_baremetal.json holds: one on an ordinary flavor, one on a
+// flavor with the extra specs the ironic guide sets, and one on a flavor that
+// asks for a custom resource class beside its vCPUs, which is a virtual machine
+// with a device.
+const (
+	ordinaryServer  = "a1f04c6e-72b9-4d13-8e5a-0c9b3d7f2e81"
+	bareMetalServer = "b2e15d7f-83ca-4e24-9f6b-1dac4e803f92"
+	deviceServer    = "c3f26e80-94db-4f35-8a7c-2ebd5f914aa3"
+)
+
+// detecting is the adapter_config of a cloud that tells its bare-metal servers
+// from its instances.
+var detecting = map[string]any{"os_cloud": testCloud, "include_baremetal": true}
+
+// recordedServer is how one active server of servers_baremetal.json is observed.
+func recordedServer(resourceType, id, project, size, created string) string {
+	return `type=` + resourceType + ` id=` + id + ` project=` + project + ` state=active size=` + size +
+		` created=` + created + ` UTC deleted=none changed=` + created + ` UTC transitional=false`
+}
+
+// The recorded servers as an instance or a bare-metal server is observed, the
+// size of the two flavors that are no bare-metal ones being the same either way.
+var (
+	ordinaryObserved = recordedServer("instance", ordinaryServer, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+		`{"disk_gb":5,"flavor":"m1.tiny","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":1,"vcpus":1}`,
+		"2026-06-02T08:00:00Z")
+	bareMetalObserved = recordedServer("baremetal_server", bareMetalServer, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+		`{"disk_gb":960,"flavor":"bm1.gpu","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":512,`+
+			`"type":"bm1.gpu","vcpus":64}`, "2026-06-03T09:30:00Z")
+	deviceObserved = recordedServer("instance", deviceServer, "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+		`{"disk_gb":40,"flavor":"g1.small","image_id":"0b1c2d3e4f50461783940516273849ab","ram_gb":16,"vcpus":4}`,
+		"2026-06-04T10:15:00Z")
+)
+
+func TestOpenStackObservesBareMetalServersOnlyOnRequest(t *testing.T) {
+	tests := []struct {
+		name         string
+		cfg          map[string]any
+		microversion string
+		want         []string
+	}{
+		{
+			name: "the setting is absent", cfg: map[string]any{"os_cloud": testCloud}, microversion: "2.47",
+			want: []string{
+				ordinaryObserved,
+				recordedServer("instance", bareMetalServer, "4c9d2f6b81e34a7f9b3c5d8e0a1f2b34",
+					`{"disk_gb":960,"flavor":"bm1.gpu","image_id":"0b1c2d3e4f50461783940516273849ab",`+
+						`"ram_gb":512,"vcpus":64}`, "2026-06-03T09:30:00Z"),
+				deviceObserved,
+			},
+		},
+		{
+			name: "the setting is true", cfg: detecting, microversion: "2.61",
+			want: []string{ordinaryObserved, bareMetalObserved, deviceObserved},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serveComputeMicroversions(t, "2.1", "2.100")
+			cloud.serve(t, serversPath, "servers_baremetal.json")
+			writeCloudsYAML(t, cloud.URL)
+
+			observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+				tt.cfg, nil, time.Now().UTC()))
+			if len(errs) != 0 {
+				t.Fatalf("ListResources() errors = %v, want none", errs)
+			}
+
+			requests := cloud.requestsTo(serversPath)
+			if len(requests) != 1 {
+				t.Fatalf("the cloud answered %d requests for %s, want 1", len(requests), serversPath)
+			}
+			if requests[0].computeMicroversion != tt.microversion {
+				t.Errorf("the listing was asked for at microversion %q, want %q",
+					requests[0].computeMicroversion, tt.microversion)
+			}
+			assertObserved(t, observed, tt.want...)
+		})
+	}
+}
+
+func TestOpenStackObservesNoServerOfACloudWithoutOne(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serveComputeMicroversions(t, "2.1", "2.100")
+	cloud.serve(t, serversPath, "servers_empty.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		detecting, nil, time.Now().UTC()))
+	if len(observed) != 0 || len(errs) != 0 {
+		t.Errorf("ListResources() yielded %v and the errors %v, want neither", observed, errs)
+	}
+}
+
+// TestOpenStackListsNoServerItCannotTellApart holds the detection to having no
+// fallback. A run that observed every server as an instance would move every
+// bare-metal server to that type and back again on the next one.
+func TestOpenStackListsNoServerItCannotTellApart(t *testing.T) {
+	const reason = "negotiating the compute microversion 2.61 that reports flavor extra specs: "
+
+	for name, publish := range map[string]func(*cloud){
+		"nova's range ends below 2.61":   func(c *cloud) { c.serveComputeMicroversions(t, "2.1", "2.60") },
+		"nova publishes no range at all": func(*cloud) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cloud := newCloud(t)
+			publish(cloud)
+			cloud.serve(t, serversPath, "servers_baremetal.json")
+			cloud.serveDeleted(t, "servers_baremetal_deleted.json")
+			cloud.serve(t, volumesPath, "volumes.json")
+			writeCloudsYAML(t, cloud.URL)
+
+			since := time.Now().Add(-time.Hour)
+			observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+				detecting, &since, time.Now().UTC()))
+
+			assertServersHeldBack(t, errs, reason)
+			if requests := cloud.requestsTo(serversPath); len(requests) != 0 {
+				t.Errorf("the cloud answered %d requests for %s, want none", len(requests), serversPath)
+			}
+			// The types after the servers are enumerated as if nothing had happened.
+			if volumes := ofType(observed, "volume"); len(volumes) != 2 || len(observed) != 2 {
+				t.Errorf("ListResources() observed %v, want the 2 volumes alone", observed)
+			}
+		})
+	}
+}
+
+func TestOpenStackHoldsBackServersNovaNamesNoExtraSpecsFor(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serveComputeMicroversions(t, "2.1", "2.100")
+	cloud.serve(t, serversPath, "servers_baremetal_no_extra_specs.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		detecting, nil, time.Now().UTC()))
+
+	// Two servers carry a flavor without the member, and the first one is the
+	// reason both types stay incomplete. Neither is observed, and the walk goes on
+	// to the servers after them.
+	assertServersHeldBack(t, errs, "nova reports the server d4a37f91-a5ec-4046-9b8d-3fce60a25bb4 without "+
+		"flavor extra specs, so it cannot be told from a bare-metal server")
+	assertObserved(t, observed, ordinaryObserved, bareMetalObserved)
+}
+
+func TestOpenStackHoldsBackBothServerTypesWhenNovaFails(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serveComputeMicroversions(t, "2.1", "2.100")
+	// No server page is recorded, so the listing is answered with a 500.
+	cloud.serve(t, serversPath)
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		detecting, nil, time.Now().UTC()))
+
+	assertServersHeldBack(t, errs, "500")
+	for _, err := range errs {
+		if !gophercloud.ResponseCodeIs(err, http.StatusInternalServerError) {
+			t.Errorf("ListResources() error = %v, want it to unwrap to nova's 500", err)
+		}
+	}
+	if len(observed) != 0 {
+		t.Errorf("ListResources() observed %v, want nothing", observed)
+	}
+}
+
+func TestOpenStackReportsADeletedServerUnderBothTypes(t *testing.T) {
+	gone := func(resourceType string) string {
+		return `type=` + resourceType + ` id=f6c591b3-c70e-4268-9daf-51e082c47dd6 project= state= size=none ` +
+			`created=none deleted=2026-08-14T10:31:07Z UTC changed=none transitional=false`
+	}
+	tests := []struct {
+		name string
+		cfg  map[string]any
+		want []string
+	}{
+		// The flavor of a server that is gone is not read. The projection knows
+		// which of the two it was, and the diff books nothing for the other.
+		{name: "the setting is true", cfg: detecting, want: []string{gone("baremetal_server"), gone("instance")}},
+		{
+			name: "the setting is absent", cfg: map[string]any{"os_cloud": testCloud},
+			want: []string{gone("instance")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serveComputeMicroversions(t, "2.1", "2.100")
+			cloud.serve(t, serversPath, "servers_empty.json")
+			cloud.serveDeleted(t, "servers_baremetal_deleted.json")
+			writeCloudsYAML(t, cloud.URL)
+
+			since := time.Now().Add(-time.Hour)
+			observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+				tt.cfg, &since, time.Now().UTC()))
+			if len(errs) != 0 {
+				t.Fatalf("ListResources() errors = %v, want none", errs)
+			}
+			assertObserved(t, observed, tt.want...)
+		})
+	}
 }
 
 // assertRunEnded holds a cancelled run's errors to the one error it may yield.
@@ -3876,6 +4099,216 @@ func TestOpenStackReportsWhyItNamedNoVolumeType(t *testing.T) {
 			}
 			if names != nil {
 				t.Errorf("SizeNames() = %v, want no names beside the error", names)
+			}
+		})
+	}
+}
+
+// typeRules lists the type rules of the running cloud through the production
+// adapter.
+func typeRules(t *testing.T, cfg map[string]any) ([]reconciliation.TypeRule, error) {
+	t.Helper()
+
+	retyper, ok := adapters.NewOpenStack(discardLogs).(reconciliation.Retyper)
+	if !ok {
+		t.Fatal("the adapter does not implement reconciliation.Retyper")
+	}
+	return retyper.TypeRules(t.Context(), cfg)
+}
+
+func TestOpenStackListsARulePerBareMetalFlavor(t *testing.T) {
+	rule := func(flavor string) reconciliation.TypeRule {
+		return reconciliation.TypeRule{
+			ResourceType: "instance", Member: "flavor", Value: flavor, Becomes: "baremetal_server",
+		}
+	}
+	tests := []struct {
+		name, fixture string
+		want          []reconciliation.TypeRule
+	}{
+		{
+			name: "a cloud with bare-metal flavors", fixture: "flavors_baremetal.json",
+			want: []reconciliation.TypeRule{rule("bm1.gpu"), rule("bm1.big")},
+		},
+		{name: "a cloud without a flavor", fixture: "flavors_empty.json"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serveComputeMicroversions(t, "2.1", "2.100")
+			cloud.serve(t, flavorsPath, tt.fixture)
+			writeCloudsYAML(t, cloud.URL)
+
+			got, err := typeRules(t, detecting)
+			if err != nil {
+				t.Fatalf("TypeRules() error = %v, want nil", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("TypeRules() = %+v, want %+v", got, tt.want)
+			}
+
+			requests := cloud.requestsTo(flavorsPath)
+			if len(requests) != 1 {
+				t.Fatalf("the cloud answered %d requests for %s, want 1", len(requests), flavorsPath)
+			}
+			// Nova lists the public flavors alone unless it is asked for all of them,
+			// and a bare-metal flavor is one an operator sells to single projects.
+			if got := requests[0].query.Get("is_public"); got != "None" {
+				t.Errorf("the listing asked for is_public=%q, want %q", got, "None")
+			}
+			if got := requests[0].computeMicroversion; got != "2.61" {
+				t.Errorf("the listing was asked for at microversion %q, want %q", got, "2.61")
+			}
+		})
+	}
+}
+
+func TestOpenStackListsTheRulesOfEveryFlavorPage(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serveComputeMicroversions(t, "2.1", "2.100")
+	cloud.serve(t, flavorsPath, "flavors_baremetal_page1.json", "flavors_baremetal_page2.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	got, err := typeRules(t, detecting)
+	if err != nil {
+		t.Fatalf("TypeRules() error = %v, want nil", err)
+	}
+	var flavors []string
+	for _, rule := range got {
+		flavors = append(flavors, rule.Value)
+	}
+	if want := []string{"bm1.gpu", "bm1.big"}; !slices.Equal(flavors, want) {
+		t.Errorf("TypeRules() names the flavors %v, want %v", flavors, want)
+	}
+	if requests := cloud.requestsTo(flavorsPath); len(requests) != 2 {
+		t.Errorf("the cloud answered %d requests for %s, want the 2 pages", len(requests), flavorsPath)
+	}
+}
+
+// TestOpenStackObservesTheRuleABareMetalServerCarries holds the server listing to
+// naming the rule of a server's flavor by itself. The cloud publishes no flavor
+// here, which is what a flavor the operator deleted looks like while servers
+// still run on it.
+func TestOpenStackObservesTheRuleABareMetalServerCarries(t *testing.T) {
+	cloud := newCloud(t)
+	cloud.serveComputeMicroversions(t, "2.1", "2.100")
+	cloud.serve(t, serversPath, "servers_baremetal.json")
+	writeCloudsYAML(t, cloud.URL)
+
+	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
+		detecting, nil, time.Now().UTC()))
+	if len(errs) != 0 {
+		t.Fatalf("ListResources() errors = %v, want none", errs)
+	}
+
+	carried := map[string]reconciliation.TypeRule{}
+	for _, resource := range observed {
+		if resource.TypeRule != nil {
+			carried[resource.ResourceID] = *resource.TypeRule
+		}
+	}
+	want := map[string]reconciliation.TypeRule{bareMetalServer: {
+		ResourceType: "instance", Member: "flavor", Value: "bm1.gpu", Becomes: "baremetal_server",
+	}}
+	if !maps.Equal(carried, want) {
+		t.Errorf("the servers carry the rules %+v, want %+v", carried, want)
+	}
+}
+
+func TestOpenStackListsNoRuleUnderAConfigItCannotRead(t *testing.T) {
+	rules, err := typeRules(t, map[string]any{"include_baremetal": true})
+	if err == nil || err.Error() != "os_cloud must be set" {
+		t.Fatalf("TypeRules() error = %v, want %q", err, "os_cloud must be set")
+	}
+	if rules != nil {
+		t.Errorf("TypeRules() = %v beside its error, want no rule", rules)
+	}
+}
+
+func TestOpenStackListsNoRuleOfACloudItCannotAsk(t *testing.T) {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(refusing.Close)
+
+	for _, tt := range []struct {
+		name, url, want string
+	}{
+		{
+			name: "keystone refuses the credentials", url: refusing.URL,
+			want: fmt.Sprintf("authenticating against the cloud %q: ", testCloud),
+		},
+		{
+			name: "the catalog publishes no compute endpoint", url: newCloud(t, "compute").URL,
+			want: "building the compute client: ",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			writeCloudsYAML(t, tt.url)
+
+			rules, err := typeRules(t, detecting)
+
+			if err == nil || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Fatalf("TypeRules() error = %v, want it prefixed %q", err, tt.want)
+			}
+			if rules != nil {
+				t.Errorf("TypeRules() = %v beside its error, want no rule", rules)
+			}
+		})
+	}
+}
+
+func TestOpenStackListsNoRuleWithoutTheSetting(t *testing.T) {
+	// The cloud is one nobody can reach, so a nil error says that nothing asked.
+	got, err := typeRules(t, map[string]any{"os_cloud": testCloud})
+	if err != nil || got != nil {
+		t.Errorf("TypeRules() = %v, %v, want no rule and no error", got, err)
+	}
+}
+
+func TestOpenStackReportsWhyItListedNoRule(t *testing.T) {
+	tests := []struct {
+		name     string
+		maximum  string
+		fixtures []string
+		want     string
+		code     int
+	}{
+		{
+			name: "nova fails the flavor listing", maximum: "2.100",
+			want: "listing the flavors: ", code: http.StatusInternalServerError,
+		},
+		{
+			// An empty answer would delete the stored rules, so a credential nova
+			// hides the extra specs from has to be told from a cloud without a
+			// bare-metal flavor.
+			name: "nova names no extra specs", maximum: "2.100", fixtures: []string{"flavors.json"},
+			want: "listing the flavors: nova reports the flavor m1.medium without extra specs",
+		},
+		{
+			name: "nova speaks no 2.61", maximum: "2.60", fixtures: []string{"flavors_baremetal.json"},
+			want: "negotiating the compute microversion 2.61: ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cloud := newCloud(t)
+			cloud.serveComputeMicroversions(t, "2.1", tt.maximum)
+			cloud.serve(t, flavorsPath, tt.fixtures...)
+			writeCloudsYAML(t, cloud.URL)
+
+			got, err := typeRules(t, detecting)
+			if err == nil {
+				t.Fatalf("TypeRules() = %v, want an error", got)
+			}
+			if got != nil {
+				t.Errorf("TypeRules() = %v beside its error, want no rule", got)
+			}
+			if !strings.HasPrefix(err.Error(), tt.want) {
+				t.Errorf("TypeRules() error = %q, want it prefixed %q", err, tt.want)
+			}
+			if tt.code != 0 && !gophercloud.ResponseCodeIs(err, tt.code) {
+				t.Errorf("TypeRules() error = %v, want it to unwrap to the response code %d", err, tt.code)
 			}
 		})
 	}

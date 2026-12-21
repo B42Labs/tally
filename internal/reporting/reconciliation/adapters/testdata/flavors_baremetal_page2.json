@@ -1,0 +1,29 @@
+{
+  "flavors": [
+    {
+      "id": "7e2a9c31-4b68-4dae-83e5-8f1b6d402c79",
+      "name": "bm1.big",
+      "ram": 262144,
+      "disk": 480,
+      "vcpus": 32,
+      "swap": "",
+      "rxtx_factor": 1.0,
+      "OS-FLV-EXT-DATA:ephemeral": 0,
+      "OS-FLV-DISABLED:disabled": false,
+      "os-flavor-access:is_public": true,
+      "description": null,
+      "extra_specs": {
+        "resources:VCPU": "0",
+        "resources:MEMORY_MB": "0",
+        "resources:DISK_GB": "0",
+        "resources:CUSTOM_BAREMETAL_BIG": "1"
+      },
+      "links": [
+        {
+          "rel": "self",
+          "href": "https://openstack.invalid/compute/v2.1/flavors/7e2a9c31-4b68-4dae-83e5-8f1b6d402c79"
+        }
+      ]
+    }
+  ]
+}

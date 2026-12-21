@@ -1,0 +1,41 @@
+{
+  "servers": [
+    {
+      "id": "f6c591b3-c70e-4268-9daf-51e082c47dd6",
+      "name": "gpu-03",
+      "status": "DELETED",
+      "tenant_id": "8a1b7c6d5e4f40398271a6b5c4d3e2f1",
+      "user_id": "8f1e4b2c9a744d1e9c0b5a6d3e7f8091",
+      "created": "2026-06-07T08:00:00Z",
+      "updated": "2026-08-14T10:31:09Z",
+      "hostId": "5c1f9a3b7d2e4680a9c3b5d7e1f2a4c6",
+      "OS-EXT-STS:task_state": null,
+      "OS-EXT-STS:vm_state": "deleted",
+      "OS-EXT-STS:power_state": 0,
+      "OS-EXT-AZ:availability_zone": "nova",
+      "OS-SRV-USG:launched_at": "2026-06-07T08:00:00.000000",
+      "OS-SRV-USG:terminated_at": "2026-08-14T10:31:07.000000",
+      "flavor": {
+        "id": "6d1f8b20-3a57-4c9e-b2d4-7e0a5c3f1b68",
+        "original_name": "bm1.gpu",
+        "vcpus": 64,
+        "ram": 524288,
+        "disk": 960,
+        "ephemeral": 0,
+        "swap": 0,
+        "disabled": false,
+        "is_public": true,
+        "extra_specs": {
+          "resources:CUSTOM_BAREMETAL_GPU": "1",
+          "resources:VCPU": "0",
+          "resources:MEMORY_MB": "0",
+          "resources:DISK_GB": "0"
+        }
+      },
+      "image": {"id": "0b1c2d3e4f50461783940516273849ab"},
+      "addresses": {},
+      "security_groups": [{"name": "default"}],
+      "metadata": {}
+    }
+  ]
+}

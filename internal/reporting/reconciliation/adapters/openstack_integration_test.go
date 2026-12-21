@@ -3,6 +3,7 @@ package adapters_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -459,6 +460,85 @@ func TestOpenStackSync(t *testing.T) {
 				createdAt: "2026-06-11T21:03:44Z",
 			},
 		})
+	})
+
+	t.Run("moves a bare-metal server between the types with the setting", func(t *testing.T) {
+		const cloud = "os-openstack-baremetal"
+		openstack := newCloud(t)
+		openstack.serveComputeMicroversions(t, "2.1", "2.100")
+		openstack.serve(t, serversPath, "servers_baremetal.json")
+		openstack.serveDeleted(t, "servers_empty.json", "servers_empty.json")
+		openstack.serve(t, flavorsPath, "flavors_baremetal.json")
+		writeCloudsYAML(t, openstack.URL)
+		off := newSyncer(t, db, pipeline, cloud, map[string]any{"os_cloud": testCloud})
+		on := newSyncer(t, db, pipeline, cloud, detecting)
+		syncAt := func(syncer *reconciliation.Syncer, at time.Time) reconciliation.Result {
+			openstack.reload(t, serversPath, "servers_baremetal.json")
+			res, err := syncer.Sync(t.Context(), cloud, &at)
+			if err != nil {
+				t.Fatalf("Sync() error = %v, want nil", err)
+			}
+			assertRun(t, db, res, statusCompleted)
+			return res
+		}
+		switchedOn, switchedOff := pollTime.Add(time.Hour), pollTime.Add(2*time.Hour)
+
+		assertStats(t, syncAt(off, pollTime).Stats, tally(3, 0, 0))
+		assertStats(t, syncAt(on, switchedOn).Stats, tally(1, 0, 1))
+
+		// The strict pipeline measured the create against the seeded schema of
+		// baremetal_server, which asks for the type. The instance interval ends at
+		// the instant the other one starts, whatever nova says about when the
+		// server was created.
+		asInstance := map[string]any{
+			"vcpus": 64.0, "ram_gb": 512.0, "disk_gb": 960.0, "flavor": "bm1.gpu", "image_id": recordedImage,
+		}
+		asServer := maps.Clone(asInstance)
+		asServer["type"] = "bm1.gpu"
+		if got := lifeOf(t, db, cloud, bareMetalServer); !slices.Equal(got, []string{
+			"instance sync.create 2026-06-03T09:30:00Z",
+			"baremetal_server sync.create " + rfc(switchedOn),
+			"instance sync.delete " + rfc(switchedOn),
+		}) {
+			t.Errorf("the events of the bare-metal server = %v, want one interval of each type", got)
+		}
+		instance := projectionRow{
+			resourceType: "instance", resourceID: bareMetalServer, projectID: projectA, state: "deleted",
+			size: asInstance, createdAt: "2026-06-03T09:30:00Z", deletedAt: rfc(switchedOn),
+		}
+		server := projectionRow{
+			resourceType: "baremetal_server", resourceID: bareMetalServer, projectID: projectA, state: "active",
+			size: asServer, createdAt: rfc(switchedOn),
+		}
+		others := []projectionRow{
+			{
+				resourceType: "instance", resourceID: ordinaryServer, projectID: projectA, state: "active",
+				size: sizeOfTiny, createdAt: "2026-06-02T08:00:00Z",
+			},
+			{
+				resourceType: "instance", resourceID: deviceServer, projectID: projectB, state: "active",
+				size: map[string]any{
+					"vcpus": 4.0, "ram_gb": 16.0, "disk_gb": 40.0, "flavor": "g1.small", "image_id": recordedImage,
+				},
+				createdAt: "2026-06-04T10:15:00Z",
+			},
+		}
+		assertRows(t, db, cloud, []projectionRow{server, others[0], instance, others[1]})
+		if got := storedRules(t, db, cloud); !slices.Equal(got, []string{"bm1.big", "bm1.gpu"}) {
+			t.Errorf("the stored rules name the flavors %v, want the two bare-metal ones", got)
+		}
+
+		// A cloud that switches the detection off again has the server back as an
+		// instance from that sync on, and no rule left to re-type an event by.
+		assertStats(t, syncAt(off, switchedOff).Stats, tally(1, 0, 1))
+		if got := lifeOf(t, db, cloud, bareMetalServer); len(got) != 5 ||
+			got[3] != "instance sync.create "+rfc(switchedOff) ||
+			got[4] != "baremetal_server sync.delete "+rfc(switchedOff) {
+			t.Errorf("the events of the bare-metal server = %v, want the move back at the end", got)
+		}
+		if got := storedRules(t, db, cloud); len(got) != 0 {
+			t.Errorf("the stored rules name the flavors %v, want none", got)
+		}
 	})
 
 	t.Run("defers an instance nova is still building and books it once it is active", func(t *testing.T) {
@@ -1332,6 +1412,49 @@ func correctionsOf(t *testing.T, db storetest.DB, cloud, eventType string) []cor
 		t.Fatalf("reading the %s corrections of %s: %v", eventType, cloud, err)
 	}
 	return got
+}
+
+// lifeOf is every event stored for one resource id of cloud, whatever type it
+// was booked under, in the order of time. A create sorts before the delete it
+// shares an instant with.
+func lifeOf(t *testing.T, db storetest.DB, cloud, resourceID string) []string {
+	t.Helper()
+
+	found, err := db.Store.Pool().Query(t.Context(),
+		`SELECT resource_type, event_type, timestamp FROM events
+		 WHERE cloud = $1 AND resource_id = $2
+		 ORDER BY timestamp, event_type`, cloud, resourceID)
+	if err != nil {
+		t.Fatalf("reading the events of %s: %v", resourceID, err)
+	}
+	life, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (string, error) {
+		var (
+			resourceType, eventType string
+			ts                      time.Time
+		)
+		err := row.Scan(&resourceType, &eventType, &ts)
+		return resourceType + " " + eventType + " " + rfc(ts), err
+	})
+	if err != nil {
+		t.Fatalf("reading the events of %s: %v", resourceID, err)
+	}
+	return life
+}
+
+// storedRules is the flavors the type rules of cloud name, in order.
+func storedRules(t *testing.T, db storetest.DB, cloud string) []string {
+	t.Helper()
+
+	found, err := db.Store.Pool().Query(t.Context(),
+		`SELECT value FROM type_rules WHERE cloud = $1 AND becomes = 'baremetal_server' ORDER BY value`, cloud)
+	if err != nil {
+		t.Fatalf("reading the type rules of %s: %v", cloud, err)
+	}
+	flavors, err := pgx.CollectRows(found, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("reading the type rules of %s: %v", cloud, err)
+	}
+	return flavors
 }
 
 // projectionRow is a current_resources row as the assertions compare it. The

@@ -81,6 +81,9 @@ func NewOpenStack(logger *slog.Logger) reconciliation.Adapter {
 // The adapter names the volume types the cloud's notifications carry by id.
 var _ reconciliation.SizeNamer = (*openStack)(nil)
 
+// The adapter lists the flavors whose servers are bare-metal servers.
+var _ reconciliation.Retyper = (*openStack)(nil)
+
 // The adapter reads the cloud's projects from keystone.
 var _ reconciliation.ProjectLister = (*openStack)(nil)
 
@@ -107,6 +110,12 @@ type openStackConfig struct {
 	// manila would otherwise fail to enumerate a type it does not have, on every
 	// sync, forever.
 	includeManila bool
+	// includeBaremetal reports whether a server on a bare-metal flavor is
+	// observed as a baremetal_server rather than as an instance. It is off by
+	// default: telling the two apart takes a nova that speaks microversion 2.61
+	// and a credential its policy shows flavor extra specs to, and the instances
+	// of a cloud that lacks either would fail to enumerate on every sync.
+	includeBaremetal bool
 	// applicationKey is the metadata key whose value an instance or a volume is
 	// observed under as its application. Empty observes none.
 	applicationKey string
@@ -121,7 +130,7 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 	// every run rather than whichever the map iteration reached first.
 	for _, key := range slices.Sorted(maps.Keys(cfg)) {
 		switch key {
-		case "os_cloud", "include_octavia", "include_manila", "application_key":
+		case "os_cloud", "include_octavia", "include_manila", "include_baremetal", "application_key":
 		default:
 			return openStackConfig{}, fmt.Errorf("unknown setting %q", key)
 		}
@@ -140,19 +149,15 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 	}
 
 	parsed := openStackConfig{osCloud: osCloud}
-	if raw, ok := cfg["include_octavia"]; ok {
-		includeOctavia, ok := raw.(bool)
-		if !ok {
-			return openStackConfig{}, fmt.Errorf("include_octavia must be a boolean, got %T", raw)
-		}
-		parsed.includeOctavia = includeOctavia
+	var err error
+	if parsed.includeOctavia, err = boolSetting(cfg, "include_octavia"); err != nil {
+		return openStackConfig{}, err
 	}
-	if raw, ok := cfg["include_manila"]; ok {
-		includeManila, ok := raw.(bool)
-		if !ok {
-			return openStackConfig{}, fmt.Errorf("include_manila must be a boolean, got %T", raw)
-		}
-		parsed.includeManila = includeManila
+	if parsed.includeManila, err = boolSetting(cfg, "include_manila"); err != nil {
+		return openStackConfig{}, err
+	}
+	if parsed.includeBaremetal, err = boolSetting(cfg, "include_baremetal"); err != nil {
+		return openStackConfig{}, err
 	}
 	if raw, ok := cfg["application_key"]; ok {
 		applicationKey, ok := raw.(string)
@@ -169,19 +174,44 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 	return parsed, nil
 }
 
-// service is one resource type together with the OpenStack service client its
-// listing reads from. Locating a service in the catalog is what fails on a
-// cloud that does not run it, and keeping the two together is what makes that
-// failure attributable to the one resource type it concerns.
+// boolSetting reads the boolean cfg holds under key. A setting that is absent is
+// false, and one of another type is refused.
+func boolSetting(cfg map[string]any, key string) (bool, error) {
+	raw, ok := cfg[key]
+	if !ok {
+		return false, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return false, fmt.Errorf("%s must be a boolean, got %T", key, raw)
+	}
+	return value, nil
+}
+
+// service is one listing together with the OpenStack service client it reads
+// from and the resource types it speaks for. Locating a service in the catalog
+// is what fails on a cloud that does not run it, and keeping the two together is
+// what makes that failure attributable to the types of this listing alone.
 type service struct {
 	resourceType string
-	newClient    func(*gophercloud.ProviderClient, gophercloud.EndpointOpts) (*gophercloud.ServiceClient, error)
+	// also names the further resource types the same listing observes. They fail
+	// with resourceType, because what one listing did not read is unknown for
+	// every type it speaks for.
+	also      []string
+	newClient func(*gophercloud.ProviderClient, gophercloud.EndpointOpts) (*gophercloud.ServiceClient, error)
 	// list observes what the service holds. It returns false once the consumer
 	// has stopped reading the stream, which ends the run.
 	list func(context.Context, *gophercloud.ServiceClient, *observer) bool
 }
 
-// services is what cfg observes, one entry per resource type. ResourceTypes and
+// typeInstance and typeBareMetalServer are the two resource types the server
+// listing observes. The others are written once, in services.
+const (
+	typeInstance        = "instance"
+	typeBareMetalServer = "baremetal_server"
+)
+
+// services is what cfg observes, one entry per listing. ResourceTypes and
 // ListResources both read it, so the types a run reports cannot drift from the
 // types it attempts.
 //
@@ -198,11 +228,18 @@ func (a *openStack) services(cfg openStackConfig, since *time.Time, at time.Time
 	instances := func(ctx context.Context, client *gophercloud.ServiceClient,
 		out *observer,
 	) bool {
-		return a.listInstances(ctx, client, out, since, at, volumeClient)
+		return a.listInstances(ctx, client, out, since, at, volumeClient, cfg.includeBaremetal)
 	}
 
 	list := []service{
-		{resourceType: "instance", newClient: openstack.NewComputeV2, list: instances},
+		// The listing speaks for bare-metal servers whatever include_baremetal
+		// says. A cloud that switched the setting off again still holds rows of
+		// the type, and the absence pass deletes them only for a type the run
+		// reached the end of.
+		{
+			resourceType: typeInstance, also: []string{typeBareMetalServer},
+			newClient: openstack.NewComputeV2, list: instances,
+		},
 		{resourceType: "volume", newClient: openstack.NewBlockStorageV3, list: listVolumes},
 		{resourceType: "floating_ip", newClient: openstack.NewNetworkV2, list: listFloatingIPs},
 		{resourceType: "image", newClient: openstack.NewImageV2, list: listImages},
@@ -222,7 +259,9 @@ func (a *openStack) services(cfg openStackConfig, since *time.Time, at time.Time
 	return list
 }
 
-// ResourceTypes is the set of resource types this adapter enumerates under cfg.
+// ResourceTypes is the set of resource types this adapter enumerates under cfg:
+// the ones the listings are named for, and after them the further ones the
+// listings observe.
 func (a *openStack) ResourceTypes(cfg map[string]any) ([]string, error) {
 	parsed, err := parseConfig(cfg)
 	if err != nil {
@@ -230,11 +269,13 @@ func (a *openStack) ResourceTypes(cfg map[string]any) ([]string, error) {
 	}
 
 	services := a.services(parsed, nil, time.Time{}, nil)
-	types := make([]string, 0, len(services))
+	types := make([]string, 0, len(services)+1)
+	var also []string
 	for _, svc := range services {
 		types = append(types, svc.resourceType)
+		also = append(also, svc.also...)
 	}
-	return types, nil
+	return append(types, also...), nil
 }
 
 // ListResources streams the live inventory of one OpenStack cloud.
@@ -291,13 +332,14 @@ func (a *openStack) ListResources(ctx context.Context, cfg map[string]any, since
 		for _, svc := range a.services(parsed, since, at, volumeClient) {
 			out := observer{
 				resourceType:   svc.resourceType,
+				also:           svc.also,
 				applicationKey: parsed.applicationKey,
 				yield:          yield,
 			}
 
 			// Building the client is what looks the service up in the catalog, so
 			// a cloud that publishes no endpoint for it fails here, and fails for
-			// this resource type alone.
+			// the resource types of this listing alone.
 			client, err := svc.newClient(provider, endpointOptions)
 			if err != nil {
 				if !out.fail(ctx, fmt.Errorf("building the service client: %w", err)) {
@@ -357,6 +399,68 @@ func (a *openStack) SizeNames(ctx context.Context, cfg map[string]any,
 		return nil, fmt.Errorf("listing the volume types: %w", err)
 	}
 	return names, nil
+}
+
+// TypeRules lists the bare-metal flavors of one OpenStack cloud, each as the
+// rule that an instance event naming it is one of a baremetal_server. Nova's
+// notifications carry the flavor's name and no extra specs, so the rules stored
+// from here are what the Reporting API tells the two apart by. A cloud that does
+// not set include_baremetal has none.
+//
+// A flavor listed without extra specs is one the credential may not read them
+// of: nova leaves the member out for it, and reports an empty object for a
+// flavor that has none. Reading it as an ordinary flavor would answer with an
+// empty list, which deletes the stored rules.
+//
+// No scope probe is sent: the framework calls this once ListResources of the
+// same run proved the scope.
+func (a *openStack) TypeRules(ctx context.Context, cfg map[string]any) ([]reconciliation.TypeRule, error) {
+	parsed, err := parseConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if !parsed.includeBaremetal {
+		return nil, nil
+	}
+
+	provider, endpointOptions, err := authenticate(ctx, parsed)
+	if err != nil {
+		return nil, err
+	}
+
+	client, err := openstack.NewComputeV2(provider, endpointOptions)
+	if err != nil {
+		return nil, fmt.Errorf("building the compute client: %w", err)
+	}
+	negotiated, err := utils.RequireMicroversion(ctx, *client, flavorExtraSpecsMicroversion)
+	if err != nil {
+		return nil, fmt.Errorf("negotiating the compute microversion %s: %w", flavorExtraSpecsMicroversion, err)
+	}
+
+	listed, err := allPages(ctx, flavors.ListDetail(&negotiated, flavors.ListOpts{AccessType: flavors.AllAccess}),
+		flavors.ExtractFlavors)
+	if err != nil {
+		return nil, fmt.Errorf("listing the flavors: %w", err)
+	}
+
+	var rules []reconciliation.TypeRule
+	for _, flavor := range listed {
+		if flavor.ExtraSpecs == nil {
+			return nil, fmt.Errorf("listing the flavors: nova reports the flavor %s without extra specs", flavor.Name)
+		}
+		if isBareMetal(flavor.ExtraSpecs) {
+			rules = append(rules, bareMetalRule(flavor.Name))
+		}
+	}
+	return rules, nil
+}
+
+// bareMetalRule is the rule that an instance event naming flavor is one of a
+// baremetal_server.
+func bareMetalRule(flavor string) reconciliation.TypeRule {
+	return reconciliation.TypeRule{
+		ResourceType: typeInstance, Member: "flavor", Value: flavor, Becomes: typeBareMetalServer,
+	}
 }
 
 // ListNetwork lists the floating IPs and the routers of one OpenStack cloud,
@@ -717,6 +821,9 @@ func probeAdminScope(ctx context.Context, provider *gophercloud.ProviderClient,
 // after every observation it builds from it.
 type observer struct {
 	resourceType string
+	// also names the further resource types the listing speaks for, as the
+	// service it belongs to states them.
+	also []string
 	// applicationKey is the configured metadata key, empty for a cloud that
 	// names none.
 	applicationKey string
@@ -736,17 +843,23 @@ func (o *observer) application(metadata map[string]string) *string {
 	return &value
 }
 
-// observe hands one resource to the stream and reports whether the consumer is
-// still reading.
+// observe hands one resource to the stream under the type the listing is named
+// for, and reports whether the consumer is still reading.
 func (o *observer) observe(resource reconciliation.ObservedResource) bool {
-	resource.ResourceType = o.resourceType
+	return o.observeAs(o.resourceType, resource)
+}
+
+// observeAs hands one resource to the stream under resourceType, which is one of
+// the types the listing speaks for.
+func (o *observer) observeAs(resourceType string, resource reconciliation.ObservedResource) bool {
+	resource.ResourceType = resourceType
 	return o.hand(resource, nil)
 }
 
-// fail reports that this resource type stayed incomplete. Whatever went wrong,
-// the consequence is the one thing an EnumerationError says: the missed-delete
-// pass leaves this type's rows alone, and the run carries on with the types
-// that finished.
+// fail reports that every resource type of this listing stayed incomplete.
+// Whatever went wrong, the consequence is the one thing an EnumerationError
+// says: the missed-delete pass leaves the rows of these types alone, and the run
+// carries on with the types that finished.
 //
 // A cancelled run is the one failure that is not attributable. It says nothing
 // about this resource type and nothing about the types after it, so the stream
@@ -762,8 +875,13 @@ func (o *observer) fail(ctx context.Context, err error) bool {
 		o.stopped = true
 		return false
 	}
-	return o.hand(reconciliation.ObservedResource{},
+	reading := o.hand(reconciliation.ObservedResource{},
 		&reconciliation.EnumerationError{ResourceType: o.resourceType, Err: err})
+	for _, resourceType := range o.also {
+		reading = o.hand(reconciliation.ObservedResource{},
+			&reconciliation.EnumerationError{ResourceType: resourceType, Err: err})
+	}
+	return reading
 }
 
 // hand is the one place this adapter's stream is written to.
@@ -809,19 +927,83 @@ func enumerate[T any](ctx context.Context, out *observer, pager pagination.Pager
 // operator retired still say what it is made of.
 const embeddedFlavorMicroversion = "2.47"
 
+// flavorExtraSpecsMicroversion is the compute microversion from which nova's
+// flavor listing carries extra specs. The flavor a server embeds carries them
+// from embeddedFlavorMicroversion on, and both listings are read at this one, so
+// that a nova either serves the detection whole or fails it
+// (https://docs.openstack.org/nova/latest/reference/api-microversion-history.html).
+//
+// Nova leaves the member out for a credential its policy does not show it to.
+// The flavor listing asks os_compute_api:os-flavor-extra-specs:index. The server
+// listing asks os_compute_api:servers:show:flavor-extra-specs from nova 25 on,
+// and the flavor listing's rule before, so a policy can show the one and hide
+// the other.
+const flavorExtraSpecsMicroversion = "2.61"
+
+// isBareMetal reports whether a flavor with these extra specs is scheduled to a
+// bare-metal node. The ironic guide has an operator request the node by its
+// resource class, which placement knows as resources:CUSTOM_<class>, and set the
+// ordinary classes to zero, because a node offers none
+// (https://docs.openstack.org/ironic/latest/install/configure-nova-flavors.html).
+// Both are asked for: a custom class alone also stands for a device a virtual
+// machine is given, and such a flavor still requests its vCPUs.
+func isBareMetal(extraSpecs map[string]string) bool {
+	if extraSpecs["resources:VCPU"] != "0" {
+		return false
+	}
+	for key, value := range extraSpecs {
+		if !strings.HasPrefix(key, "resources:CUSTOM_") {
+			continue
+		}
+		if amount, err := strconv.ParseUint(value, 10, 64); err == nil && amount > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// embeddedExtraSpecs reads the extra specs of the flavor nova embeds in a
+// server. The second return is false for a flavor without the member, which is
+// what nova answers a credential that may not read it. A value that is not a
+// string is one nova does not store, and is left out.
+func embeddedExtraSpecs(embedded map[string]any) (map[string]string, bool) {
+	reported, ok := embedded["extra_specs"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	extraSpecs := make(map[string]string, len(reported))
+	for key, value := range reported {
+		if text, ok := value.(string); ok {
+			extraSpecs[key] = text
+		}
+	}
+	return extraSpecs, true
+}
+
 // listInstances observes every project's instances, and the ones nova destroyed
 // within the window this run is responsible for. The flavor cache and the boot
 // image cache are built here rather than held by the adapter, which is what
 // bounds them to one run: a flavor the operator edited between two syncs is
 // read again by the next one.
+//
+// bareMetal has a server on a bare-metal flavor observed as a baremetal_server.
+// Nothing falls back then: a server that cannot be told from a bare-metal one,
+// observed as an instance, would move every bare-metal server to the other type
+// for one run. A nova that does not speak the microversion fails both types and
+// is asked for no server, and a server nova names no extra specs for fails them
+// once and is not observed.
 func (a *openStack) listInstances(ctx context.Context, client *gophercloud.ServiceClient,
 	out *observer, since *time.Time, at time.Time,
-	volumeClient func() (*gophercloud.ServiceClient, error),
+	volumeClient func() (*gophercloud.ServiceClient, error), bareMetal bool,
 ) bool {
-	// Negotiated rather than demanded: a nova too old for the microversion and an
-	// endpoint that publishes no range at all both answer the listing the way they
-	// always did, and the flavor cache below is what resolves a server that
-	// carries its flavor by id.
+	microversion := embeddedFlavorMicroversion
+	if bareMetal {
+		microversion = flavorExtraSpecsMicroversion
+	}
+	// Without bareMetal the version is negotiated rather than demanded: a nova too
+	// old for the microversion and an endpoint that publishes no range at all both
+	// answer the listing the way they always did, and the flavor cache below is
+	// what resolves a server that carries its flavor by id.
 	//
 	// Discovery is an HTTP request, so it fails for reasons that say nothing about
 	// the range nova speaks as well — a proxy answering 503, a reset connection —
@@ -831,18 +1013,48 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 	// reason is logged rather than dropped: the fallback is only complete while
 	// the cloud still publishes every flavor its instances run on, and an
 	// instance on a retired one is observed without a size after this.
-	if negotiated, err := utils.RequireMicroversion(ctx, *client, embeddedFlavorMicroversion); err == nil {
+	negotiated, err := utils.RequireMicroversion(ctx, *client, microversion)
+	switch {
+	case err == nil:
 		client = &negotiated
-	} else {
+	case bareMetal:
+		return out.fail(ctx, fmt.Errorf("negotiating the compute microversion %s that reports flavor extra specs: %w",
+			microversion, err))
+	default:
 		a.logger.Warn("reading the flavors from the catalog, because the compute microversion "+
 			"that embeds them could not be negotiated",
-			"microversion", embeddedFlavorMicroversion, "error", truncate(err.Error()))
+			"microversion", microversion, "error", truncate(err.Error()))
 	}
 
 	cache := flavorCache{client: client}
 	boot := bootImageCache{newClient: volumeClient}
+	var untold bool
 	live := enumerate(ctx, out, servers.List(client, servers.ListOpts{AllTenants: true}),
 		servers.ExtractServers, func(server servers.Server) bool {
+			resourceType := typeInstance
+			var rule *reconciliation.TypeRule
+			if bareMetal {
+				extraSpecs, told := embeddedExtraSpecs(server.Flavor)
+				if !told {
+					// One credential reads the extra specs of every flavor or of none,
+					// so the first server is the whole of the reason.
+					if untold {
+						return true
+					}
+					untold = true
+					return out.fail(ctx, fmt.Errorf("nova reports the server %s without flavor extra specs, "+
+						"so it cannot be told from a bare-metal server", server.ID))
+				}
+				if isBareMetal(extraSpecs) {
+					resourceType = typeBareMetalServer
+					// The server carries the rule itself, because nova lets an operator
+					// delete a flavor that servers still run on.
+					if flavor, ok := server.Flavor["original_name"].(string); ok {
+						carried := bareMetalRule(flavor)
+						rule = &carried
+					}
+				}
+			}
 			// A cloud that would not say what its flavors are still says which
 			// instances exist, so the failure is reported for the type and the
 			// instance is observed without the size nova did not describe.
@@ -858,7 +1070,12 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 					return false
 				}
 			}
-			return out.observe(reconciliation.ObservedResource{
+			// The type a bare-metal server is priced by is its flavor. It is set on
+			// the size that is left, so a server observed without one stays so.
+			if size != nil && resourceType == typeBareMetalServer {
+				size["type"] = size["flavor"]
+			}
+			return out.observeAs(resourceType, reconciliation.ObservedResource{
 				ResourceID:  server.ID,
 				ProjectID:   server.TenantID,
 				State:       osmap.VMState(server.VmState),
@@ -872,6 +1089,7 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 				ChangedAt:    changedAt(server.Updated, server.Created),
 				Unannounced:  unannounced,
 				Introduced:   instanceIntroduced,
+				TypeRule:     rule,
 			})
 		})
 	// Nova names the root device only from microversion 2.3 on, and only to a
@@ -901,7 +1119,7 @@ func (a *openStack) listInstances(ctx context.Context, client *gophercloud.Servi
 	if since == nil {
 		return true
 	}
-	return a.listDeletedInstances(ctx, client, out, *since, at)
+	return a.listDeletedInstances(ctx, client, out, *since, at, bareMetal)
 }
 
 // maxDeletedWindow is how far back a run asks nova for the servers it
@@ -917,14 +1135,18 @@ const maxDeletedWindow = 24 * time.Hour
 // and no later run corrects that, because the diff skips a row it already holds
 // as deleted (reconciliation/sync.go:524-534).
 //
-// A listing that fails here costs the instance type its completeness, even
+// A listing that fails here costs both server types their completeness, even
 // though the live listing succeeded. That is the point of it: the absence pass
 // must not book the same deletes at poll time in this run, and a failed run
 // does not move the bound the next one starts from
 // (reconciliation/sync.go:377-391), so the window is walked again and the real
 // instants still land.
+//
+// bareMetal has each server observed as an instance and as a baremetal_server.
+// Which of the two it was is what the projection knows: the diff books nothing
+// for the deletion of a resource it does not hold.
 func (a *openStack) listDeletedInstances(ctx context.Context, client *gophercloud.ServiceClient,
-	out *observer, since, at time.Time,
+	out *observer, since, at time.Time, bareMetal bool,
 ) bool {
 	// The floor is the one thing a run asks the cloud for that the instant the
 	// run is at decides rather than the database. Both clamps end at it, and both
@@ -996,10 +1218,11 @@ func (a *openStack) listDeletedInstances(ctx context.Context, client *gopherclou
 			// A deleted resource is reported by its key alone. What it was, how big
 			// it was and who owned it is what the projection row already holds
 			// (reconciliation/sync.go:468-491).
-			return out.observe(reconciliation.ObservedResource{
-				ResourceID: server.ID,
-				DeletedAt:  deletedAt,
-			})
+			gone := reconciliation.ObservedResource{ResourceID: server.ID, DeletedAt: deletedAt}
+			if bareMetal && !out.observeAs(typeBareMetalServer, gone) {
+				return false
+			}
+			return out.observe(gone)
 		})
 
 	// The third clamp is logged for the same reason the two window clamps are: a

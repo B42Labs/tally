@@ -1,0 +1,97 @@
+{
+  "flavors": [
+    {
+      "id": "3e7c1a95-2d48-4b6f-8017-5a9c3e1d7b02",
+      "name": "m1.tiny",
+      "ram": 1024,
+      "disk": 5,
+      "vcpus": 1,
+      "swap": "",
+      "rxtx_factor": 1.0,
+      "OS-FLV-EXT-DATA:ephemeral": 0,
+      "OS-FLV-DISABLED:disabled": false,
+      "os-flavor-access:is_public": true,
+      "description": null,
+      "extra_specs": {},
+      "links": [
+        {
+          "rel": "self",
+          "href": "https://openstack.invalid/compute/v2.1/flavors/3e7c1a95-2d48-4b6f-8017-5a9c3e1d7b02"
+        }
+      ]
+    },
+    {
+      "id": "6d1f8b20-3a57-4c9e-b2d4-7e0a5c3f1b68",
+      "name": "bm1.gpu",
+      "ram": 524288,
+      "disk": 960,
+      "vcpus": 64,
+      "swap": "",
+      "rxtx_factor": 1.0,
+      "OS-FLV-EXT-DATA:ephemeral": 0,
+      "OS-FLV-DISABLED:disabled": false,
+      "os-flavor-access:is_public": true,
+      "description": null,
+      "extra_specs": {
+        "resources:CUSTOM_BAREMETAL_GPU": "1",
+        "resources:VCPU": "0",
+        "resources:MEMORY_MB": "0",
+        "resources:DISK_GB": "0"
+      },
+      "links": [
+        {
+          "rel": "self",
+          "href": "https://openstack.invalid/compute/v2.1/flavors/6d1f8b20-3a57-4c9e-b2d4-7e0a5c3f1b68"
+        }
+      ]
+    },
+    {
+      "id": "8f3bad42-5c79-4ebf-94f6-9a2c7e513d8a",
+      "name": "g1.small",
+      "ram": 16384,
+      "disk": 40,
+      "vcpus": 4,
+      "swap": "",
+      "rxtx_factor": 1.0,
+      "OS-FLV-EXT-DATA:ephemeral": 0,
+      "OS-FLV-DISABLED:disabled": false,
+      "os-flavor-access:is_public": true,
+      "description": null,
+      "extra_specs": {
+        "resources:CUSTOM_GPU": "1",
+        "hw:cpu_policy": "dedicated"
+      },
+      "links": [
+        {
+          "rel": "self",
+          "href": "https://openstack.invalid/compute/v2.1/flavors/8f3bad42-5c79-4ebf-94f6-9a2c7e513d8a"
+        }
+      ]
+    },
+    {
+      "id": "7e2a9c31-4b68-4dae-83e5-8f1b6d402c79",
+      "name": "bm1.big",
+      "ram": 262144,
+      "disk": 480,
+      "vcpus": 32,
+      "swap": "",
+      "rxtx_factor": 1.0,
+      "OS-FLV-EXT-DATA:ephemeral": 0,
+      "OS-FLV-DISABLED:disabled": false,
+      "os-flavor-access:is_public": true,
+      "description": null,
+      "extra_specs": {
+        "resources:VCPU": "0",
+        "resources:MEMORY_MB": "0",
+        "resources:DISK_GB": "0",
+        "resources:CUSTOM_BAREMETAL_BIG": "1"
+      },
+      "links": [
+        {
+          "rel": "self",
+          "href": "https://openstack.invalid/compute/v2.1/flavors/7e2a9c31-4b68-4dae-83e5-8f1b6d402c79"
+        }
+      ]
+    }
+  ]
+}
