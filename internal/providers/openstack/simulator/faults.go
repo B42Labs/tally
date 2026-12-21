@@ -255,8 +255,12 @@ func applyStreamFaults(schedule Schedule, seed uint64, faults Faults, touched to
 
 // billableKey names the resource the oracle records a billable transition
 // under. Every transition a stream pass picks comes from Schedule.Billable, so
-// its type is in the table.
+// its type is in the table. A bare-metal server is announced with the types of
+// an instance, and its mark says what the oracle books it as.
 func billableKey(t Transition) resourceKey {
+	if t.bareMetal {
+		return resourceKey{resourceType: typeBareMetalServer, resourceID: t.ResourceID}
+	}
 	return resourceKey{resourceType: billableTypes[t.EventType].resourceType, resourceID: t.ResourceID}
 }
 

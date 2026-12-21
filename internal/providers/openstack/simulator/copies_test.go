@@ -1,12 +1,6 @@
 package simulator
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,9 +8,10 @@ import (
 )
 
 // billableDigest is the SHA-256 over the billable transitions of seed 1 over
-// July 2026 on testCloud that are not a volume snapshot, a volume backup or a
-// file share, one line per transition in schedule order. It was taken from the
-// generator as it stood before the snapshots and the backups joined the month.
+// July 2026 on testCloud that are not of a volume snapshot, a volume backup, a
+// file share or a bare-metal server, one line per transition in schedule order.
+// It was taken from the generator as it stood before the snapshots and the
+// backups joined the month.
 const billableDigest = "84657152d3bdaff0d08567410d117d0e91737b3316b70474c67c0b48f4fead01"
 
 // TestCopiesLeaveTheRestOfTheMonthAsItWas is the guard on the two streams the
@@ -25,26 +20,15 @@ const billableDigest = "84657152d3bdaff0d08567410d117d0e91737b3316b70474c67c0b48
 // existed, so a deployment that replays a month it already ingested gets the
 // same events and deduplicates them.
 func TestCopiesLeaveTheRestOfTheMonthAsItWas(t *testing.T) {
-	month, err := GenerateMonth(1, july2026, july2026.AddDate(0, 1, 0), testCloud, Faults{})
-	if err != nil {
-		t.Fatalf("GenerateMonth() error = %v, want nil", err)
-	}
-
-	digest := sha256.New()
 	copies := 0
-	for _, transition := range month.Schedule.Billable() {
+	got := billableDigestWithout(t, func(transition Transition) bool {
 		if transition.volumeCopy {
 			copies++
-			continue
 		}
-		if transition.share {
-			continue
-		}
-		_, _ = fmt.Fprintf(digest, "%s %s %s %s\n", transition.At.UTC().Format(time.RFC3339),
-			transition.EventType, transition.ResourceID, transition.MessageID)
-	}
+		return transition.volumeCopy || transition.share || transition.bareMetal
+	})
 
-	if got := hex.EncodeToString(digest.Sum(nil)); got != billableDigest {
+	if got != billableDigest {
 		t.Errorf("the billable month of seed 1 hashes to %s, want %s: an instant, a resource id, or "+
 			"a message id the collector books moved", got, billableDigest)
 	}
@@ -212,41 +196,11 @@ func TestTheFirstSnapshotGoesBeforeItsVolumeInEveryMonth(t *testing.T) {
 	}
 }
 
-// TestCopiesReachForNeitherTheShapeNorTheIdentifierStream is the guard on the
-// rule copies.go exists for, checked on the file the way the noise is: a draw
-// from the shape or the identifier stream moves the rest of the month, and
-// every other case here would still pass.
-func TestCopiesReachForNeitherTheShapeNorTheIdentifierStream(t *testing.T) {
-	const file = "copies.go"
-
-	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, filepath.Clean(file), nil, 0)
-	if err != nil {
-		t.Fatalf("parsing %s: %v", file, err)
-	}
-
-	draws := map[string]int{}
-	ast.Inspect(parsed, func(node ast.Node) bool {
-		selector, ok := node.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		switch name := selector.Sel.Name; name {
-		case "shape", "identifiers":
-			t.Errorf("%s reaches for %s, want the copies to draw from their own two streams",
-				fset.Position(selector.Pos()), name)
-		case "copyShape", "copyIDs":
-			draws[name]++
-		}
-		return true
-	})
-
-	for _, stream := range []string{"copyShape", "copyIDs"} {
-		if draws[stream] == 0 {
-			t.Errorf("%s takes nothing from %s, want the copies drawn from it: the case is looking "+
-				"at the wrong file or at the wrong name", file, stream)
-		}
-	}
+// TestCopiesReachForNoOtherStream is the guard on the rule copies.go exists for,
+// checked on the file the way the noise is: a draw from any stream but its own
+// two moves the rest of the month, and every other case here would still pass.
+func TestCopiesReachForNoOtherStream(t *testing.T) {
+	requireOwnStreams(t, "copies.go", "copyShape", "copyIDs")
 }
 
 // TestCopiesTakeTheirMessageIdsFromTheirOwnStream replays the copy identifier

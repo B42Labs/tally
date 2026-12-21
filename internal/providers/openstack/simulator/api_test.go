@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +109,12 @@ func oneResource(resourceType, id string, from, to time.Time, state string,
 // these tests read the dimensions of.
 func oneInstance(id string, from, to time.Time) OracleResource {
 	return oneResource(typeInstance, id, from, to, stateActive, instanceSizeOf(largeFlavor, ""))
+}
+
+// oneBareMetalServer is one bare-metal server that ran over a single interval.
+func oneBareMetalServer(id string, from, to time.Time) OracleResource {
+	return oneResource(typeBareMetalServer, id, from, to, stateActive,
+		bareMetalSizeOf(&instance{flavor: bareMetalFlavor, imageID: "image-01"}))
 }
 
 // resizedInstance is one instance that was resized inside the month: two
@@ -714,6 +721,36 @@ func TestFakeAPIServesTheInstancesDeletedInTheWindow(t *testing.T) {
 	}
 }
 
+// TestFakeAPIServesTheBareMetalServersDeletedInTheWindow holds the deleted
+// listing to the servers of both types. Nova keeps one table of deletions, and a
+// bare-metal server missing from it is a delete no sync would ever date.
+func TestFakeAPIServesTheBareMetalServersDeletedInTheWindow(t *testing.T) {
+	server, token := cloudServer(t, cloudDay(10),
+		oneInstance("instance", cloudDay(1), cloudDay(7)),
+		oneBareMetalServer("before-the-bound", cloudDay(1), cloudDay(3)),
+		oneBareMetalServer("inside", cloudDay(1), cloudDay(8)),
+		oneBareMetalServer("still-running", cloudDay(1), cloudTo))
+
+	status, body := askCloud(t, server, token, deletedSince(cloudDay(5)))
+	if status != http.StatusOK {
+		t.Fatalf("GET the deleted listing = %d, want %d (body %q)", status, http.StatusOK, body)
+	}
+	if got := servedIDs(t, body, "servers"); !slices.Equal(got, []string{"instance", "inside"}) {
+		t.Fatalf("the deleted listing answered with %v, want the instance and the bare-metal server "+
+			"deleted inside the window", got)
+	}
+	holdsMember(t, servedDocuments(t, body, "servers")[1], "OS-SRV-USG:terminated_at",
+		cloudDay(8).Format(fractionalLayout))
+
+	status, body = askCloud(t, server, token, serversPath)
+	if status != http.StatusOK {
+		t.Fatalf("GET %s = %d, want %d (body %q)", serversPath, status, http.StatusOK, body)
+	}
+	if got := servedIDs(t, body, "servers"); !slices.Equal(got, []string{"still-running"}) {
+		t.Errorf("the live listing answered with %v, want the server that is still running", got)
+	}
+}
+
 func TestFakeAPIRefusesAWindowItCannotRead(t *testing.T) {
 	server, token := cloudServer(t, cloudDay(10), oneInstance("web-01", cloudDay(1), cloudDay(5)))
 
@@ -925,6 +962,46 @@ func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 		holdsMember(t, document, "OS-EXT-SRV-ATTR:root_device_name", rootDeviceName)
 	})
 
+	t.Run("the extra specs that tell a bare-metal server from an instance", func(t *testing.T) {
+		mixed, token := cloudServer(t, cloudDay(10),
+			oneResource(typeInstance, "server-01", cloudDay(2), cloudTo, stateActive,
+				instanceSizeOf(largeFlavor, "image-01")),
+			oneBareMetalServer("server-03", cloudDay(2), cloudTo))
+
+		status, body := askCloud(t, mixed, token, serversPath)
+		if status != http.StatusOK {
+			t.Fatalf("GET %s = %d, want %d (body %q)", serversPath, status, http.StatusOK, body)
+		}
+		documents := servedDocuments(t, body, "servers")
+		if len(documents) != 2 {
+			t.Fatalf("the listing holds %d servers, want the instance and the bare-metal server", len(documents))
+		}
+
+		instance, server := documents[0], documents[1]
+		holdsMember(t, instance, "id", "server-01")
+		holdsMember(t, server, "id", "server-03")
+		holdsMember(t, server, "OS-EXT-STS:vm_state", "active")
+		for _, tc := range []struct {
+			document map[string]any
+			flavor   flavor
+			specs    map[string]any
+		}{
+			{document: instance, flavor: largeFlavor, specs: map[string]any{}},
+			{document: server, flavor: bareMetalFlavor, specs: bareMetalExtraSpecs()},
+		} {
+			embedded, ok := tc.document["flavor"].(map[string]any)
+			if !ok {
+				t.Fatalf("the server %v holds flavor = %#v, want the embedded object", tc.document["id"],
+					tc.document["flavor"])
+			}
+			holdsMember(t, embedded, "original_name", tc.flavor.name)
+			holdsMember(t, embedded, "vcpus", float64(tc.flavor.vcpus))
+			if got := embedded["extra_specs"]; !reflect.DeepEqual(got, tc.specs) {
+				t.Errorf("the server %v embeds extra_specs = %#v, want %#v", tc.document["id"], got, tc.specs)
+			}
+		}
+	})
+
 	t.Run("no image for a server whose size states none", func(t *testing.T) {
 		// A server booted from a volume, which nova reports with an empty image.
 		bootedFromVolume, token := cloudServer(t, cloudDay(10), oneInstance("server-02", cloudDay(2), cloudTo))
@@ -979,9 +1056,9 @@ func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 }
 
 // TestFakeAPIPublishesTheFlavorCatalogOfTheWorld covers the listing a reader
-// falls back to where it could not negotiate the microversion that embeds a
-// server's flavor. A flavor the catalog leaves out costs every instance running
-// on it its size.
+// learns the bare-metal flavors from, and falls back to where it could not
+// negotiate the microversion that embeds a server's flavor. A flavor the catalog
+// leaves out costs every server running on it its size.
 func TestFakeAPIPublishesTheFlavorCatalogOfTheWorld(t *testing.T) {
 	server, token := cloudServer(t, cloudDay(1))
 
@@ -995,10 +1072,15 @@ func TestFakeAPIPublishesTheFlavorCatalogOfTheWorld(t *testing.T) {
 		name, _ := document["name"].(string)
 		published[name] = document
 	}
-	for _, held := range append(slices.Clone(flavors), bootVolumeFlavor) {
+	catalog := slices.Concat(flavors, []flavor{bootVolumeFlavor, bareMetalFlavor})
+	if len(published) != len(catalog) {
+		t.Errorf("the catalog holds %d flavors, want the %d the servers of a month run on",
+			len(published), len(catalog))
+	}
+	for _, held := range catalog {
 		document, ok := published[held.name]
 		if !ok {
-			t.Errorf("the catalog holds no %s, which instances of the month run on", held.name)
+			t.Errorf("the catalog holds no %s, which servers of the month run on", held.name)
 			continue
 		}
 		holdsMember(t, document, "id", held.flavorID)
@@ -1006,6 +1088,28 @@ func TestFakeAPIPublishesTheFlavorCatalogOfTheWorld(t *testing.T) {
 		holdsMember(t, document, "ram", float64(held.memoryMB))
 		holdsMember(t, document, "disk", float64(held.rootGB))
 		holdsMember(t, document, "OS-FLV-EXT-DATA:ephemeral", float64(held.ephemeralGB))
+
+		want := map[string]any{}
+		if held.name == bareMetalFlavor.name {
+			want = bareMetalExtraSpecs()
+		}
+		if got := document["extra_specs"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("the flavor %s is listed with extra_specs = %#v, want %#v: the extra specs are what "+
+				"a reader tells a bare-metal flavor by", held.name, got, want)
+		}
+	}
+}
+
+// bareMetalExtraSpecs are the extra specs of the bare-metal flavor as a reader
+// decodes them: the four a deployment of ironic sets on such a flavor, which
+// name one custom resource class and zero out the three nova schedules a
+// virtual machine by.
+func bareMetalExtraSpecs() map[string]any {
+	return map[string]any{
+		"resources:CUSTOM_BAREMETAL_GPU": "1",
+		"resources:VCPU":                 "0",
+		"resources:MEMORY_MB":            "0",
+		"resources:DISK_GB":              "0",
 	}
 }
 
@@ -1054,19 +1158,23 @@ func TestNewCloudAPIRefusesAFlavorTheWorldDoesNotHold(t *testing.T) {
 	size := instanceSizeOf(largeFlavor, "")
 	size["flavor"] = "m1.nano"
 
-	_, err := NewCloudAPI(NewClock(cloudFrom, 0, time.Now), Oracle{
-		Cloud: "os-sim", PeriodFrom: cloudFrom, PeriodTo: cloudTo,
-		Resources: []OracleResource{
-			oneResource(typeInstance, "web-01", cloudDay(1), cloudTo, stateActive, size),
-		},
-	}, nil)
-	if err == nil {
-		t.Fatal("NewCloudAPI() error = nil, want the flavor refused: a server served without " +
-			"its dimensions is observed sizeless")
-	}
-	want := `the oracle names the flavor "m1.nano" that the world does not hold`
-	if err.Error() != want {
-		t.Errorf("NewCloudAPI() error = %q, want %q", err, want)
+	for _, resourceType := range []string{typeInstance, typeBareMetalServer} {
+		t.Run(resourceType, func(t *testing.T) {
+			_, err := NewCloudAPI(NewClock(cloudFrom, 0, time.Now), Oracle{
+				Cloud: "os-sim", PeriodFrom: cloudFrom, PeriodTo: cloudTo,
+				Resources: []OracleResource{
+					oneResource(resourceType, "web-01", cloudDay(1), cloudTo, stateActive, size),
+				},
+			}, nil)
+			if err == nil {
+				t.Fatal("NewCloudAPI() error = nil, want the flavor refused: a server served without " +
+					"its dimensions is observed sizeless")
+			}
+			want := `the oracle names the flavor "m1.nano" that the world does not hold`
+			if err.Error() != want {
+				t.Errorf("NewCloudAPI() error = %q, want %q", err, want)
+			}
+		})
 	}
 }
 

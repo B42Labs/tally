@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,17 +93,22 @@ const (
 
 // The resource types the oracle books its resources under, which are also the
 // ones the reconciliation adapter enumerates. Each listing serves exactly one
-// of them.
+// of them, except nova's, which serves the instances and the bare-metal servers.
 const (
-	typeInstance       = "instance"
-	typeVolume         = "volume"
-	typeFloatingIP     = "floating_ip"
-	typeImage          = "image"
-	typeLoadBalancer   = "loadbalancer"
-	typeVolumeSnapshot = "volume_snapshot"
-	typeVolumeBackup   = "volume_backup"
-	typeShare          = "share"
+	typeInstance        = "instance"
+	typeBareMetalServer = "baremetal_server"
+	typeVolume          = "volume"
+	typeFloatingIP      = "floating_ip"
+	typeImage           = "image"
+	typeLoadBalancer    = "loadbalancer"
+	typeVolumeSnapshot  = "volume_snapshot"
+	typeVolumeBackup    = "volume_backup"
+	typeShare           = "share"
 )
+
+// serverTypes are the resource types nova's two server listings serve, in the
+// order they serve them.
+var serverTypes = []string{typeInstance, typeBareMetalServer}
 
 // The timestamp layouts the services write. Nova's created and glance's
 // created_at carry the zone the way RFC 3339 does; nova's usage extension and
@@ -215,7 +221,7 @@ type cloudAPI struct {
 // schedule of the same month. A nil schedule serves a cloud without either, and
 // every address unbound.
 //
-// It fails on an oracle whose instances name a flavor this world does not hold.
+// It fails on an oracle whose servers name a flavor this world does not hold.
 // That oracle was written by another build, and a server served without the
 // dimensions of its flavor would be observed sizeless: the sync would book a
 // correction for a resource nobody changed.
@@ -229,7 +235,7 @@ func NewCloudAPI(clock *Clock, oracle Oracle, schedule Schedule) (http.Handler, 
 	}
 	for _, resource := range oracle.Resources {
 		api.byType[resource.ResourceType] = append(api.byType[resource.ResourceType], resource)
-		if resource.ResourceType != typeInstance {
+		if !slices.Contains(serverTypes, resource.ResourceType) {
 			continue
 		}
 		for _, interval := range resource.Intervals {
@@ -401,7 +407,12 @@ func (a *cloudAPI) serveServers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeListing(w, "servers", a.documents(typeInstance, a.effective(), a.serverDocument))
+	at := a.effective()
+	documents := []map[string]any{}
+	for _, resourceType := range serverTypes {
+		documents = append(documents, a.documents(resourceType, at, a.serverDocument)...)
+	}
+	writeListing(w, "servers", documents)
 }
 
 // serveImages answers both listings glance publishes at one path. The hidden
@@ -430,15 +441,15 @@ func (a *cloudAPI) serveShares(w http.ResponseWriter, r *http.Request) {
 	writeListing(w, "shares", a.documents(typeShare, a.effective(), shareDocument))
 }
 
-// serveFlavors answers the flavor catalog of the world. A client reads it only
-// where it could not negotiate the microversion that embeds a server's flavor,
-// and the five are the ones every simulated instance runs on.
+// serveFlavors answers the flavor catalog of the world: the five flavors every
+// simulated instance runs on and the one the bare-metal servers do. A client
+// reads it to learn which flavors are bare-metal ones, and where it could not
+// negotiate the microversion that embeds a server's flavor.
 func serveFlavors(w http.ResponseWriter, _ *http.Request) {
-	documents := make([]map[string]any, 0, len(flavors)+1)
-	for _, held := range flavors {
+	documents := make([]map[string]any, 0, len(allFlavors))
+	for _, held := range allFlavors {
 		documents = append(documents, flavorDocument(held))
 	}
-	documents = append(documents, flavorDocument(bootVolumeFlavor))
 	writeListing(w, "flavors", documents)
 }
 
@@ -483,19 +494,20 @@ func (a *cloudAPI) documents(resourceType string, at time.Time,
 	return documents
 }
 
-// deletedServers are the instances the month destroyed inside the window
+// deletedServers are the servers the month destroyed inside the window
 // (since, at]: strictly after the bound the run carries, and no later than the
-// instant the listing is answered at. An instance deleted at the bound itself
-// was reported by the run that set it.
+// instant the listing is answered at. A server deleted at the bound itself was
+// reported by the run that set it.
 func (a *cloudAPI) deletedServers(at, since time.Time) []map[string]any {
-	held := a.byType[typeInstance]
-	documents := make([]map[string]any, 0, len(held))
-	for _, resource := range held {
-		gone, ok := deletedAt(resource, at, a.periodTo)
-		if !ok || !gone.After(since) {
-			continue
+	documents := []map[string]any{}
+	for _, resourceType := range serverTypes {
+		for _, resource := range a.byType[resourceType] {
+			gone, ok := deletedAt(resource, at, a.periodTo)
+			if !ok || !gone.After(since) {
+				continue
+			}
+			documents = append(documents, a.deletedServer(resource, gone))
 		}
-		documents = append(documents, a.deletedServer(resource, gone))
 	}
 	return documents
 }
@@ -537,9 +549,10 @@ func deletedAt(resource OracleResource, at, periodTo time.Time) (time.Time, bool
 
 // serverDocument is one live server as nova reports it. The state is the raw
 // vm_state the collector's mapping normalizes, and the flavor is embedded the
-// way microversion 2.47 reports it: the reader negotiates that microversion, so
-// a server without the embedded flavor would send it to the catalog for
-// something it already has.
+// way microversion 2.47 reports it: the reader negotiates that microversion or
+// a later one, so a server without the embedded flavor would send it to the
+// catalog for something it already has. The extra specs of that flavor are what
+// tells a bare-metal server from an instance; nothing else of the two differs.
 //
 // The created instant comes from the first interval rather than from the one
 // the server is in now: a resize opens an interval of its own, and a server
@@ -587,7 +600,7 @@ func (a *cloudAPI) serverDocument(resource OracleResource, interval OracleInterv
 			"swap":          0,
 			"disabled":      false,
 			"is_public":     true,
-			"extra_specs":   map[string]any{},
+			"extra_specs":   extraSpecsDocument(held),
 		},
 		"image":           image,
 		"addresses":       map[string]any{},
@@ -609,9 +622,20 @@ func (a *cloudAPI) deletedServer(resource OracleResource, gone time.Time) map[st
 	return document
 }
 
+// extraSpecsDocument is the extra specs of a flavor as nova reports them to a
+// credential that may read them: an empty object for a flavor without any.
+// Nova leaves the member out for a credential that may not, which is what a null
+// would read as.
+func extraSpecsDocument(held flavor) map[string]string {
+	if held.extraSpecs == nil {
+		return map[string]string{}
+	}
+	return held.extraSpecs
+}
+
 // flavorDocument is one flavor as nova's catalog reports it: the memory in
 // mebibytes and the two disks apart, which is the form the reader converts and
-// sums itself.
+// sums itself, and the extra specs microversion 2.61 adds.
 func flavorDocument(held flavor) map[string]any {
 	return map[string]any{
 		"id":                         held.flavorID,
@@ -625,6 +649,7 @@ func flavorDocument(held flavor) map[string]any {
 		"OS-FLV-DISABLED:disabled":   false,
 		"os-flavor-access:is_public": true,
 		"description":                nil,
+		"extra_specs":                extraSpecsDocument(held),
 	}
 }
 

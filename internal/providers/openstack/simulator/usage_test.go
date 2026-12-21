@@ -206,11 +206,12 @@ func TestUsageRefusesAnActiveInstanceWithoutASize(t *testing.T) {
 // notifications.jsonl. All three were taken from the generator before the usage
 // samples joined the month. The file shares joined it later and added
 // themselves to the last two, which renumbered the noise after the first
-// share's .start and changed nothing else, so those two were taken again then.
+// share's .start and changed nothing else, so those two were taken again then,
+// and once more when the bare-metal servers joined it the same way.
 const (
 	trafficDigest       = "668c90f8f352a0ea173a67da66d552c284407afd74845bf57c52039cf68eed4f"
-	oracleDigest        = "e528af8d4264df08da6d248017078b94227ed10a13cccaf0add072de2fddd570"
-	notificationsDigest = "80af5e09fa74810bfa722ef692a2c78e66d6206cbad90ee652a73f4ebdabd7ae"
+	oracleDigest        = "3341f73893d177745b0af48dccf8e53149a8647c92f970025902c0bc4ff62c33"
+	notificationsDigest = "e55cf657f52f81a2d21b0648a26e2345bf917ad5a5461b427573773320c4c112"
 )
 
 // TestUsageLeavesTheMonthUnchanged is the guard on the billed half of a month.

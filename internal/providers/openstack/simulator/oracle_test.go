@@ -162,7 +162,9 @@ func TestOracleAgreesWithTheMapping(t *testing.T) {
 }
 
 // holdFactAgainstEvent holds one fact against the event the collector's mapping
-// makes of the same transition.
+// makes of the same transition. A fact about a bare-metal server states a type
+// member the mapping cannot, since the notification says nothing of it, and every
+// other member is the mapping's.
 func holdFactAgainstEvent(t *testing.T, f fact, mapped event.Event) {
 	t.Helper()
 
@@ -193,12 +195,21 @@ func holdFactAgainstEvent(t *testing.T, f fact, mapped event.Event) {
 	if mapped.Payload.Size == nil {
 		return
 	}
-	if len(f.effect.size) != len(mapped.Payload.Size) {
+	size := f.effect.size
+	if typedByReconciliation(f.resourceType) {
+		if size["type"] != size["flavor"] {
+			t.Errorf("%s of a %s books type %v, want the name of its flavor, %v", f.eventType,
+				f.resourceType, size["type"], size["flavor"])
+		}
+		size = maps.Clone(size)
+		delete(size, "type")
+	}
+	if len(size) != len(mapped.Payload.Size) {
 		t.Errorf("%s books the size %v, want the members of the mapping's %v", f.eventType,
-			f.effect.size, mapped.Payload.Size)
+			size, mapped.Payload.Size)
 		return
 	}
-	for member, value := range f.effect.size {
+	for member, value := range size {
 		want, ok := mapped.Payload.Size[member]
 		if !ok {
 			t.Errorf("%s books the size member %q, which the mapping's size does not hold", f.eventType, member)
@@ -252,9 +263,11 @@ func holdMemberAgainst(t *testing.T, eventType, member string, booked, want any,
 // whole and cuts it at the month's first instant, which is where the oracle's
 // clip puts a resource the month inherited too.
 //
-// A load balancer is the exception: the bus books the zero counts of its create
-// over its whole life, because no notification names its listeners and pools,
-// so it is held against the engine the way asTheBusBooksIt states it.
+// A load balancer and a bare-metal server are the exceptions. The bus books the
+// zero counts of a balancer's create over its whole life, because no
+// notification names its listeners and pools, and it books a bare-metal server
+// as an instance, because no notification tells the two apart. Both are held
+// against the engine the way asTheBusBooksIt states them.
 func TestOracleAgreesWithTheEngineFold(t *testing.T) {
 	to := july2026.AddDate(0, 1, 0)
 
@@ -301,17 +314,27 @@ func TestOracleAgreesWithTheEngineFold(t *testing.T) {
 					metered[key] = drafts
 				}
 
+				// The oracle is keyed the way the bus keys a resource, which is what
+				// the history above is keyed by.
 				stated := make(map[resourceKey]OracleResource, len(month.Oracle.Resources))
-				split := false
+				split, retyped := false, false
 				for _, resource := range month.Oracle.Resources {
-					stated[resourceKey{resourceType: resource.ResourceType, resourceID: resource.ResourceID}] = resource
+					booked := asTheBusBooksIt(resource)
+					stated[resourceKey{resourceType: booked.ResourceType, resourceID: booked.ResourceID}] = booked
 					if sizedByReconciliation(resource.ResourceType) && len(resource.Intervals) > 1 {
 						split = true
+					}
+					if booked.ResourceType != resource.ResourceType {
+						retyped = true
 					}
 				}
 				if !split {
 					t.Fatalf("the oracle states no load balancer over more than one interval, want one " +
 						"its listeners split: asTheBusBooksIt would otherwise pass by merging nothing")
+				}
+				if !retyped {
+					t.Fatalf("the oracle states no bare-metal server, want the two of every classic " +
+						"project: asTheBusBooksIt would otherwise pass by re-typing nothing")
 				}
 
 				for key, drafts := range metered {
@@ -321,7 +344,7 @@ func TestOracleAgreesWithTheEngineFold(t *testing.T) {
 							key.resourceType, key.resourceID, len(drafts))
 						continue
 					}
-					holdIntervalsAgainstDrafts(t, asTheBusBooksIt(resource), drafts)
+					holdIntervalsAgainstDrafts(t, resource, drafts)
 				}
 				for key := range stated {
 					if _, ok := metered[key]; !ok {
@@ -335,11 +358,23 @@ func TestOracleAgreesWithTheEngineFold(t *testing.T) {
 }
 
 // asTheBusBooksIt returns a resource the way the bus alone books it. A type
+// typedByReconciliation names is booked as an instance, with the size an
+// instance has: every member of the oracle's but the type. A type
 // sizedByReconciliation names is booked at the zero counts of its create for as
 // long as it lives, so the intervals the oracle splits at a change of its counts
 // are one interval to the engine. Every other resource comes back unchanged, and
 // the oracle's own intervals are never written to.
 func asTheBusBooksIt(resource OracleResource) OracleResource {
+	if typedByReconciliation(resource.ResourceType) {
+		resource.ResourceType = typeInstance
+		resource.Intervals = slices.Clone(resource.Intervals)
+		for i := range resource.Intervals {
+			size := maps.Clone(resource.Intervals[i].Size)
+			delete(size, "type")
+			resource.Intervals[i].Size = size
+		}
+		return resource
+	}
 	if !sizedByReconciliation(resource.ResourceType) {
 		return resource
 	}
@@ -883,7 +918,7 @@ func TestBuildOracleRefusesTwoFactsAtOneInstant(t *testing.T) {
 func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 	// surface is the format the lists below are stated for. A change to any of
 	// them raises this number and oracleFormat with it.
-	const surface = 8
+	const surface = 9
 
 	if oracleFormat != surface {
 		t.Fatalf("oracleFormat = %d and the surface below is stated for format %d, want the two "+
@@ -946,6 +981,11 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 			{
 				resourceType: "instance", size: instanceSizeOf(flavors[0], "image-01"),
 				want: []string{"disk_gb", "flavor", "image_id", "ram_gb", "vcpus"},
+			},
+			{
+				resourceType: "baremetal_server",
+				size:         bareMetalSizeOf(&instance{flavor: bareMetalFlavor, imageID: "image-01"}),
+				want:         []string{"disk_gb", "flavor", "image_id", "ram_gb", "type", "vcpus"},
 			},
 			{resourceType: "volume", size: volumeSizeOf(&volume{}), want: []string{"size_gb", "type"}},
 			{
@@ -1036,7 +1076,7 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 // emptyOracleDocument is an oracle of a month that states no resource, written
 // out by hand because buildOracle only folds one from a ledger the generator
 // never produces.
-const emptyOracleDocument = `{"format":8,"cloud":"os-test","seed":1,` +
+const emptyOracleDocument = `{"format":9,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z",` +
 	`"period_to":"2026-08-01T00:00:00Z","resources":[],"counts":[],"faults":[],"traffic":[]}`
 
@@ -1047,7 +1087,7 @@ const emptyOracleDocument = `{"format":8,"cloud":"os-test","seed":1,` +
 const oracleIntervalDocument = `{"from":"2026-07-01T00:00:00Z","to":"2026-07-02T00:00:00Z",` +
 	`"state":"available","project_id":"p1","size":{"size_gb":50}}`
 
-const completeOracleDocument = `{"format":8,"cloud":"os-test","seed":1,` +
+const completeOracleDocument = `{"format":9,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z",` +
 	`"resources":[{"resource_type":"volume","resource_id":"v","workload":"classic",` +
 	`"intervals":[` + oracleIntervalDocument + `],"faults":[]}],"counts":[],"faults":[],` +
@@ -1256,11 +1296,11 @@ func TestReadOracleRefusesWhatIsNotAnOracle(t *testing.T) {
 	})
 
 	t.Run("an oracle written to another format", func(t *testing.T) {
-		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":8`, `"format":7`, 1))
+		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":9`, `"format":8`, 1))
 
 		_, err := ReadOracle(path)
 
-		want := fmt.Sprintf("%s states format 7 and this build writes format %d", path, oracleFormat)
+		want := fmt.Sprintf("%s states format 8 and this build writes format %d", path, oracleFormat)
 		if err == nil || err.Error() != want {
 			t.Fatalf("ReadOracle() error = %v, want %q", err, want)
 		}

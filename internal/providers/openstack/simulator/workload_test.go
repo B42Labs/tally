@@ -2,8 +2,14 @@ package simulator
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math/rand/v2"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -114,13 +120,72 @@ func buildMonth(t *testing.T, seed uint64) *generator {
 
 	g := newGenerator(shape, identifiers, noiseIdentifiers(seed, testCloud, july2026),
 		july2026, july2026.AddDate(0, 1, 0), testCloud)
-	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
-	g.copyIDs = copyIdentifiers(seed, testCloud, july2026)
-	g.shareShape = rand.New(rand.NewPCG(seed, shareShapeStream))
-	g.shareIDs = shareIdentifiers(seed, testCloud, july2026)
+	g.seedStreams(seed, testCloud, july2026)
 	g.run()
 	slices.SortStableFunc(g.schedule, func(a, b Transition) int { return a.At.Compare(b.At) })
 	return g
+}
+
+// billableDigestWithout is the SHA-256 over the billable transitions of seed 1
+// over July 2026 on testCloud that skip does not leave out, one line per
+// transition in schedule order.
+func billableDigestWithout(t *testing.T, skip func(Transition) bool) string {
+	t.Helper()
+
+	month, err := GenerateMonth(1, july2026, july2026.AddDate(0, 1, 0), testCloud, Faults{})
+	if err != nil {
+		t.Fatalf("GenerateMonth() error = %v, want nil", err)
+	}
+
+	digest := sha256.New()
+	for _, transition := range month.Schedule.Billable() {
+		if skip(transition) {
+			continue
+		}
+		_, _ = fmt.Fprintf(digest, "%s %s %s %s\n", transition.At.UTC().Format(time.RFC3339),
+			transition.EventType, transition.ResourceID, transition.MessageID)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// requireOwnStreams fails the test when the source file reads a shape or an
+// identifier stream of the generator that is not in own, and when it reads one of
+// own nowhere.
+func requireOwnStreams(t *testing.T, file string, own ...string) {
+	t.Helper()
+
+	streams := []string{
+		"shape", "identifiers", "copyShape", "copyIDs", "shareShape", "shareIDs", "bareMetalShape", "bareMetalIDs",
+	}
+	fset := token.NewFileSet()
+	parsed, err := parser.ParseFile(fset, filepath.Clean(file), nil, 0)
+	if err != nil {
+		t.Fatalf("parsing %s: %v", file, err)
+	}
+
+	draws := map[string]int{}
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		selector, ok := node.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		name := selector.Sel.Name
+		switch {
+		case slices.Contains(own, name):
+			draws[name]++
+		case slices.Contains(streams, name):
+			t.Errorf("%s reaches for %s, want the file to draw from %v alone",
+				fset.Position(selector.Pos()), name, own)
+		}
+		return true
+	})
+
+	for _, stream := range own {
+		if draws[stream] == 0 {
+			t.Errorf("%s never draws from %s, want its own two streams in it: the case is looking at "+
+				"the wrong file or at the wrong name", file, stream)
+		}
+	}
 }
 
 // shootNamed returns the shoot of that name, whichever project holds it.
@@ -234,10 +299,10 @@ func TestJulyRendersTheDocumentedTotals(t *testing.T) {
 	for _, transition := range schedule {
 		types[transition.EventType] = struct{}{}
 	}
-	if got, want := len(schedule), 15807; got != want {
+	if got, want := len(schedule), 15975; got != want {
 		t.Errorf("the month renders %d notifications, want %d", got, want)
 	}
-	if got, want := len(schedule.Billable()), 2234; got != want {
+	if got, want := len(schedule.Billable()), 2249; got != want {
 		t.Errorf("the month books %d notifications, want %d", got, want)
 	}
 	if got, want := len(types), 103; got != want {
@@ -569,10 +634,13 @@ func TestMissingCreateDropsWhatLiesBeforeTheMonth(t *testing.T) {
 		}
 		for project := range classic {
 			key := countKey{projectID: project, eventType: "compute.instance.create.end"}
-			want := instancesPerProject - missing[project]
+			// The two bare-metal servers of a project are announced under the same
+			// type, and no switch puts one before the month.
+			servers := instancesPerProject + 2
+			want := servers - missing[project]
 			if got := counts[key]; got != want {
 				t.Errorf("project %s is expected to record %d server creates, want the %d of its %d "+
-					"servers whose create the bus carried", project, got, want, instancesPerProject)
+					"servers whose create the bus carried", project, got, want, servers)
 			}
 		}
 	})

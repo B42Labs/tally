@@ -1,12 +1,7 @@
 package simulator
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,10 +9,10 @@ import (
 )
 
 // billableDigestBeforeShares is the SHA-256 over the billable transitions of
-// seed 1 over July 2026 on testCloud that are not a file share, one line per
-// transition in schedule order. It was taken from the generator as it stood
-// before the shares joined the month, so it holds the snapshots and the backups
-// that billableDigest leaves out.
+// seed 1 over July 2026 on testCloud that are not of a file share or a
+// bare-metal server, one line per transition in schedule order. It was taken
+// from the generator as it stood before the shares joined the month, so it holds
+// the snapshots and the backups that billableDigest leaves out.
 const billableDigestBeforeShares = "319e2468c00b4571be5307f1efa638cfe3e434c59ffd2c1b084b110a0eaaaef6"
 
 // TestSharesLeaveTheRestOfTheMonthAsItWas is the guard on every stream the
@@ -26,23 +21,15 @@ const billableDigestBeforeShares = "319e2468c00b4571be5307f1efa638cfe3e434c59ffd
 // included, is the one it booked before, so a deployment that replays a month
 // it already ingested gets the same events and deduplicates them.
 func TestSharesLeaveTheRestOfTheMonthAsItWas(t *testing.T) {
-	month, err := GenerateMonth(1, july2026, july2026.AddDate(0, 1, 0), testCloud, Faults{})
-	if err != nil {
-		t.Fatalf("GenerateMonth() error = %v, want nil", err)
-	}
-
-	digest := sha256.New()
 	shares := 0
-	for _, transition := range month.Schedule.Billable() {
+	got := billableDigestWithout(t, func(transition Transition) bool {
 		if transition.share {
 			shares++
-			continue
 		}
-		_, _ = fmt.Fprintf(digest, "%s %s %s %s\n", transition.At.UTC().Format(time.RFC3339),
-			transition.EventType, transition.ResourceID, transition.MessageID)
-	}
+		return transition.share || transition.bareMetal
+	})
 
-	if got := hex.EncodeToString(digest.Sum(nil)); got != billableDigestBeforeShares {
+	if got != billableDigestBeforeShares {
 		t.Errorf("the billable month of seed 1 hashes to %s, want %s: an instant, a resource id, or "+
 			"a message id the collector books moved", got, billableDigestBeforeShares)
 	}
@@ -244,36 +231,7 @@ func payloadName(transition Transition) string {
 // identifier or a copy stream moves the rest of the month, and every other case
 // here would still pass.
 func TestSharesReachForNoOtherStream(t *testing.T) {
-	const file = "shares.go"
-
-	fset := token.NewFileSet()
-	parsed, err := parser.ParseFile(fset, filepath.Clean(file), nil, 0)
-	if err != nil {
-		t.Fatalf("parsing %s: %v", file, err)
-	}
-
-	draws := map[string]int{}
-	ast.Inspect(parsed, func(node ast.Node) bool {
-		selector, ok := node.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		switch name := selector.Sel.Name; name {
-		case "shape", "identifiers", "copyShape", "copyIDs":
-			t.Errorf("%s reaches for %s, want the shares to draw from their own two streams",
-				fset.Position(selector.Pos()), name)
-		case "shareShape", "shareIDs":
-			draws[name]++
-		}
-		return true
-	})
-
-	for _, stream := range []string{"shareShape", "shareIDs"} {
-		if draws[stream] == 0 {
-			t.Errorf("%s takes nothing from %s, want the shares drawn from it: the case is looking "+
-				"at the wrong file or at the wrong name", file, stream)
-		}
-	}
+	requireOwnStreams(t, "shares.go", "shareShape", "shareIDs")
 }
 
 // TestSharesTakeTheirMessageIdsFromTheirOwnStream replays the share identifier
