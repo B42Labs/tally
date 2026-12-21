@@ -145,13 +145,15 @@ The synthetic events a reconciliation run emits are typed `sync.create`,
 
 `payload.size` is validated against the JSON Schema the resource type registry
 holds for the pair `(platform, resource_type)`, whenever the payload carries a
-size. Seven pairs ride the migration chain, so every database the chain reaches
+size. Eight pairs ride the migration chain, so every database the chain reaches
 knows them without an operator registering anything: four in
 [`migrations/reporting/0002_seed_resource_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0002_seed_resource_types.sql),
 the load balancer in
 [`migrations/reporting/0006_seed_loadbalancer_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0006_seed_loadbalancer_type.sql),
-and the snapshots and the backups of a volume in
-[`migrations/reporting/0013_seed_volume_copy_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0013_seed_volume_copy_types.sql).
+the snapshots and the backups of a volume in
+[`migrations/reporting/0013_seed_volume_copy_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0013_seed_volume_copy_types.sql),
+and the file share in
+[`migrations/reporting/0019_seed_share_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0019_seed_share_type.sql).
 
 | Resource type | Required members | Optional members |
 | --- | --- | --- |
@@ -162,15 +164,18 @@ and the snapshots and the backups of a volume in
 | `loadbalancer` | `listeners`, `pools` | none |
 | `volume_snapshot` | `size_gb` | none |
 | `volume_backup` | `size_gb`, `type` | none |
+| `share` | `size_gb` | `type` |
 
-All seven are registered under the platform `openstack`, and all seven admit
+All eight are registered under the platform `openstack`, and all eight admit
 further members, so a size that carries more than the schema names is accepted.
-The optional members are the ones the schemas do not name and the OpenStack
-side books when it can read them, each a non-empty string. `image_id` is the
+The optional members are the ones the schemas do not require and the OpenStack
+side books when it can read them, each a non-empty string. The share's schema
+names `type` and holds it to a string, and the others name none of theirs. `image_id` is the
 image an instance runs, which the collector reads out of `image_ref_url` and a
 sync reads off the server or off its root volume. `name` is the name of an
 image, and `os_distro` and `os_version` are the glance properties that name its
-release. The [notification mapping](/reference/formats/notification-mapping#size-builders)
+release. `type` is the name of a share's share type, which a manila before
+2023.2 does not announce. The [notification mapping](/reference/formats/notification-mapping#size-builders)
 states where the collector reads each of them, and
 [how reconciliation observes a cloud](/explanation/how-reconciliation-observes-a-cloud)
 where a sync does.

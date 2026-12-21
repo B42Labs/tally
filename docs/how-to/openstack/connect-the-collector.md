@@ -22,8 +22,8 @@ Reporting API. What the collector guarantees between those two ends is in
   takes `TALLY_OSC_QUEUE_TYPE=classic`, which
   [choose the queue type](/how-to/openstack/connect-the-collector#choose-the-queue-type)
   covers.
-- Access to the configuration files of nova, neutron, cinder, glance and
-  octavia, and permission to restart them.
+- Access to the configuration files of nova, neutron, cinder, glance,
+  octavia and manila, and permission to restart them.
 - A shell that may run
   [`tally-reporting-admin`](/reference/command-line/tally-reporting-admin)
   against the reporting database, for the ingest credential this cloud reports
@@ -46,8 +46,8 @@ Reporting API. What the collector guarantees between those two ends is in
 
 1. Set nova to the unversioned notification format and to notifying on
    `vm_state` changes, and set the notification driver on nova, neutron,
-   cinder, glance and octavia. The first block belongs to nova alone, the
-   second to all five:
+   cinder, glance, octavia and manila. The first block belongs to nova alone,
+   the second to all six:
 
    ```ini
    [DEFAULT]
@@ -56,7 +56,7 @@ Reporting API. What the collector guarantees between those two ends is in
    notify_on_state_change = vm_state
 
    [oslo_messaging_notifications]
-   # nova, neutron, cinder, glance, and octavia
+   # nova, neutron, cinder, glance, octavia, and manila
    driver = messagingv2
    ```
 
@@ -68,8 +68,8 @@ Reporting API. What the collector guarantees between those two ends is in
    back:
 
    ```sh
-   systemctl restart nova-api nova-compute neutron-server cinder-api glance-api octavia-api
-   systemctl is-active nova-api nova-compute neutron-server cinder-api glance-api octavia-api
+   systemctl restart nova-api nova-compute neutron-server cinder-api glance-api octavia-api manila-share
+   systemctl is-active nova-api nova-compute neutron-server cinder-api glance-api octavia-api manila-share
    ```
 
    ```text
@@ -79,7 +79,12 @@ Reporting API. What the collector guarantees between those two ends is in
    active
    active
    active
+   active
    ```
+
+   `manila-share` is the manila service that sends the notifications of a
+   share. A cloud without manila leaves it out here and in the sections
+   below.
 
 ## Enable notifications on a Kolla deployment
 
@@ -89,7 +94,7 @@ notification topics is enabled, and it enables the `notifications` topic for
 Ceilometer alone. On such a deployment these steps take the place of the
 section above.
 
-1. Enable the `notifications` topic of the five services in the Kolla
+1. Enable the `notifications` topic of the six services in the Kolla
    configuration, which is `/etc/kolla/globals.yml`, or
    `environments/kolla/configuration.yml` on OSISM:
 
@@ -107,6 +112,9 @@ section above.
      - name: notifications
        enabled: true
    octavia_notification_topics:
+     - name: notifications
+       enabled: true
+   manila_notification_topics:
      - name: notifications
        enabled: true
    ```
@@ -134,10 +142,10 @@ section above.
    notify_on_state_change = vm_state
    ```
 
-3. Reconfigure the five services:
+3. Reconfigure the six services:
 
    ```sh
-   kolla-ansible reconfigure -i <inventory> --tags nova,cinder,neutron,glance,octavia
+   kolla-ansible reconfigure -i <inventory> --tags nova,cinder,neutron,glance,octavia,manila
    ```
 
    On OSISM, once per service:
@@ -246,8 +254,9 @@ and every `rabbitmqctl` call on this page runs as
    topics in `TALLY_OSC_TOPICS`. An exchange is a service's `control_exchange`,
    a topic one of its `notification_topics`. The defaults
    `nova,neutron,openstack,glance` and `notifications.info` are the stock
-   settings: cinder sets no `control_exchange` and publishes on oslo's default,
-   `openstack`. A deployment that runs octavia lists it as well, and one that
+   settings: neither cinder nor manila sets a `control_exchange`, and both
+   publish on oslo's default, `openstack`. A deployment that runs octavia
+   lists it as well, and one that
    renamed an exchange or publishes on a topic of its own lists its values
    instead:
 

@@ -79,11 +79,12 @@ an operator runs by hand for a rollback or a repair.
    applied migration 16
    applied migration 17
    applied migration 18
+   applied migration 19
    ```
 
    A chain already at its head answers `nothing to apply`.
 
-   The chain goes before the image that expects it. Reporting migration 18
+   The chain goes before the image that expects it. Reporting migration 19
    takes the reporting database to the version a Reporting API built from this
    tree requires, and that build's readiness check refuses a database below it,
    so rolling the image first leaves the new pods out of rotation until this
@@ -116,6 +117,11 @@ an operator runs by hand for a rollback or a repair.
    until `tally-reporting-admin measure-instance-usage` measures it again, as
    [report instances at the limit](/how-to/observability/report-instances-at-the-limit#change-a-threshold)
    does.
+
+   Reporting migration 19 registers the size schema of `openstack/share`, the
+   file shares of manila, unless an operator registered the pair before. A
+   collector of this release books shares once it has run, as
+   [meter file shares](/how-to/openstack/meter-file-shares) shows.
 
 2. Point the engine at its own database and apply the engine chain:
 
@@ -481,6 +487,7 @@ says the rows are gone. The dump taken first is what they come back from.
    cronjob.batch/tally-engine patched
    deployment.apps/reporting-api scaled
    pod/reporting-api-7d9f4c8b5c-2xk9v condition met
+   rolled back migration 19
    rolled back migration 18
    rolled back migration 17
    rolled back migration 16
@@ -499,6 +506,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 16
    applied migration 17
    applied migration 18
+   applied migration 19
    deployment.apps/reporting-api scaled
    cronjob.batch/tally-engine patched
    ```
@@ -546,7 +554,10 @@ says the rows are gone. The dump taken first is what they come back from.
    the size schemas of `openstack/volume_snapshot` and `openstack/volume_backup`
    where they still hold the document the migration seeded, and keeps one an
    operator registered or edited. The `migrate` after it seeds the deleted ones
-   again, so the block needs no step of its own for them.
+   again, so the block needs no step of its own for them. The down of
+   `migrations/reporting/0019_seed_share_type.sql` does the same for the size
+   schema of `openstack/share`: it deletes the seeded document, keeps one an
+   operator registered or edited, and the `migrate` after it seeds it again.
 
    The down of `migrations/reporting/0014_current_resources_state_since.sql`
    drops `state_since` and the trigger that keeps it from going stale. The
@@ -591,8 +602,8 @@ says the rows are gone. The dump taken first is what they come back from.
 
    The `migrate-status` check refuses a chain that is not at its head, because
    a rerun of a block that stopped would lose the names. Each down commits on
-   its own, so a down of reporting migration 10 that aborts leaves 18, 17, 16,
-   15, 14, 13, 12 and 11 rolled back, and `migrate-down-to` reports a
+   its own, so a down of reporting migration 10 that aborts leaves 19, 18, 17,
+   16, 15, 14, 13, 12 and 11 rolled back, and `migrate-down-to` reports a
    `partial migration error` without a `rolled back migration` line.
    `size-names.dump` is then the only copy of the names, and a rerun would write
    both dumps over from the rolled-back database. Finish a block that stopped in `migrate-down-to` or after it by
@@ -691,8 +702,8 @@ depend on it: the engine reads the events.
    ```
 
    ```text
-   migration 17 applied
    migration 18 applied
+   migration 19 applied
    migration 1 applied
    migration 2 applied
    migration 3 applied

@@ -73,7 +73,7 @@ reason is read back.
 
 ## The OpenStack adapter
 
-`adapter: openstack` takes three settings, parsed in
+`adapter: openstack` takes four settings, parsed in
 [`internal/reporting/reconciliation/adapters/openstack.go`](https://github.com/B42Labs/tally/blob/main/internal/reporting/reconciliation/adapters/openstack.go).
 
 `os_cloud` is required and is a non-empty string. It is the entry in
@@ -84,6 +84,15 @@ of the entry above.
 `loadbalancer` to the resource types the adapter enumerates. It is also what
 gives a load balancer its listener and pool counts, which octavia's
 notifications leave out.
+
+`include_manila` is optional, is a boolean, and is false by default. True adds
+`share` to the resource types the adapter enumerates: a sync lists every
+project's file shares from manila, those in its recycle bin included, at
+microversion 2.69. A cloud without manila leaves it unset, because a sync of an
+entry that sets it fails the type where the catalog holds no shared file
+system service. A value that is not a boolean is refused with
+`include_manila must be a boolean, got <type>`. The example below sets it,
+because the simulator serves manila.
 
 `application_key` is optional and is a string. It is the metadata key a sync
 reads off every instance and every volume, and the value under it is the

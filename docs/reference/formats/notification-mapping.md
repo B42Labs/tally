@@ -225,6 +225,11 @@ sets `type` to `incremental` when `parent_id` is a non-empty string and to
 `full` otherwise, so a `parent_id` that is null, empty, or not a string books a
 full backup. A payload without the size still books the `type`.
 
+`shareSize` reads `size` into `size_gb`, the provisioned size of a file share,
+and `share_type` into `type` when it is a non-empty string, so a payload whose
+`share_type` is absent, empty, null or not a string books a share without a
+type. A payload without the size still books the `type`.
+
 `loadBalancerSize` serves the create alone. It counts the elements of the
 `listeners` and the `pools` arrays, and an absent member and a null one both
 count as zero. The dictionary octavia's worker publishes names neither, whatever
@@ -239,7 +244,8 @@ belongs to the deployment rather than to a notification type:
 `TALLY_OSC_APPLICATION_KEY` names it, and without one no event carries the
 member. It serves the instances and the volumes, and it leaves a delete alone.
 A snapshot, a backup, an image, a floating IP address and a load balancer name
-no application, so they are reported under `untagged`.
+no application, so they are reported under `untagged`. So does a share: manila's
+notification carries no metadata.
 
 The value comes out of the payload's `metadata`. Nova publishes it as an object,
 cinder as a list of objects that hold one `key` and its `value` each, and both
@@ -467,6 +473,59 @@ No recorded sample of these four notifications exists in this repository. The
 golden fixtures under `internal/providers/openstack/testdata/golden/` are
 written from cinder's payload builders at commit
 `b5de51c977077ee767cb4937f7b2d256382f7ed3`, and a payload recorded from a
+deployment replaces a fixture once one is available.
+
+## The shares of a project
+
+The table books the `.end` of the create, the extend, the shrink and the delete
+of a manila file share, so a share is billed by its size from the instant
+manila finished creating it to the instant manila finished deleting it, and at
+each size for the time it held it. It is the resource type `share`, and a
+statement lists it apart from `volume`.
+
+Manila sends the four from `ShareManager` in `manila/share/manager.py`: the
+create once the share instance is available
+([create](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L2443-L2444)),
+the delete once the instance is gone
+([delete](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L3914-L3915)),
+and the extend and the shrink once the share holds its new size
+([extend](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L5059-L5060),
+[shrink](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L5164-L5165)).
+Manila sets no `control_exchange`, so they arrive on oslo's default,
+`openstack`, the exchange cinder publishes on. The payload is built by
+`_usage_from_share` in
+[`manila/share/utils.py`](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/utils.py#L114-L152).
+
+The size is the provisioned size in GiB, the only figure the payload states.
+`share.consumed.size`, which some drivers send with the bytes in use, has no
+entry. `share_type` names the share type, and a price list tells the types
+apart through `type_modifiers`. Manila puts it into the payload from 2023.2 on
+([the change](https://github.com/openstack/manila/commit/94b71a5faf)); an older
+manila names none, and the first sync books the type.
+
+The state is fixed at `available` rather than read. The payload's `status` is
+the one of the share instance as manila read it before the operation,
+`creating`, `extending` or `shrinking`, and manila has set the share available
+by the time it notifies. A reconciliation run books manila's status as it
+reads, so a share that failed is observed in the state `error`.
+
+A host-assisted migration creates a second share instance and deletes the
+first, and manila sends a `share.create.end` and later a `share.delete.end`
+with the share's own id for them
+([the create](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L1762),
+[the delete](https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L2070)).
+The payload names no share instance, so the two cannot be told from a real
+create and a real delete. The delete is booked, and the share is unbilled until
+the next sync books it created again.
+
+Every `.start` half has no entry, and neither do a soft delete into manila's
+recycle bin and a restore out of it, for which manila sends nothing. A sync
+lists the recycle bin, so a share there is billed until manila deletes it.
+
+No recorded sample of these four notifications exists in this repository. The
+golden fixtures under `internal/providers/openstack/testdata/golden/` are
+written from manila's payload builder at commit
+`415064aa991b1382ddebed47fa6028c96f4b0e3f`, and a payload recorded from a
 deployment replaces a fixture once one is available.
 
 ## See also

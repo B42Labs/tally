@@ -53,6 +53,7 @@ password, called `os-prod-eu1-password` in the steps.
    | neutron  | network       |
    | glance   | image         |
    | octavia  | load-balancer |
+   | manilav2 | sharev2       |
    | keystone | identity      |
    +----------+---------------+
    ```
@@ -68,6 +69,12 @@ password, called `os-prod-eu1-password` in the steps.
    ```sh
    kolla-ansible reconfigure -i multinode --tags cinder
    ```
+
+   A cloud whose entry sets `include_manila` changes manila as well. Kolla
+   sets its `service_type` to `share`, the type of manila's version 1 entry,
+   while the sync reads the `sharev2` one. Add `service_type = sharev2` under
+   `[keystone_authtoken]` to `/etc/kolla/config/manila.conf` and reconfigure
+   with `--tags manila`.
 
 2. Create the credential as the account itself:
 
@@ -87,6 +94,7 @@ password, called `os-prod-eu1-password` in the steps.
        {"service": "network", "method": "GET", "path": "/**/ports"},
        {"service": "image", "method": "GET", "path": "/**/images"},
        {"service": "load-balancer", "method": "GET", "path": "/**/lbaas/loadbalancers"},
+       {"service": "sharev2", "method": "GET", "path": "/**/shares/detail"},
        {"service": "identity", "method": "GET", "path": "/**/projects"},
        {"service": "identity", "method": "GET", "path": "/**/projects/*"}
      ]' \
@@ -103,7 +111,14 @@ password, called `os-prod-eu1-password` in the steps.
    client calls the API by. The `load-balancer` rule belongs to a cloud whose
    entry sets `include_octavia`; leave it out otherwise. `include_octavia` is
    also what gives a load balancer its listener and pool counts, which
-   octavia's notifications leave out. The two `identity` rules belong to a
+   octavia's notifications leave out. The `sharev2` rule belongs to a cloud
+   whose entry sets `include_manila`; leave it out otherwise. It covers both
+   share listings of a run, the default one and the recycle bin, which differ
+   by their query alone. It also lets whoever holds the credential read the
+   export locations of every project's shares, which a run never reads: a rule
+   cannot pin manila's microversion, and manila lists them below 2.9
+   ([a credential that only reads](/explanation/how-reconciliation-observes-a-cloud#a-credential-that-only-reads)).
+   The two `identity` rules belong to a
    cloud whose entry sets `register_projects`, which lists the cloud's projects
    on every run and reads one when the collector asks for it; leave them out
    otherwise. The `routers` and `ports` rules belong to a cloud whose entry sets
@@ -118,9 +133,10 @@ password, called `os-prod-eu1-password` in the steps.
    the two `identity` rules ends every run of a cloud that sets
    `register_projects` `failed` on the project listing. One without the
    `routers` and `ports` rules ends every run of a cloud that sets
-   `observe_network` `failed` on the network listing. Create a new one with
-   every rule your cloud needs, all fourteen at most, and replace the entry with
-   it in step 3.
+   `observe_network` `failed` on the network listing, and one without the
+   `sharev2` rule ends every run of a cloud that sets `include_manila` `failed`
+   on the share listings. Create a new one with every rule your cloud needs,
+   all fifteen at most, and replace the entry with it in step 3.
 
 3. Replace the entry the Secret carries. `clouds.yaml`:
 
@@ -247,8 +263,9 @@ shows.
 
    [`cloud`, `platform`, `adapter` and `adapter_config`](/reference/configuration/clouds-file#entries)
    are the members of an entry, and
-   [`os_cloud`, `include_octavia` and `application_key`](/reference/configuration/clouds-file#the-openstack-adapter)
-   are the three settings this adapter takes. Parsing is strict: a key the
+   [`os_cloud`, `include_octavia`, `include_manila` and `application_key`](/reference/configuration/clouds-file#the-openstack-adapter)
+   are the four settings this adapter takes. `include_manila` belongs to a
+   cloud that runs manila, and has a run list its file shares. Parsing is strict: a key the
    adapter does not know is refused with the key named. `application_key` names
    the metadata key whose value an instance or a volume is billed under, and
    has to be the one the collector is set to, as

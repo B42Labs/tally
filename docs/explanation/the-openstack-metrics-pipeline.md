@@ -364,8 +364,8 @@ the two partial rows do not touch a resource type Tally meters.
 
 - Neutron ports carry no project label. Of what Tally bills, instances,
   volumes, floating IPs, images, and load balancers are covered with a project
-  label, and volume snapshots and backups are metered from events and
-  reconciliation alone. A port is not a billed resource, and the port count
+  label, and volume snapshots, volume backups and file shares are metered from
+  events and reconciliation alone. A port is not a billed resource, and the port count
   remains readable per cluster.
 - The `openstack_nova_quota_*` series name the project by name rather than by id.
   Quotas are not billed either, and `openstack_nova_limits_*` covers instances,
