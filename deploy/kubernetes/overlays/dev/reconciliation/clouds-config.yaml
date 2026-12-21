@@ -11,6 +11,9 @@ clouds:
       # The simulator serves Octavia, so the load balancers it reports are part
       # of what a drill compares against the oracle.
       include_octavia: true
+      # The simulator serves manila as well, so the file shares it reports are
+      # part of what a drill compares against the oracle.
+      include_manila: true
     # The simulator serves the routers and ports of the month, so every sync
     # stores the addresses and routers the network usage report reads.
     observe_network: true
