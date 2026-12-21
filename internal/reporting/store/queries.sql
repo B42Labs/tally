@@ -533,6 +533,62 @@ FROM size_names
 WHERE cloud = $1 AND resource_type = $2
 ORDER BY member, value;
 
+-- The type rules of one cloud. A sync replaces them, the delete and the inserts
+-- in one transaction, for the reason DeleteSizeNames gives. The rules that lead
+-- to a type the run did not read to its end stay.
+-- name: DeleteTypeRules :exec
+DELETE FROM type_rules
+WHERE cloud = @cloud AND becomes <> ALL(@unread::text[]);
+
+-- The same for a run that found no rule at all. A rule stays as well while a
+-- resource is live under the type it leads to: with the last rule gone, the
+-- ingest pipeline would no longer send that resource's events after it.
+-- name: DeleteUnheldTypeRules :exec
+DELETE FROM type_rules r
+WHERE r.cloud = @cloud AND r.becomes <> ALL(@unread::text[])
+  AND NOT EXISTS (
+    SELECT 1
+    FROM current_resources c
+    WHERE c.cloud = r.cloud AND c.resource_type = r.becomes AND c.state <> 'deleted');
+
+-- name: InsertTypeRule :exec
+INSERT INTO type_rules (cloud, resource_type, member, value, becomes)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (cloud, resource_type, member, value) DO UPDATE SET becomes = EXCLUDED.becomes;
+
+-- What the ingest pipeline re-types a collector's event by: every rule stored
+-- for its cloud and the resource type it arrived under. The order decides which
+-- rule an event that matches two of them takes.
+-- name: ListTypeRules :many
+SELECT member, value, becomes
+FROM type_rules
+WHERE cloud = $1 AND resource_type = $2
+ORDER BY member, value;
+
+-- What the ingest pipeline places a collector's event by: the rows the given
+-- resource ids hold under the given resource types, deleted ones included. The
+-- primary key of current_resources leads with the cloud and the resource type, so
+-- a lookup reads at most one row per id and type.
+-- name: ListResourceLives :many
+SELECT resource_id, resource_type, state, created_at, deleted_at
+FROM current_resources
+WHERE cloud = @cloud
+  AND resource_type = ANY(@resource_types::text[])
+  AND resource_id = ANY(@resource_ids::text[])
+ORDER BY resource_id, resource_type;
+
+-- Keeps the type rules of one cloud and the types its resources live under as
+-- they are until the transaction ends. An ingest batch takes it before it reads
+-- them, and shares it with every other batch.
+-- name: LockTypeMovesShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('type_moves:' || $1::text, 0));
+
+-- The other side of LockTypeMovesShared: a sync takes it before it moves a
+-- resource between two types or deletes the last rules. It waits for the ingest
+-- batches in flight and holds back the ones behind it.
+-- name: LockTypeMoves :exec
+SELECT pg_advisory_xact_lock(hashtextextended('type_moves:' || $1::text, 0));
+
 -- The fleet the projection holds, grouped the way tally_current_resources is
 -- labeled. The gauge is derived from this count rather than from the events as
 -- they are folded, so it cannot drift from the rows the API serves. Deleted

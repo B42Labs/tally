@@ -176,3 +176,11 @@ type SyncRun struct {
 	Status      string
 	Stats       []byte
 }
+
+type TypeRule struct {
+	Cloud        string
+	ResourceType string
+	Member       string
+	Value        string
+	Becomes      string
+}
