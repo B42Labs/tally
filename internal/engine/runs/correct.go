@@ -359,6 +359,7 @@ func produceCorrection(
 	// reads nothing and runs with the reporting connection already given back.
 	rated := rating.Rate(model, metered.Resources)
 	stats.Unpriced = rated.Unpriced
+	stats.UnpricedTypes = rated.UnpricedTypes
 	stats.Unreadable = rated.Unreadable
 
 	resolution := attribution.Resolve(g.projects, g.attributing)

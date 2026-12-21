@@ -96,7 +96,7 @@ that superseded an earlier run of the same period adds
 prints as `warning: <code>: <detail>`. The one code a run prints this way is
 `period_not_ended`, for a period whose end has not passed. The findings held in
 `runs.stats` are counted rather than named, on one line reading
-`warnings recorded in runs.stats: <n> metering, <n> counter, <n> attribution, <n> adjustment, <n> unpriced resource types, <n> unreadable fields, <n> unregistered projects`.
+`warnings recorded in runs.stats: <n> metering, <n> counter, <n> attribution, <n> adjustment, <n> unpriced resource types, <n> unpriced types, <n> unreadable fields, <n> unregistered projects`.
 
 `export` prints
 `run <run id> exported for <period> as <format> into <directory>` and then one

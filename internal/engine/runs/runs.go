@@ -175,6 +175,7 @@ type Stats struct {
 	AttributionWarnings  []attribution.Warning            `json:"attribution_warnings,omitempty"`
 	AdjustmentWarnings   []adjustments.Warning            `json:"adjustment_warnings,omitempty"`
 	Unpriced             []rating.UnpricedResourceType    `json:"unpriced,omitempty"`
+	UnpricedTypes        []rating.UnpricedType            `json:"unpriced_types,omitempty"`
 	Unreadable           []rating.UnreadableQuantity      `json:"unreadable,omitempty"`
 	UnregisteredProjects []statements.UnregisteredProject `json:"unregistered_projects,omitempty"`
 	Violations           []metering.ResourceViolations    `json:"violations,omitempty"`
@@ -457,6 +458,7 @@ func rateMetered(
 ) (rating.Result, statements.BuildResult, error) {
 	rated := rating.Rate(model, metered.Resources)
 	stats.Unpriced = rated.Unpriced
+	stats.UnpricedTypes = rated.UnpricedTypes
 	stats.Unreadable = rated.Unreadable
 
 	resolution := attribution.Resolve(g.projects, g.attributing)

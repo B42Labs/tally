@@ -895,6 +895,7 @@ func assertNoWarnings(t *testing.T, stats runs.Stats) {
 		{"attribution_warnings", stats.AttributionWarnings, len(stats.AttributionWarnings)},
 		{"adjustment_warnings", stats.AdjustmentWarnings, len(stats.AdjustmentWarnings)},
 		{"unpriced", stats.Unpriced, len(stats.Unpriced)},
+		{"unpriced_types", stats.UnpricedTypes, len(stats.UnpricedTypes)},
 		{"unreadable", stats.Unreadable, len(stats.Unreadable)},
 		{"unregistered_projects", stats.UnregisteredProjects, len(stats.UnregisteredProjects)},
 		{"violations", stats.Violations, len(stats.Violations)},

@@ -2,6 +2,7 @@ package runs_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,7 +85,8 @@ pricing:
 // correctionPricingDocument is the model the correction cases are rated with:
 // the three time_gauge dimensions of the concept's example, and the state
 // modifier that halves a powered-off instance, which is what a late power cycle
-// changes the amounts by.
+// changes the amounts by. The bare-metal server beside it is priced per server
+// model.
 const correctionPricingDocument = `version: "v1"
 valid_from: %q
 currency: "EUR"
@@ -103,6 +105,12 @@ pricing:
           price_per_unit_hour: "0.001"
       state_modifiers:
         shutoff: "0.5"
+    baremetal_server:
+      dimensions:
+        - metric: "count"
+          type: "time_gauge"
+          price_per_unit_hour_by_type:
+            bm1.gpu: "12.50"
 `
 
 // month is the UTC billing month offset months from the one the test runs in:
@@ -238,15 +246,20 @@ func (f fixture) snapshotTime(t *testing.T) time.Time {
 	return snap.At
 }
 
-// resource is one instance a case meters. It is created and deleted inside its
+// resource is one resource a case meters, an instance unless resourceType names
+// another type. It is created and deleted inside its
 // own period, which is what confines it to that period: the candidate query
 // selects on exactly those two instants, so the cases share one reporting
 // database without seeing each other's resources.
 type resource struct {
 	cloud, id, project string
+	resourceType       string
 	created, deleted   time.Time
 	size               string
 }
+
+// typeOf is the resource type the resource is seeded under.
+func (r resource) typeOf() string { return cmp.Or(r.resourceType, resourceType) }
 
 // instance describes the resource of one case over the period it is metered in:
 // alive from the period's second day to its fourth, which is 48 hours.
@@ -292,7 +305,7 @@ func (f fixture) seedCandidate(t *testing.T, r resource) {
 		                                state, size, created_at, deleted_at, last_event_type, last_event_at,
 		                                first_event_at)
 		 VALUES ($1, $2, $3, $4, $5, 'deleted', $6::jsonb, $7, $8, 'compute.instance.delete.end', $8, $7)`,
-		r.cloud, platform, resourceType, r.id, r.project, r.size, r.created, r.deleted); err != nil {
+		r.cloud, platform, r.typeOf(), r.id, r.project, r.size, r.created, r.deleted); err != nil {
 		t.Fatalf("seeding the projection row of %s: %v", r.id, err)
 	}
 }
@@ -310,7 +323,7 @@ func (f fixture) seedEvent(t *testing.T, r resource, eventID, eventType string, 
 		`INSERT INTO events (event_id, timestamp, event_type, platform, cloud,
 		                     resource_type, resource_id, project_id, payload)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
-		eventID, ts, eventType, platform, r.cloud, resourceType, r.id, r.project, body); err != nil {
+		eventID, ts, eventType, platform, r.cloud, r.typeOf(), r.id, r.project, body); err != nil {
 		t.Fatalf("seeding the event %s: %v", eventID, err)
 	}
 }
@@ -336,7 +349,7 @@ func (f fixture) seedEventReceived(
 		`INSERT INTO events (event_id, timestamp, received_at, event_type, platform, cloud,
 		                     resource_type, resource_id, project_id, payload)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
-		eventID, ts, receivedAt, eventType, platform, r.cloud, resourceType,
+		eventID, ts, receivedAt, eventType, platform, r.cloud, r.typeOf(),
 		r.id, r.project, body); err != nil {
 		t.Fatalf("seeding the event %s: %v", eventID, err)
 	}
@@ -974,7 +987,7 @@ func TestExecute(t *testing.T) {
 		}
 
 		assertAbsent(t, stats, "warnings", "counter_warnings", "attribution_warnings",
-			"unpriced", "unreadable", "violations", "error",
+			"unpriced", "unpriced_types", "unreadable", "violations", "error",
 			"adjustment_records", "adjustment_warnings")
 	})
 

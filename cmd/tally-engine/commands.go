@@ -1092,17 +1092,17 @@ func correctLines(month string, result runs.CorrectionResult) []string {
 // nothing gets no line.
 func recordedWarningsLine(stats runs.Stats) (string, bool) {
 	recorded := len(stats.MeteringWarnings) + len(stats.CounterWarnings) + len(stats.AttributionWarnings) +
-		len(stats.AdjustmentWarnings) + len(stats.Unpriced) + len(stats.Unreadable) +
-		len(stats.UnregisteredProjects)
+		len(stats.AdjustmentWarnings) + len(stats.Unpriced) + len(stats.UnpricedTypes) +
+		len(stats.Unreadable) + len(stats.UnregisteredProjects)
 	if recorded == 0 {
 		return "", false
 	}
 	return fmt.Sprintf(
 		"warnings recorded in runs.stats: %d metering, %d counter, %d attribution, %d adjustment, "+
-			"%d unpriced resource types, %d unreadable fields, %d unregistered projects",
+			"%d unpriced resource types, %d unpriced types, %d unreadable fields, %d unregistered projects",
 		len(stats.MeteringWarnings), len(stats.CounterWarnings), len(stats.AttributionWarnings),
-		len(stats.AdjustmentWarnings), len(stats.Unpriced), len(stats.Unreadable),
-		len(stats.UnregisteredProjects)), true
+		len(stats.AdjustmentWarnings), len(stats.Unpriced), len(stats.UnpricedTypes),
+		len(stats.Unreadable), len(stats.UnregisteredProjects)), true
 }
 
 // tickOutput is what tick prints: the lines of the month walk, then the lines of
