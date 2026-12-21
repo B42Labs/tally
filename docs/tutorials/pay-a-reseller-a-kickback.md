@@ -4,7 +4,7 @@ description: Register the CI tenant of the simulated cloud, create a partner, pu
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-21 from commit ac41a84 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-21 from commit f2da5ad with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Pay a reseller a kickback
 
@@ -77,9 +77,9 @@ the same. Both are cured by
    ```json
    {
      "cloud": "os-sim",
-     "created_at": "2026-12-21T13:34:40.219595Z",
+     "created_at": "2026-12-21T22:31:22.325161Z",
      "external_id": "10e287d5788957a2a331cabd1b5dccdf",
-     "id": "10760b72-be9f-4d40-927c-c7cf9a2fbad7",
+     "id": "5b031398-ce8a-4213-ac9e-42565a68dee7",
      "metadata": {},
      "name": "ci",
      "platform": "openstack"
@@ -88,8 +88,8 @@ the same. Both are cured by
 
    This is [the CI tenant](/explanation/the-simulated-openstack-world#the-ci-tenant),
    which boots and deletes runners on every working day of the month. It
-   carries 449 resources, more than any other tenant of the month, and its
-   total in the list-price run is 796.19.
+   carries 453 resources, more than any other tenant of the month, and its
+   total in the list-price run is 585.77.
 
    `cloud` `os-sim`, `external_id`, `name` `ci`, `platform` `openstack` and
    `metadata` `{}` have to match. `id` and `created_at` are your own.
@@ -110,7 +110,7 @@ the same. Both are cured by
    ```
 
    ```text
-   10760b72-be9f-4d40-927c-c7cf9a2fbad7
+   5b031398-ce8a-4213-ac9e-42565a68dee7
    ```
 
    The id is your own, and it is the id the registration printed. This read is
@@ -130,7 +130,7 @@ the same. Both are cured by
 
    ```text
    registered partner cloudhouse
-   6647ad5f-de14-488b-963f-55d7f3e97a76
+   f8f75fbe-240d-4dfe-a842-14abd65624a7
    ```
 
    `registered partner cloudhouse` is the CLI's notice on stderr. The id went
@@ -173,8 +173,8 @@ the same. Both are cured by
 
    ```json
    {
-     "created_at": "2026-12-21T13:34:40.516562Z",
-     "id": "6b2db3e3-5b41-4de9-8c43-100dc78ef654",
+     "created_at": "2026-12-21T22:31:22.721043Z",
+     "id": "4d0b2f92-18eb-446b-88c6-574c32b641fb",
      "metadata": {
        "pricing_adjustments": [
          {
@@ -192,8 +192,8 @@ the same. Both are cured by
        ]
      },
      "relation_type": "managed_by",
-     "source_id": "10760b72-be9f-4d40-927c-c7cf9a2fbad7",
-     "target_id": "6647ad5f-de14-488b-963f-55d7f3e97a76",
+     "source_id": "5b031398-ce8a-4213-ac9e-42565a68dee7",
+     "target_id": "f8f75fbe-240d-4dfe-a842-14abd65624a7",
      "valid_from": "2026-07-01T00:00:00Z",
      "valid_to": null
    }
@@ -232,11 +232,11 @@ the same. Both are cured by
    ```
 
    ```text
-   run cba1c0db-09fb-44df-943d-52719c0e79b4 completed for 2026-07 with pricing model 2026-03
-   metered 887 candidates into 1331 usage records, 3468 rated records and 6 project statements
+   run 504c81c1-d0fc-426f-bf9d-f439b68646da completed for 2026-07 with pricing model 2026-03
+   metered 893 candidates into 1334 usage records, 3519 rated records and 6 project statements
    applied 5 pricing adjustments
-   superseded run e4810168-2993-4e77-a004-73e43261085e
-   warnings recorded in runs.stats: 28 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 2 unregistered projects
+   superseded run 00ef10d2-4428-4193-be10-1116453e7499
+   warnings recorded in runs.stats: 35 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unpriced types, 0 unreadable fields, 2 unregistered projects
    ```
 
    The `metered` line, `applied 5 pricing adjustments` and the warnings line
@@ -252,7 +252,7 @@ the same. Both are cured by
 2. Put the id from the first line of your own output in place of this one:
 
    ```sh
-   export RUN_ID=cba1c0db-09fb-44df-943d-52719c0e79b4
+   export RUN_ID=504c81c1-d0fc-426f-bf9d-f439b68646da
    ```
 
    Every command below reads `RUN_ID`.
@@ -292,7 +292,7 @@ the same. Both are cured by
    ```
 
    ```text
-   run cba1c0db-09fb-44df-943d-52719c0e79b4 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-reseller
+   run 504c81c1-d0fc-426f-bf9d-f439b68646da exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-reseller
    wrote run.json and 6 statements
    wrote kickbacks.json with 1 kickbacks
    ```
@@ -311,43 +311,43 @@ the same. Both are cured by
 
    ```json
    {
-     "base_cost": 796.19,
+     "base_cost": 585.77,
      "adjustments": [
        {
          "type": "discount",
          "relation_type": "managed_by",
          "relation_target": "cloudhouse",
-         "relation_id": "6b2db3e3-5b41-4de9-8c43-100dc78ef654",
+         "relation_id": "4d0b2f92-18eb-446b-88c6-574c32b641fb",
          "scope": "all",
          "description": "Cloudhouse end-customer discount",
          "rate": 0.150000,
-         "base": 796.19,
-         "amount": -119.43
+         "base": 585.77,
+         "amount": -87.87
        },
        {
          "type": "kickback",
          "relation_type": "managed_by",
          "relation_target": "cloudhouse",
-         "relation_id": "6b2db3e3-5b41-4de9-8c43-100dc78ef654",
+         "relation_id": "4d0b2f92-18eb-446b-88c6-574c32b641fb",
          "scope": "all",
          "description": "Cloudhouse commission",
          "rate": 0.100000,
-         "base": 676.76,
-         "amount": 67.68
+         "base": 497.90,
+         "amount": 49.79
        }
      ],
-     "net_cost": 676.76,
-     "kickback_total": 67.68,
-     "total": 676.76
+     "net_cost": 497.90,
+     "kickback_total": 49.79,
+     "total": 497.90
    }
    ```
 
-   `base_cost` 796.19 is the tenant's total at list price. The `discount` line
-   is computed on that base: 796.19 times 0.15, rounded once to two places, is
-   `amount` -119.43. `net_cost` 676.76 is the base plus that amount, and
+   `base_cost` 585.77 is the tenant's total at list price. The `discount` line
+   is computed on that base: 585.77 times 0.15, rounded once to two places, is
+   `amount` -87.87. `net_cost` 497.90 is the base plus that amount, and
    `total` is the net. The `kickback` line is computed on the running net:
-   `base` 676.76 times 0.10, rounded once, is `amount` 67.68, and it leaves the
-   net alone. `kickback_total` 67.68 stands beside `net_cost`, not inside it.
+   `base` 497.90 times 0.10, rounded once, is `amount` 49.79, and it leaves the
+   net alone. `kickback_total` 49.79 stands beside `net_cost`, not inside it.
 
    All of these have to match. The two `relation_id` values are your own, and
    both name the one relation. The two lines stand in the order the engine
@@ -384,7 +384,7 @@ the same. Both are cured by
 
    ```json
    {
-     "run_id": "cba1c0db-09fb-44df-943d-52719c0e79b4",
+     "run_id": "504c81c1-d0fc-426f-bf9d-f439b68646da",
      "kind": "regular",
      "corrects_run_id": null,
      "period_from": "2026-07-01T00:00:00Z",
@@ -393,17 +393,17 @@ the same. Both are cured by
        {
          "beneficiary": "cloudhouse",
          "currency": "EUR",
-         "kickback_total": 67.68,
+         "kickback_total": 49.79,
          "projects": 1,
          "breakdown": [
            {
              "cloud": "os-sim",
              "project_id": "10e287d5788957a2a331cabd1b5dccdf",
-             "relation_id": "6b2db3e3-5b41-4de9-8c43-100dc78ef654",
+             "relation_id": "4d0b2f92-18eb-446b-88c6-574c32b641fb",
              "scope": "all",
              "rate": 0.100000,
-             "base": 676.76,
-             "amount": 67.68
+             "base": 497.90,
+             "amount": 49.79
            }
          ]
        }
@@ -412,10 +412,10 @@ the same. Both are cured by
    ```
 
    `kind` `regular`, the one beneficiary `cloudhouse` in `EUR`, its
-   `kickback_total` 67.68 equal to the statement's, `projects` 1 and the one
+   `kickback_total` 49.79 equal to the statement's, `projects` 1 and the one
    `breakdown` entry with its cloud `os-sim`, its project
    `10e287d5788957a2a331cabd1b5dccdf`, its relation id, its scope `all`, its
-   rate 0.100000, its base 676.76 and its amount 67.68 have to match. `run_id`
+   rate 0.100000, its base 497.90 and its amount 49.79 have to match. `run_id`
    and `relation_id` are your own.
 
    A month named alone reports the regular run that bills it. The document
@@ -429,7 +429,7 @@ the same. Both are cured by
 
    ```text
    run_id,kind,corrects_run_id,period_from,period_to,beneficiary,cloud,project_id,relation_id,scope,rate,base,amount,currency
-   cba1c0db-09fb-44df-943d-52719c0e79b4,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,cloudhouse,os-sim,10e287d5788957a2a331cabd1b5dccdf,6b2db3e3-5b41-4de9-8c43-100dc78ef654,all,0.100000,676.76,67.68,EUR
+   504c81c1-d0fc-426f-bf9d-f439b68646da,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,cloudhouse,os-sim,10e287d5788957a2a331cabd1b5dccdf,4d0b2f92-18eb-446b-88c6-574c32b641fb,all,0.100000,497.90,49.79,EUR
    ```
 
    The header has to match. There is one row per kickback record, and the ids
@@ -446,17 +446,17 @@ the same. Both are cured by
      {
        "beneficiary": "cloudhouse",
        "currency": "EUR",
-       "kickback_total": 67.68,
+       "kickback_total": 49.79,
        "projects": 1,
        "breakdown": [
          {
            "cloud": "os-sim",
            "project_id": "10e287d5788957a2a331cabd1b5dccdf",
-           "relation_id": "6b2db3e3-5b41-4de9-8c43-100dc78ef654",
+           "relation_id": "4d0b2f92-18eb-446b-88c6-574c32b641fb",
            "scope": "all",
            "rate": 0.100000,
-           "base": 676.76,
-           "amount": 67.68
+           "base": 497.90,
+           "amount": 49.79
          }
        ]
      }
