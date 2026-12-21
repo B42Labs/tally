@@ -198,7 +198,7 @@ The tables and their names per page:
 | `/pricing` | `models` |
 | `/catalog` | `dimensions` |
 | `/period` | `runs` |
-| `/run` | `statements`, `settlement`, `deltas`; the lists of what the run reported, `warnings`, `metering_warnings`, `counter_warnings`, `attribution_warnings`, `adjustment_warnings`, `unpriced`, `unreadable`, `unregistered_projects` and `violations` |
+| `/run` | `statements`, `settlement`, `deltas`; the lists of what the run reported, `warnings`, `metering_warnings`, `counter_warnings`, `attribution_warnings`, `adjustment_warnings`, `unpriced`, `unpriced_types`, `unreadable`, `unregistered_projects` and `violations` |
 | `/statement` | `adjustments`; `items` and `rc-<n>`, the summaries of the line items and of the n-th related cost; `li-<n>` and `rc-<n>-li-<n>`, the metric tables of the items, which sort and carry no filter. A credit note carries the same names, its `li-<n>` tables holding one row per dimension |
 
 A paged listing, `/projects` and `/resources`, is sorted and filtered within
@@ -353,6 +353,7 @@ list carries in the `run.json` of an export:
 | `attribution_warnings` | projects claimed twice or sitting in a cycle, with the relation that lost | the project |
 | `adjustment_warnings` | relations whose kickbacks were dropped because their target is not a partner | nothing |
 | `unpriced` | resource types the pricing model does not price, counting the resources skipped | nothing |
+| `unpriced_types` | types a dimension priced by type names no price for, counting the drafts billed at zero; `none` stands for the drafts that carry no type | nothing |
 | `unreadable` | usage fields no quantity could be read from, counting the drafts | nothing |
 | `unregistered_projects` | projects the run met resources of and no registry row names | the project's resources |
 | `violations` | invariant violations, one row per violation of a resource | the resource |
@@ -481,7 +482,10 @@ describes the console's own call and is answered 502 under the heading
 Amounts are rendered at two decimal places and quantities at four, the scales
 the engine rounds them to. A catalog price is rendered with the digits the
 pricing document carries, because a price of `0.00005` per unit hour rounded to
-a money scale would print as zero.
+a money scale would print as zero. The catalog lists one row per dimension. A
+dimension that carries `price_per_unit_hour_by_type` has one row per type
+instead, with the type in the column `per type`, which is empty on every other
+dimension.
 
 ## Sign-in
 

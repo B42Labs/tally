@@ -33,7 +33,7 @@ type pricingRow struct {
 	Link  string
 }
 
-// catalogData is one catalog version, one row per priced dimension.
+// catalogData is one catalog version, one row per price.
 type catalogData struct {
 	Version    string
 	ValidFrom  time.Time
@@ -49,18 +49,21 @@ var dimensionColumns = []column[dimensionRow]{
 	textCol("resource type", func(r dimensionRow) string { return r.ResourceType }),
 	textCol("metric", func(r dimensionRow) string { return r.Metric }),
 	textCol("type", func(r dimensionRow) string { return r.Type }),
+	textCol("per type", func(r dimensionRow) string { return r.PerType }),
 	numberCol("price", func(r dimensionRow) decimal.Decimal { return r.Price }),
 	textCol("state modifiers", func(r dimensionRow) string { return modifierText(r.StateModifiers) }),
 	textCol("type modifiers", func(r dimensionRow) string { return modifierText(r.TypeModifiers) }),
 }
 
-// dimensionRow is one priced metric of one resource type with the modifiers of
-// the entry it belongs to.
+// dimensionRow is one price of one metric of one resource type with the
+// modifiers of the entry it belongs to. PerType is the type the price is for on
+// a dimension priced by type, and empty on a dimension with one price.
 type dimensionRow struct {
 	Platform       string
 	ResourceType   string
 	Metric         string
 	Type           string
+	PerType        string
 	Price          decimal.Decimal
 	StateModifiers []modifier
 	TypeModifiers  []modifier
@@ -135,9 +138,11 @@ func (h *handlers) catalog(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// dimensionRows flattens a model into the table the page prints. Platforms and
-// resource types are walked in sorted order, because a map hands them over in
-// none and a catalog that reorders itself between two loads is unreadable.
+// dimensionRows flattens a model into the table the page prints: one row per
+// dimension, and on a dimension priced by type one row per type. Platforms,
+// resource types and the types of a price are walked in sorted order, because a
+// map hands them over in none and a catalog that reorders itself between two
+// loads is unreadable.
 func dimensionRows(model pricing.Model) []dimensionRow {
 	var rows []dimensionRow
 
@@ -146,7 +151,7 @@ func dimensionRows(model pricing.Model) []dimensionRow {
 		for _, resourceType := range slices.Sorted(maps.Keys(types)) {
 			entry := types[resourceType]
 			for _, dimension := range entry.Dimensions {
-				rows = append(rows, dimensionRow{
+				row := dimensionRow{
 					Platform:       platform,
 					ResourceType:   resourceType,
 					Metric:         dimension.Metric,
@@ -154,15 +159,24 @@ func dimensionRows(model pricing.Model) []dimensionRow {
 					Price:          dimensionPrice(dimension),
 					StateModifiers: modifiers(entry.StateModifiers),
 					TypeModifiers:  modifiers(entry.TypeModifiers),
-				})
+				}
+				if dimension.PricePerUnitHourByType == nil {
+					rows = append(rows, row)
+					continue
+				}
+				for _, name := range slices.Sorted(maps.Keys(dimension.PricePerUnitHourByType)) {
+					row.PerType, row.Price = name, dimension.PricePerUnitHourByType[name]
+					rows = append(rows, row)
+				}
 			}
 		}
 	}
 	return rows
 }
 
-// dimensionPrice picks the price the dimension's type carries. The other one is
-// zero, and printing it would put a price of nothing next to every counter.
+// dimensionPrice picks the single price the dimension's type carries. The other
+// one is zero, and printing it would put a price of nothing next to every
+// counter.
 func dimensionPrice(dimension pricing.Dimension) decimal.Decimal {
 	if dimension.Type == pricing.TypeCounter {
 		return dimension.PricePerUnit

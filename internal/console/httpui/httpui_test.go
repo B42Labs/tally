@@ -1794,12 +1794,19 @@ func TestProjectPage(t *testing.T) {
 }
 
 // section is what one page prints between two of its headings, so an assertion
-// about one table reads that table alone and not a link another table drew. An
-// empty to reads to the end of the page, which is where the last section ends.
+// about one table reads that table alone and not a link another table drew. from
+// is a heading of either level, and an empty one reads from the top of the page,
+// which is where a page without headings holds its table. An empty to reads to
+// the end of the page, which is where the last section ends.
 func section(t *testing.T, body, from, to string) string {
 	t.Helper()
 
-	_, after, found := strings.Cut(body, "<h2>"+from+"</h2>")
+	after, found := body, from == ""
+	for _, level := range []string{"h2", "h3"} {
+		if !found {
+			_, after, found = strings.Cut(body, "<"+level+">"+from+"</"+level+">")
+		}
+	}
 	if !found {
 		t.Fatalf("the page has no %q heading:\n%s", from, body)
 	}
@@ -3447,6 +3454,9 @@ const allStatsFixture = `{
     }
   ],
   "unpriced": [{"platform": "openstack", "resource_type": "image", "count": 9}],
+  "unpriced_types": [
+    {"platform": "openstack", "resource_type": "baremetal_server", "type": "bm1.hpc", "count": 2}
+  ],
   "unreadable": [{"platform": "openstack", "resource_type": "volume", "field": "size_gb", "count": 2}],
   "unregistered_projects": [{"cloud": "os-sim", "project_id": "p-9", "resources": 3}],
   "violations": [
@@ -3513,6 +3523,7 @@ func TestRunStats(t *testing.T) {
 			"Attribution warnings":    "<td>attribution_cycle</td>",
 			"Adjustment warnings":     "<td>adjustment_kickback_target_not_partner</td>",
 			"Unpriced resource types": "<td>image</td>",
+			"Unpriced types":          "<td>bm1.hpc</td>",
 			"Unreadable quantities":   "<td>size_gb</td>",
 			"Unregistered projects":   "<code>p-9</code>",
 			"Invariant violations":    "<td>coverage</td>",
@@ -3527,6 +3538,58 @@ func TestRunStats(t *testing.T) {
 		}
 		if strings.Contains(body, "this run reported no finding") {
 			t.Error("the page says the run found nothing")
+		}
+	})
+
+	t.Run("a type without a price is a finding of its own", func(t *testing.T) {
+		t.Parallel()
+
+		unpriced := []byte(`{"candidates": 1, "usage_records": 2, "rated_records": 2, "statements": 1,
+			"unpriced_types": [
+				{"platform": "openstack", "resource_type": "baremetal_server", "type": "", "count": 1},
+				{"platform": "openstack", "resource_type": "baremetal_server", "type": "bm1.hpc", "count": 2}
+			]}`)
+		handler, _ := serve(t, fullAPI(t), withStats(t, "regular", unpriced), testNow)
+
+		_, body, _ := get(t, handler, runPath)
+		// The drafts that carry no type are a row too, which a blank cell would
+		// leave a reader guessing about.
+		for heading, want := range map[string][]string{
+			"platform":      {"openstack", "openstack"},
+			"resource type": {"baremetal_server", "baremetal_server"},
+			"type":          {"none", "bm1.hpc"},
+			"count":         {"1", "2"},
+		} {
+			if got := cellsUnder(t, body, "Unpriced types", heading); !slices.Equal(got, want) {
+				t.Errorf("the column %s prints %q, want %q", heading, got, want)
+			}
+		}
+		if got := strings.Count(body, "<h3>"); got != 1 {
+			t.Errorf("the page draws %d lists, want the unpriced types alone", got)
+		}
+		if strings.Contains(body, "this run reported no finding") {
+			t.Error("the page says the run found nothing")
+		}
+		// The filter reads the word the page prints for them.
+		_, filtered, _ := get(t, handler, runPath+"&unpriced_types.q=none")
+		if got, want := cellsUnder(t, filtered, "Unpriced types", "type"), []string{"none"}; !slices.Equal(got, want) {
+			t.Errorf("the filter none leaves the types %q, want %q", got, want)
+		}
+		assertEmptiedRow(t, handler, runPath+"&unpriced_types.q=nomatch", "Unpriced types")
+	})
+
+	t.Run("a run that priced every type draws no such list", func(t *testing.T) {
+		t.Parallel()
+
+		clean := []byte(`{"candidates": 1, "usage_records": 1, "rated_records": 1, "statements": 1}`)
+		handler, _ := serve(t, fullAPI(t), withStats(t, "regular", clean), testNow)
+
+		_, body, _ := get(t, handler, runPath)
+		if strings.Contains(body, "Unpriced types") {
+			t.Error("the page draws the list without a row")
+		}
+		if !strings.Contains(body, "this run reported no finding") {
+			t.Error("the page does not say the run found nothing")
 		}
 	})
 
@@ -4351,6 +4414,59 @@ func TestCatalogPage(t *testing.T) {
 		}
 		if !strings.Contains(body, "0.5") {
 			t.Error("the shutoff modifier of an instance is missing")
+		}
+	})
+
+	t.Run("a price per type", func(t *testing.T) {
+		t.Parallel()
+
+		handler, _ := serve(t, fullAPI(t), fullStore(t), testNow)
+
+		const path = "/catalog?version=2026-03"
+		_, body, _ := get(t, handler, path+"&dimensions.q=baremetal_server")
+		for heading, want := range map[string]string{
+			"resource type": "baremetal_server", "metric": "count", "type": "time_gauge",
+			"per type": "bm1.gpu", "price": "12.5",
+		} {
+			if got := cellsUnder(t, body, "", heading); !slices.Equal(got, []string{want}) {
+				t.Errorf("the column %s prints %q, want %q", heading, got, want)
+			}
+		}
+
+		// A dimension with one price says nothing about a type.
+		_, body, _ = get(t, handler, path+"&dimensions.q=floating_ip")
+		if got := cellsUnder(t, body, "", "per type"); !slices.Equal(got, []string{""}) {
+			t.Errorf("the column per type prints %q on a floating IP, want it empty", got)
+		}
+		assertEmptiedRow(t, handler, path+"&dimensions.q=nomatch", "")
+	})
+
+	t.Run("one row per type in the order of their names", func(t *testing.T) {
+		t.Parallel()
+
+		engine := fullStore(t)
+		engine.pricingDocument.Document = catalogDocument(t, []byte(`
+version: "test"
+valid_from: "2026-03-01T00:00:00Z"
+currency: "EUR"
+pricing:
+  openstack:
+    baremetal_server:
+      dimensions:
+        - metric: "count"
+          type: "time_gauge"
+          price_per_unit_hour_by_type:
+            bm2.gpu: "20"
+            bm1.cpu: "3.10"
+`))
+		handler, _ := serve(t, fullAPI(t), engine, testNow)
+
+		_, body, _ := get(t, handler, "/catalog?version=test")
+		if got, want := cellsUnder(t, body, "", "per type"), []string{"bm1.cpu", "bm2.gpu"}; !slices.Equal(got, want) {
+			t.Errorf("the column per type prints %q, want %q", got, want)
+		}
+		if got, want := cellsUnder(t, body, "", "price"), []string{"3.1", "20"}; !slices.Equal(got, want) {
+			t.Errorf("the column price prints %q, want %q", got, want)
 		}
 	})
 

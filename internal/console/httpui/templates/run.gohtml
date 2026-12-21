@@ -210,6 +210,23 @@
 </table>
 {{end}}
 
+{{if .UnpricedTypes.Table.Total}}
+<h3>Unpriced types</h3>
+{{template "tableTools" .UnpricedTypes.Table}}
+<table>
+{{template "tableHead" .UnpricedTypes.Table}}
+<tbody>
+{{range .UnpricedTypes.Rows}}<tr>
+<td>{{.Platform}}</td>
+<td>{{.ResourceType}}</td>
+<td>{{if .Type}}{{.Type}}{{else}}none{{end}}</td>
+<td class="number">{{.Count}}</td>
+</tr>
+{{else}}<tr><td colspan="4">{{emptyText .UnpricedTypes.Table "nothing is listed"}}</td></tr>
+{{end}}</tbody>
+</table>
+{{end}}
+
 {{if .UnreadableQuantities.Table.Total}}
 <h3>Unreadable quantities</h3>
 {{template "tableTools" .UnreadableQuantities.Table}}

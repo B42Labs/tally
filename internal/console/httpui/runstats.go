@@ -2,6 +2,7 @@ package httpui
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"net/http"
 
@@ -42,6 +43,7 @@ type statsView struct {
 	AttributionWarnings  listing[attributionRow]
 	AdjustmentWarnings   listing[adjustments.Warning]
 	Unpriced             listing[rating.UnpricedResourceType]
+	UnpricedTypes        listing[rating.UnpricedType]
 	UnreadableQuantities listing[rating.UnreadableQuantity]
 	UnregisteredProjects listing[unregisteredRow]
 	Violations           listing[violationRow]
@@ -125,6 +127,12 @@ var (
 		textCol("platform", func(r rating.UnpricedResourceType) string { return r.Platform }),
 		textCol("resource type", func(r rating.UnpricedResourceType) string { return r.ResourceType }),
 		countCol("count", func(r rating.UnpricedResourceType) int64 { return int64(r.Count) }),
+	}
+	unpricedTypeColumns = []column[rating.UnpricedType]{
+		textCol("platform", func(r rating.UnpricedType) string { return r.Platform }),
+		textCol("resource type", func(r rating.UnpricedType) string { return r.ResourceType }),
+		textCol("type", func(r rating.UnpricedType) string { return cmp.Or(r.Type, absent) }),
+		countCol("count", func(r rating.UnpricedType) int64 { return int64(r.Count) }),
 	}
 	unreadableColumns = []column[rating.UnreadableQuantity]{
 		textCol("platform", func(r rating.UnreadableQuantity) string { return r.Platform }),
@@ -246,12 +254,13 @@ func buildRunStats(r *http.Request, run store.Run) statsView {
 	view.AttributionWarnings = tabulate(r, "attribution_warnings", attributionWarningColumns, attributed)
 	view.AdjustmentWarnings = tabulate(r, "adjustment_warnings", adjustmentWarningColumns, stats.AdjustmentWarnings)
 	view.Unpriced = tabulate(r, "unpriced", unpricedColumns, stats.Unpriced)
+	view.UnpricedTypes = tabulate(r, "unpriced_types", unpricedTypeColumns, stats.UnpricedTypes)
 	view.UnreadableQuantities = tabulate(r, "unreadable", unreadableColumns, stats.Unreadable)
 	view.UnregisteredProjects = tabulate(r, "unregistered_projects", unregisteredColumns, unregistered)
 	view.Violations = tabulate(r, "violations", violationColumns, violations)
 	view.Findings = len(stats.Warnings) + len(metered) + len(counted) + len(attributed) +
-		len(stats.AdjustmentWarnings) + len(stats.Unpriced) + len(stats.Unreadable) + len(unregistered) +
-		len(violations)
+		len(stats.AdjustmentWarnings) + len(stats.Unpriced) + len(stats.UnpricedTypes) +
+		len(stats.Unreadable) + len(unregistered) + len(violations)
 	return view
 }
 
