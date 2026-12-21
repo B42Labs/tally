@@ -37,7 +37,7 @@ import (
 
 const (
 	// TypeTimeGauge is billed over the time a quantity was held, so the
-	// dimension carries a price per unit and hour.
+	// dimension carries a price per unit and hour, or one such price per type.
 	TypeTimeGauge = "time_gauge"
 	// TypeCounter is billed over a quantity the counters pass measured, so the
 	// dimension carries a price per unit.
@@ -64,13 +64,18 @@ type ResourcePricing struct {
 }
 
 // Dimension is one priced metric of a resource type. Type decides which of the
-// two prices carries the value: PricePerUnitHour for TypeTimeGauge,
-// PricePerUnit for TypeCounter. The other one is zero.
+// prices carries the value: PricePerUnit for TypeCounter, and for TypeTimeGauge
+// either PricePerUnitHour or PricePerUnitHourByType. The other ones are zero.
+//
+// PricePerUnitHourByType is keyed by the type a usage carries. It is nil on a
+// dimension with a single price and holds at least one price where it is not, so
+// a nil check is what tells the two forms of a time gauge apart.
 type Dimension struct {
-	Metric           string
-	Type             string
-	PricePerUnitHour decimal.Decimal
-	PricePerUnit     decimal.Decimal
+	Metric                 string
+	Type                   string
+	PricePerUnitHour       decimal.Decimal
+	PricePerUnitHourByType map[string]decimal.Decimal
+	PricePerUnit           decimal.Decimal
 }
 
 // Equal reports whether both models price the same thing. Decimals are compared
@@ -109,17 +114,19 @@ func (r ResourcePricing) equal(other ResourcePricing) bool {
 	for i, d := range r.Dimensions {
 		o := other.Dimensions[i]
 		if d.Metric != o.Metric || d.Type != o.Type ||
-			!d.PricePerUnitHour.Equal(o.PricePerUnitHour) || !d.PricePerUnit.Equal(o.PricePerUnit) {
+			!d.PricePerUnitHour.Equal(o.PricePerUnitHour) || !d.PricePerUnit.Equal(o.PricePerUnit) ||
+			!equalDecimals(d.PricePerUnitHourByType, o.PricePerUnitHourByType) {
 			return false
 		}
 	}
-	return equalModifiers(r.StateModifiers, other.StateModifiers) &&
-		equalModifiers(r.TypeModifiers, other.TypeModifiers)
+	return equalDecimals(r.StateModifiers, other.StateModifiers) &&
+		equalDecimals(r.TypeModifiers, other.TypeModifiers)
 }
 
-// equalModifiers compares two modifier maps by value. A nil map and an empty one
-// are the same thing: neither modifies anything.
-func equalModifiers(a, b map[string]decimal.Decimal) bool {
+// equalDecimals compares two maps of decimals by value: the modifiers of an
+// entry, or the prices a dimension names per type. A nil map and an empty one
+// are the same thing: neither modifies or prices anything.
+func equalDecimals(a, b map[string]decimal.Decimal) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -182,13 +189,14 @@ type resourceFile struct {
 	TypeModifiers  map[string]decimal.Decimal `json:"type_modifiers"`
 }
 
-// dimensionFile is one dimension of that document. The price the dimension's
-// type does not carry is absent from the document and stays zero here.
+// dimensionFile is one dimension of that document. A price the dimension does
+// not carry is absent from the document and stays zero here.
 type dimensionFile struct {
-	Metric           string          `json:"metric"`
-	Type             string          `json:"type"`
-	PricePerUnitHour decimal.Decimal `json:"price_per_unit_hour"`
-	PricePerUnit     decimal.Decimal `json:"price_per_unit"`
+	Metric                 string                     `json:"metric"`
+	Type                   string                     `json:"type"`
+	PricePerUnitHour       decimal.Decimal            `json:"price_per_unit_hour"`
+	PricePerUnitHourByType map[string]decimal.Decimal `json:"price_per_unit_hour_by_type"`
+	PricePerUnit           decimal.Decimal            `json:"price_per_unit"`
 }
 
 // ParseDocument reads a canonical JSON document into a Model. It is the path a
@@ -196,9 +204,10 @@ type dimensionFile struct {
 // has turned a file into one.
 //
 // The document is checked against the embedded schema first, so what the model
-// is built from is a document the schema accepts. Two rules the schema cannot
-// state are checked afterwards: valid_from has to be an RFC 3339 timestamp, and
-// no resource type may price one metric twice.
+// is built from is a document the schema accepts. Three rules the schema cannot
+// state are checked afterwards: valid_from has to be an RFC 3339 timestamp, no
+// resource type may price one metric twice, and none may set type modifiers
+// beside a dimension priced by type.
 func ParseDocument(doc []byte) (Model, error) {
 	compiled, err := schema()
 	if err != nil {
@@ -241,6 +250,14 @@ func ParseDocument(doc []byte) (Model, error) {
 						platform, resourceType, d.Metric)
 				}
 				priced[d.Metric] = true
+
+				// The type already selected the price, so a modifier for the
+				// same type would price it a second time.
+				if d.PricePerUnitHourByType != nil && len(entry.TypeModifiers) > 0 {
+					return Model{}, fmt.Errorf(
+						"%s/%s prices %s by type and sets type_modifiers, and a type is priced once",
+						platform, resourceType, d.Metric)
+				}
 
 				dimensions = append(dimensions, Dimension(d))
 			}

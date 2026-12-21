@@ -47,6 +47,11 @@
                 "metric": {"type": "string", "minLength": 1},
                 "type": {"enum": ["time_gauge", "counter"]},
                 "price_per_unit_hour": {"$ref": "#/$defs/price"},
+                "price_per_unit_hour_by_type": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "additionalProperties": {"$ref": "#/$defs/price"}
+                },
                 "price_per_unit": {"$ref": "#/$defs/price"}
             },
             "oneOf": [
@@ -56,7 +61,15 @@
                     "not": {"required": ["price_per_unit"]}
                 },
                 {
-                    "properties": {"type": {"const": "counter"}},
+                    "properties": {"type": {"const": "time_gauge"}},
+                    "required": ["price_per_unit_hour_by_type"],
+                    "not": {"required": ["price_per_unit"]}
+                },
+                {
+                    "properties": {
+                        "type": {"const": "counter"},
+                        "price_per_unit_hour_by_type": {"maxProperties": 0}
+                    },
                     "required": ["price_per_unit"],
                     "not": {"required": ["price_per_unit_hour"]}
                 }
