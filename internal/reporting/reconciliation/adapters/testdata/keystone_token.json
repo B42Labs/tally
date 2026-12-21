@@ -92,6 +92,20 @@
         ]
       },
       {
+        "id": "d3e4f506172839405162738495061728",
+        "type": "sharev2",
+        "name": "manilav2",
+        "endpoints": [
+          {
+            "id": "e4f50617283940516273849506172839",
+            "interface": "public",
+            "region": "RegionOne",
+            "region_id": "RegionOne",
+            "url": "https://openstack.invalid/share/v2"
+          }
+        ]
+      },
+      {
         "id": "b1c2d3e4f50617283940516273849506",
         "type": "identity",
         "name": "keystone",

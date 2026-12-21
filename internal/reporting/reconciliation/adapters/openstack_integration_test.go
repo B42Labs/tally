@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/b42labs/tally/internal/core/event"
@@ -103,6 +105,52 @@ var copiesCreated = []correction{
 	{
 		resourceType: "volume_snapshot", resourceID: scratchSnapshot,
 		projectID: projectB, at: "2026-06-12T07:45:09Z", state: "error", size: snapshotOf25,
+	},
+}
+
+// The recorded shares, by the ids shares.json and shares_soft_deleted.json hold.
+const (
+	dataShare    = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+	archiveShare = "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c"
+	scratchShare = "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e"
+	legacyShare  = "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+	untypedShare = "8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a"
+	trashShare   = "9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b"
+)
+
+// The sizes the recorded shares are stored with. Two of them have a share type
+// manila names no name for, and their size carries none.
+var (
+	dataShareSize    = map[string]any{"size_gb": 100.0, "type": "default"}
+	archiveShareSize = map[string]any{"size_gb": 200.0, "type": "replicated"}
+	scratchShareSize = map[string]any{"size_gb": 50.0, "type": "replicated"}
+	legacyShareSize  = map[string]any{"size_gb": 20.0}
+	untypedShareSize = map[string]any{"size_gb": 10.0}
+	trashShareSize   = map[string]any{"size_gb": 30.0, "type": "default"}
+)
+
+// sharesCreated is the corrections a first run over shares.json books, each
+// dated at the created_at manila reports.
+var sharesCreated = []correction{
+	{
+		resourceType: "share", resourceID: dataShare,
+		projectID: projectA, at: "2026-06-10T09:00:00Z", state: "available", size: dataShareSize,
+	},
+	{
+		resourceType: "share", resourceID: archiveShare,
+		projectID: projectB, at: "2026-06-14T16:45:00Z", state: "available", size: archiveShareSize,
+	},
+	{
+		resourceType: "share", resourceID: scratchShare,
+		projectID: projectB, at: "2026-06-12T14:30:00Z", state: "error", size: scratchShareSize,
+	},
+	{
+		resourceType: "share", resourceID: legacyShare,
+		projectID: projectA, at: "2026-05-02T08:15:00Z", state: "available", size: legacyShareSize,
+	},
+	{
+		resourceType: "share", resourceID: untypedShare,
+		projectID: projectB, at: "2026-05-03T08:15:00Z", state: "available", size: untypedShareSize,
 	},
 }
 
@@ -628,6 +676,218 @@ func TestOpenStackSync(t *testing.T) {
 		})
 	})
 
+	t.Run("creates the shares the projection does not hold", func(t *testing.T) {
+		const cloud = "os-openstack-shares"
+		openstack := newCloud(t)
+		openstack.serve(t, sharesPath, "shares.json")
+		openstack.serveSoftDeleted(t, "shares_soft_deleted.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud,
+			map[string]any{"os_cloud": testCloud, "include_manila": true})
+
+		res := mustSync(t, syncer, cloud)
+
+		// The strict pipeline measures every size against the schema migration
+		// 0019 seeds, the ones without a type included, so a clean run is what
+		// says the pair reached this database. A share manila holds in error is
+		// booked in that state, and one in the recycle bin like any other.
+		assertStats(t, res.Stats, tally(6, 0, 0))
+		assertRun(t, db, res, statusCompleted)
+		assertCorrections(t, db, cloud, "sync.create", append(slices.Clone(sharesCreated), correction{
+			resourceType: "share", resourceID: trashShare,
+			projectID: projectA, at: "2026-06-20T11:00:00Z", state: "available", size: trashShareSize,
+		}))
+	})
+
+	t.Run("keeps a share in the recycle bin", func(t *testing.T) {
+		const cloud = "os-openstack-share-recycled"
+		openstack := newCloud(t)
+		openstack.serve(t, sharesPath, "shares_before_soft_delete.json")
+		// The first run's recycle bin is empty and the second run's holds the
+		// share, which is what a user deleting it between the two leaves on a
+		// manila that keeps deleted shares for a while.
+		openstack.serveSoftDeleted(t, "shares_empty.json", "shares_soft_deleted.json", "shares_empty.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud,
+			map[string]any{"os_cloud": testCloud, "include_manila": true})
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(1, 0, 0))
+
+		// Soft-deleted, the share drops out of manila's default listing while it
+		// still occupies the storage. The run observes it in the recycle bin, so
+		// the absence pass has nothing to book.
+		openstack.reload(t, sharesPath, "shares_empty.json")
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(0, 0, 0))
+		assertRun(t, db, res, statusCompleted)
+		assertCorrections(t, db, cloud, "sync.delete", nil)
+
+		// Once manila removed it, both listings are empty and complete, and the
+		// absence pass books the delete at the poll.
+		openstack.reload(t, sharesPath, "shares_empty.json")
+		res = mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(0, 0, 1))
+		assertCorrections(t, db, cloud, "sync.delete", []correction{
+			{resourceType: "share", resourceID: trashShare, projectID: projectA, at: rfc(pollTime)},
+		})
+	})
+
+	t.Run("books a share a migration's delete took out as created again at the poll", func(t *testing.T) {
+		const cloud = "os-openstack-share-migrated"
+		openstack := newCloud(t)
+		openstack.serve(t, sharesPath, "shares.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud,
+			map[string]any{"os_cloud": testCloud, "include_manila": true})
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(5, 0, 0))
+
+		// A host-assisted migration deletes the share instance it moved the data
+		// off, and manila announces that with a share.delete.end of the share's
+		// own id, which the collector books like a real delete.
+		bookOnTheBus(t, db, pipeline, event.Event{
+			EventID: "a1b2c3d4-0000-4000-8000-000000000001", Timestamp: pollTime.Add(-24 * time.Hour),
+			EventType: "share.delete.end", Platform: platform, Cloud: cloud, ResourceType: "share",
+			ResourceID: dataShare, ProjectID: projectA,
+		})
+
+		// Manila still lists the share, so the next run books it created again,
+		// at the poll: the projection held it, so manila's created_at would sort
+		// before the delete and change nothing.
+		openstack.reload(t, sharesPath, "shares.json")
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(1, 0, 0))
+		assertRun(t, db, res, statusCompleted)
+		want := slices.Clone(sharesCreated)
+		want = slices.Insert(want, 1, correction{
+			resourceType: "share", resourceID: dataShare,
+			projectID: projectA, at: rfc(pollTime), state: "available", size: dataShareSize,
+		})
+		assertCorrections(t, db, cloud, "sync.create", want)
+	})
+
+	t.Run("counts the type an older manila never announced as refreshed", func(t *testing.T) {
+		const cloud = "os-openstack-share-untyped"
+		openstack := newCloud(t)
+		openstack.serve(t, sharesPath, "shares.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud,
+			map[string]any{"os_cloud": testCloud, "include_manila": true})
+
+		// What the collector booked off the bus: a manila before 2023.2 named no
+		// share type for the data share, the archive share's create named
+		// another type than manila lists now, the two shares manila names no type
+		// for were booked as they are, and the scratch share's create was lost.
+		created := func(id, project string, size map[string]any) event.Event {
+			available := "available"
+			return event.Event{
+				EventID: "share-create-" + id, Timestamp: pollTime.Add(-48 * time.Hour),
+				EventType: "share.create.end", Platform: platform, Cloud: cloud, ResourceType: "share",
+				ResourceID: id, ProjectID: project,
+				Payload: event.PayloadEnvelope{State: &available, Size: size},
+			}
+		}
+		bookOnTheBus(t, db, pipeline,
+			created(dataShare, projectA, map[string]any{"size_gb": 100}),
+			created(archiveShare, projectB, map[string]any{"size_gb": 200, "type": "default"}),
+			created(legacyShare, projectA, map[string]any{"size_gb": 20}),
+			created(untypedShare, projectB, map[string]any{"size_gb": 10}))
+
+		res := mustSync(t, syncer, cloud)
+
+		want := tally(1, 1, 0)
+		want.Refreshed = 1
+		assertStats(t, res.Stats, want)
+		assertRun(t, db, res, statusCompleted)
+		assertCorrections(t, db, cloud, "sync.update", []correction{
+			{
+				resourceType: "share", resourceID: dataShare,
+				projectID: projectA, at: rfc(pollTime), state: "available", size: dataShareSize,
+			},
+			{
+				resourceType: "share", resourceID: archiveShare,
+				projectID: projectB, at: rfc(pollTime), state: "available", size: archiveShareSize,
+			},
+		})
+	})
+
+	t.Run("keeps every share when manila fails a listing", func(t *testing.T) {
+		tests := []struct {
+			name string
+			// refused reports whether manila refuses a request on the second run.
+			refused func(query url.Values) bool
+			code    int
+			errors  int
+		}{
+			{
+				name:    "the recycle bin listing fails",
+				refused: func(query url.Values) bool { return query.Get("is_soft_deleted") == "true" },
+				code:    http.StatusInternalServerError, errors: 1,
+			},
+			{
+				name:    "manila cannot speak the microversion",
+				refused: func(url.Values) bool { return true },
+				code:    http.StatusNotAcceptable, errors: 2,
+			},
+		}
+		for i, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				cloud := fmt.Sprintf("os-openstack-shares-refused-%d", i)
+				openstack := newCloud(t)
+				var refusing atomic.Bool
+				listed := openstack.fixture(t, "shares.json")
+				openstack.mux.HandleFunc("GET "+sharesPath, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					query := r.URL.Query()
+					switch {
+					case refusing.Load() && tt.refused(query):
+						w.WriteHeader(tt.code)
+						_, _ = fmt.Fprintf(w, `{"error": {"code": %d, "message": "refused"}}`, tt.code)
+					case refusing.Load() || query.Get("is_soft_deleted") == "true":
+						// The second run's default listing names no share, which
+						// would book every one of them deleted were the type
+						// complete.
+						_, _ = w.Write([]byte(`{"shares": []}`))
+					default:
+						_, _ = w.Write(listed)
+					}
+				})
+				openstack.serve(t, volumesPath, "volumes.json")
+				writeCloudsYAML(t, openstack.URL)
+				syncer := newSyncer(t, db, pipeline, cloud,
+					map[string]any{"os_cloud": testCloud, "include_manila": true})
+				first := mustSync(t, syncer, cloud)
+				if first.Stats.Created == 0 {
+					t.Fatalf("stats = %+v, want the first run to create the shares", first.Stats)
+				}
+
+				refusing.Store(true)
+				openstack.reload(t, volumesPath, "volumes.json")
+				res, err := syncer.Sync(t.Context(), cloud, nil)
+
+				if err == nil {
+					t.Fatal("Sync() error = nil, want the run reporting the listing it could not read")
+				}
+				if len(res.Stats.Errors) != tt.errors {
+					t.Errorf("stats errors = %v, want %d", res.Stats.Errors, tt.errors)
+				}
+				for _, reason := range res.Stats.Errors {
+					if !strings.HasPrefix(reason, "enumerating share: ") {
+						t.Errorf("stats error = %q, want it to name the share listing", reason)
+					}
+				}
+				assertRun(t, db, res, statusFailed)
+				// The other types are still reconciled: the volumes cinder lists
+				// again are left as they are, and no share is deleted.
+				if res.Stats.Deleted != 0 {
+					t.Errorf("stats = %+v, want nothing deleted", res.Stats)
+				}
+				assertCorrections(t, db, cloud, "sync.delete", nil)
+			})
+		}
+	})
+
 	t.Run("creates a load balancer the seeded schema accepts", func(t *testing.T) {
 		const cloud = "os-openstack-octavia"
 		openstack := newCloud(t)
@@ -855,6 +1115,34 @@ func assertNetwork(t *testing.T, db storetest.DB, cloud string, want []network.R
 	}
 	if !observedAt.Equal(at) {
 		t.Errorf("observed_at of %s = %s, want %s", cloud, rfc(observedAt), rfc(at))
+	}
+}
+
+// bookOnTheBus ingests events as the collector sends them, through the
+// pipeline the subtests sync with, and fails the test unless every one of them
+// is stored.
+func bookOnTheBus(t *testing.T, db storetest.DB, pipeline *ingest.Pipeline, events ...event.Event) {
+	t.Helper()
+
+	items := make([]json.RawMessage, 0, len(events))
+	for _, e := range events {
+		e.Source = event.SourceCollector
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatalf("marshaling event %s: %v", e.EventID, err)
+		}
+		items = append(items, raw)
+	}
+	var out ingest.Outcome
+	if err := db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
+		var err error
+		out, err = pipeline.Ingest(t.Context(), tx, items, event.SourceCollector, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("Ingest() error = %v, want nil", err)
+	}
+	if len(out.Rejected) != 0 || out.Accepted != len(events) {
+		t.Fatalf("Ingest() accepted %d and rejected %v, want all %d stored", out.Accepted, out.Rejected, len(events))
 	}
 }
 
