@@ -56,6 +56,11 @@ var noiseTypes = []string{
 	"snapshot.delete.start",
 	"backup.create.start",
 	"backup.delete.start",
+	// manila
+	"share.create.start",
+	"share.extend.start",
+	"share.shrink.start",
+	"share.delete.start",
 	// neutron
 	"network.create.start",
 	"network.create.end",
@@ -155,6 +160,8 @@ func buildWorld(t *testing.T, seed uint64) *generator {
 		july2026, july2026.AddDate(0, 1, 0), testCloud)
 	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
 	g.copyIDs = copyIdentifiers(seed, testCloud, july2026)
+	g.shareShape = rand.New(rand.NewPCG(seed, shareShapeStream))
+	g.shareIDs = shareIdentifiers(seed, testCloud, july2026)
 	return g
 }
 
@@ -163,7 +170,7 @@ func buildWorld(t *testing.T, seed uint64) *generator {
 // short of one type, whichever seed an operator picks, so every seed is held
 // against the whole list rather than one month against most of it.
 func TestEverySeedRendersTheWholeCatalogue(t *testing.T) {
-	const want = 67
+	const want = 71
 	if len(noiseTypes) != want {
 		t.Fatalf("the catalogue names %d types, want %d: the list is what the member sets and the "+
 			"sequences below are held against", len(noiseTypes), want)
@@ -342,6 +349,8 @@ func TestExchangeForNamesEveryService(t *testing.T) {
 		{"volume.attach.start", "openstack"},
 		{"snapshot.create.start", "openstack"},
 		{"backup.delete.end", "openstack"},
+		{"share.create.start", "openstack"},
+		{"share.shrink.end", "openstack"},
 		{"network.create.end", "neutron"},
 		{"subnet.delete.start", "neutron"},
 		{"router.interface.create", "neutron"},

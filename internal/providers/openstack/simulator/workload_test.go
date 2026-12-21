@@ -116,6 +116,8 @@ func buildMonth(t *testing.T, seed uint64) *generator {
 		july2026, july2026.AddDate(0, 1, 0), testCloud)
 	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
 	g.copyIDs = copyIdentifiers(seed, testCloud, july2026)
+	g.shareShape = rand.New(rand.NewPCG(seed, shareShapeStream))
+	g.shareIDs = shareIdentifiers(seed, testCloud, july2026)
 	g.run()
 	slices.SortStableFunc(g.schedule, func(a, b Transition) int { return a.At.Compare(b.At) })
 	return g
@@ -220,6 +222,27 @@ func window(transitions []Transition, match func(Transition) bool) (first, last 
 func isClaimDelete(transition Transition) bool {
 	name, _ := transition.Payload["display_name"].(string)
 	return transition.EventType == "volume.delete.end" && strings.Contains(name, "-dynamic-pvc-")
+}
+
+// TestJulyRendersTheDocumentedTotals pins the totals the guides state for seed
+// 1 over July 2026 with every switch off: the notifications the month renders,
+// the ones the collector books, and the distinct event types among them.
+func TestJulyRendersTheDocumentedTotals(t *testing.T) {
+	schedule := generateMonth(t, 1, july2026, testCloud)
+
+	types := map[string]struct{}{}
+	for _, transition := range schedule {
+		types[transition.EventType] = struct{}{}
+	}
+	if got, want := len(schedule), 15807; got != want {
+		t.Errorf("the month renders %d notifications, want %d", got, want)
+	}
+	if got, want := len(schedule.Billable()), 2234; got != want {
+		t.Errorf("the month books %d notifications, want %d", got, want)
+	}
+	if got, want := len(types), 103; got != want {
+		t.Errorf("the month renders %d distinct event types, want %d", got, want)
+	}
 }
 
 func TestGenerateIsDeterministic(t *testing.T) {

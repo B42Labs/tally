@@ -269,8 +269,8 @@ const labelEventType = "event_type"
 // can mint, and 128 is several times the mapping table, which is the vocabulary
 // a healthy deployment stays inside. It equals the 128 of
 // internal/reporting/metrics without tracking it: the two are not meant to move
-// together. It is 128 rather than 100 because the eight snapshot and backup
-// types take a simulated month to 95 distinct types, and the versioned nova
+// together. It is 128 rather than 100 because the snapshot, backup and share
+// types take a simulated month to 103 distinct types, and the versioned nova
 // names the refused-shapes switch adds would leave such a month no room under
 // 100.
 //

@@ -30,10 +30,10 @@ type Transition struct {
 	EventType string
 	// Exchange is the notification exchange the type belongs on. A month uses
 	// eight: nova, openstack, neutron, glance, octavia, keystone, designate, and
-	// barbican. The second is oslo's default, which cinder publishes on because
-	// it sets no control_exchange of its own. The collector's default binds
-	// nova, neutron, openstack, and glance, and a deployment lists the other
-	// four itself.
+	// barbican. The second is oslo's default, which cinder and manila publish
+	// on because neither sets a control_exchange of its own. The collector's
+	// default binds nova, neutron, openstack, and glance, and a deployment
+	// lists the other four itself.
 	Exchange string
 	// Billable reports whether the collector's mapping records an event for this
 	// notification. It is false on the image.create that precedes an upload,
@@ -50,6 +50,10 @@ type Transition struct {
 	// the transition's message id to the copy identifier stream, so the copies
 	// renumber nothing the rest of the month books.
 	volumeCopy bool
+	// share marks a booked transition of a file share (shares.go). It sends the
+	// transition's message id to the share identifier stream, for the reason
+	// volumeCopy sends a copy's to the copy identifier stream.
+	share bool
 	// truncated marks a transition that is rendered as an envelope whose
 	// oslo.message is cut in half, so the collector's ParseEnvelope refuses it.
 	// Nothing on the wire names it: it is set on the truncated twin of the
@@ -120,10 +124,11 @@ const (
 // exchangeFor names the exchange a type is published on. The eight are nova,
 // openstack, neutron, glance, octavia, keystone, designate, and barbican: each
 // service's own, except that cinder sets no control_exchange and publishes its
-// volume, snapshot, and backup types on oslo's default, openstack. A type
-// outside them is one this package does not generate, and it is reported as the
-// empty exchange rather than guessed at, because a wrong exchange is a
-// notification no bound queue receives.
+// volume, snapshot, and backup types on oslo's default, openstack, and manila
+// sets none either and publishes its share types there too. A type outside
+// them is one this package does not generate, and it is reported as the empty
+// exchange rather than guessed at, because a wrong exchange is a notification
+// no bound queue receives.
 func exchangeFor(eventType string) string {
 	switch {
 	case strings.HasPrefix(eventType, "compute."),
@@ -132,7 +137,8 @@ func exchangeFor(eventType string) string {
 		return "nova"
 	case strings.HasPrefix(eventType, "volume."),
 		strings.HasPrefix(eventType, "snapshot."),
-		strings.HasPrefix(eventType, "backup."):
+		strings.HasPrefix(eventType, "backup."),
+		strings.HasPrefix(eventType, "share."):
 		return "openstack"
 	case strings.HasPrefix(eventType, "floatingip."),
 		strings.HasPrefix(eventType, "network."),
@@ -287,9 +293,16 @@ type GardenerProject struct {
 // the first two streams is what leaves every instant, id, and message id the
 // rest of the month books where it was.
 //
+// The file shares of the classic tenants (shares.go) draw from two more streams
+// of their own, for the same reason: the share shape stream, seeded by the seed
+// alone, decides when they happen, and the share identifier stream, salted like
+// the identifier stream, names them and hands out their message ids. They
+// joined the month after the copies, and nothing the month booked before them
+// moved.
+//
 // The fault switches (faults.go) draw from streams of their own, one per switch
 // and seeded by the seed together with the switch's name. None of them draws
-// from the shape stream, so a month with every switch off consumes the five
+// from the shape stream, so a month with every switch off consumes the seven
 // streams above exactly as it would without the switches, and missing-create
 // draws from the pre-existing stream, which is what makes the two pick the same
 // instances for one seed.
@@ -309,6 +322,8 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 	g.faults = faults
 	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
 	g.copyIDs = copyIdentifiers(seed, cloud, start)
+	g.shareShape = rand.New(rand.NewPCG(seed, shareShapeStream))
+	g.shareIDs = shareIdentifiers(seed, cloud, start)
 	// missing-create draws from the pre-existing stream on purpose: the two
 	// exclude each other, and one stream between them means both pick the same
 	// instances with the same leads for one seed.
@@ -330,7 +345,8 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 	// the identifier stream would tie the ids of the billable month to how much
 	// noise stands beside it, and a catalogue one transition longer would
 	// renumber every event the collector books for every seed. The copies take
-	// theirs from the copy identifier stream for the same reason.
+	// theirs from the copy identifier stream for the same reason, and the shares
+	// theirs from the share identifier stream.
 	for i := range g.schedule {
 		if g.schedule[i].noise {
 			g.schedule[i].MessageID = g.noiseIDs.nextUUID()
@@ -338,6 +354,10 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 		}
 		if g.schedule[i].volumeCopy {
 			g.schedule[i].MessageID = g.copyIDs.nextUUID()
+			continue
+		}
+		if g.schedule[i].share {
+			g.schedule[i].MessageID = g.shareIDs.nextUUID()
 			continue
 		}
 		g.schedule[i].MessageID = identifiers.nextUUID()
@@ -430,6 +450,10 @@ type generator struct {
 	// message ids from the second.
 	copyShape *rand.Rand
 	copyIDs   idReader
+	// shareShape and shareIDs are the two streams the file shares draw from
+	// (shares.go), split the way the copy streams are.
+	shareShape *rand.Rand
+	shareIDs   idReader
 
 	// networkID is the external network the month's addresses come from. There
 	// is one per month, the way a deployment has one.
@@ -622,12 +646,13 @@ func (g *generator) tenants() ([]Tenant, []GardenerProject) {
 // The classic tenants come first. Their phases are ordered the way a tenant
 // works: the images come first because an instance boots from one, the volumes
 // and addresses follow the instances they belong to, and the tear-down comes
-// last. The snapshots and the backups of a tenant's volumes close its block,
-// because they are drawn from streams of their own and change nothing the
-// phases before them draw. The Gardener projects follow, each shoot walking its
-// own days, and the CI tenant comes last, bursting its runners through the
-// working days of the month. The daily existence audits close the month, once
-// every workload has put its instances into the schedule.
+// last. The snapshots and the backups of a tenant's volumes and then its file
+// shares close its block, because they are drawn from streams of their own and
+// change nothing the phases before them draw. The Gardener projects follow,
+// each shoot walking its own days, and the CI tenant comes last, bursting its
+// runners through the working days of the month. The daily existence audits
+// close the month, once every workload has put its instances into the
+// schedule.
 func (g *generator) run() {
 	g.workload = workloadClassic
 	for index, p := range g.projects {
@@ -639,6 +664,7 @@ func (g *generator) run() {
 		accepting := g.projects[(index+1)%len(g.projects)]
 		g.spareVolume(p, accepting)
 		g.copies(p, accepting)
+		g.shares(p)
 	}
 
 	g.workload = workloadGardener

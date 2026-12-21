@@ -14,9 +14,9 @@ import (
 )
 
 // billableDigest is the SHA-256 over the billable transitions of seed 1 over
-// July 2026 on testCloud that are not a volume snapshot or a volume backup, one
-// line per transition in schedule order. It was taken from the generator as it
-// stood before the snapshots and the backups joined the month.
+// July 2026 on testCloud that are not a volume snapshot, a volume backup or a
+// file share, one line per transition in schedule order. It was taken from the
+// generator as it stood before the snapshots and the backups joined the month.
 const billableDigest = "84657152d3bdaff0d08567410d117d0e91737b3316b70474c67c0b48f4fead01"
 
 // TestCopiesLeaveTheRestOfTheMonthAsItWas is the guard on the two streams the
@@ -37,6 +37,9 @@ func TestCopiesLeaveTheRestOfTheMonthAsItWas(t *testing.T) {
 			copies++
 			continue
 		}
+		if transition.share {
+			continue
+		}
 		_, _ = fmt.Fprintf(digest, "%s %s %s %s\n", transition.At.UTC().Format(time.RFC3339),
 			transition.EventType, transition.ResourceID, transition.MessageID)
 	}
@@ -52,28 +55,12 @@ func TestCopiesLeaveTheRestOfTheMonthAsItWas(t *testing.T) {
 	}
 }
 
-// TestCopiesGrowJulyByTheDocumentedFigures pins the figures the guides state
-// for seed 1 over July 2026 with every switch off, and what each classic
-// project holds: two snapshots and two backups, of which one each is deleted
-// inside the month. The snapshot of the spare volume is the accepting
-// project's.
+// TestCopiesGrowJulyByTheDocumentedFigures pins what each classic project
+// holds for seed 1 over July 2026 with every switch off: two snapshots and two
+// backups, of which one each is deleted inside the month. The snapshot of the
+// spare volume is the accepting project's. TestJulyRendersTheDocumentedTotals
+// pins the month's totals.
 func TestCopiesGrowJulyByTheDocumentedFigures(t *testing.T) {
-	schedule := generateMonth(t, 1, july2026, testCloud)
-
-	types := map[string]struct{}{}
-	for _, transition := range schedule {
-		types[transition.EventType] = struct{}{}
-	}
-	if got, want := len(schedule), 15777; got != want {
-		t.Errorf("the month renders %d notifications, want %d", got, want)
-	}
-	if got, want := len(schedule.Billable()), 2219; got != want {
-		t.Errorf("the month books %d notifications, want %d", got, want)
-	}
-	if got, want := len(types), 95; got != want {
-		t.Errorf("the month renders %d distinct event types, want %d", got, want)
-	}
-
 	g := buildMonth(t, 1)
 	perProject := map[string]map[string]int{}
 	for _, transition := range g.schedule {
@@ -308,8 +295,8 @@ func TestOracleStatesTheCopiesWithTheirSizes(t *testing.T) {
 		t.Fatalf("ReadOracle() error = %v, want nil", err)
 	}
 
-	if oracle.Format != 7 {
-		t.Errorf("the oracle states format %d, want 7", oracle.Format)
+	if oracle.Format != oracleFormat {
+		t.Errorf("the oracle states format %d, want %d", oracle.Format, oracleFormat)
 	}
 	resources := map[string]int{}
 	kinds := map[string]int{}

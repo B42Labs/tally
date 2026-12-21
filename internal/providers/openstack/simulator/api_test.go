@@ -38,6 +38,7 @@ const (
 	floatingIPsPath   = "/network/v2.0/floatingips"
 	imagesPath        = "/image/v2/images"
 	loadBalancersPath = "/load-balancer/v2.0/lbaas/loadbalancers"
+	sharesPath        = "/share/v2/shares/detail"
 )
 
 // cloudDay is midnight at the start of the nth day of the month.
@@ -319,11 +320,12 @@ func TestFakeAPIIssuesOneTokenPerRun(t *testing.T) {
 	// host it names is the one the request arrived on: the same handler serves a
 	// container reaching it under one address and this test under another.
 	want := map[string]string{
-		"compute":       "/compute/v2.1",
-		"block-storage": "/volume/v3",
-		"network":       "/network",
-		"image":         "/image",
-		"load-balancer": "/load-balancer",
+		"compute":            "/compute/v2.1",
+		"block-storage":      "/volume/v3",
+		"network":            "/network",
+		"image":              "/image",
+		"load-balancer":      "/load-balancer",
+		"shared-file-system": "/share/v2",
 	}
 	if len(answer.Token.Catalog) != len(want) {
 		t.Fatalf("the catalog holds %d services, want %d", len(answer.Token.Catalog), len(want))
@@ -401,8 +403,8 @@ func TestFakeAPIRefusesACallerItDidNotIssueTo(t *testing.T) {
 			serversPath, status, http.StatusOK, body)
 	}
 
-	// The snapshot and the backup listings demand the token as well.
-	for _, path := range []string{snapshotsPath, backupsPath} {
+	// The snapshot, the backup and the share listings demand the token as well.
+	for _, path := range []string{snapshotsPath, backupsPath, sharesPath} {
 		t.Run(path, func(t *testing.T) {
 			if status, body := askCloud(t, server, "", path); status != http.StatusUnauthorized {
 				t.Errorf("GET %s without a token = %d, want %d (body %q)",
@@ -776,6 +778,44 @@ func TestFakeAPIServesNoHiddenImage(t *testing.T) {
 	}
 }
 
+// TestFakeAPIServesNoShareInTheRecycleBin holds manila's share path to the two
+// listings a run sends. The recycle bin has to come back empty: the world puts
+// no share in it, and a share answered by both listings would be observed
+// twice by every sync of the month.
+func TestFakeAPIServesNoShareInTheRecycleBin(t *testing.T) {
+	server, token := cloudServer(t, cloudDay(10),
+		oneResource(typeShare, "share-01", cloudDay(2), cloudTo, stateAvailable,
+			shareSizeOf(&share{sizeGB: 100, shareType: "default"})))
+
+	// Manila reads is_soft_deleted as a boolean string, so any spelling of
+	// true asks for the recycle bin and false for the shares outside it.
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{name: "the recycle bin", query: "?all_tenants=true&is_soft_deleted=true", want: nil},
+		{name: "the recycle bin in another case", query: "?is_soft_deleted=True", want: nil},
+		{
+			name:  "the shares outside it asked explicitly",
+			query: "?all_tenants=true&is_soft_deleted=false",
+			want:  []string{"share-01"},
+		},
+		{name: "the default listing", query: "?all_tenants=true", want: []string{"share-01"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := sharesPath + tc.query
+			status, body := askCloud(t, server, token, path)
+			if status != http.StatusOK {
+				t.Fatalf("GET %s = %d, want %d (body %q)", path, status, http.StatusOK, body)
+			}
+			if got := servedIDs(t, body, "shares"); !slices.Equal(got, tc.want) {
+				t.Errorf("GET %s answered with %v, want %v", path, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestFakeAPIHoldsTheInventoryAtTheEndOfTheMonth covers the clock that has run
 // past the month. Every interval of an oracle ends inside the period, so a
 // listing answered at the clock's own instant would report a cloud that lost
@@ -822,7 +862,9 @@ func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 		oneResource(typeVolumeSnapshot, "snapshot-01", cloudDay(3), cloudTo, stateAvailable,
 			snapshotSizeOf(&snapshot{sizeGB: 100})),
 		oneResource(typeVolumeBackup, "backup-01", cloudDay(4), cloudTo, stateAvailable,
-			backupSizeOf(&backup{sizeGB: 50, parentID: "backup-00"})))
+			backupSizeOf(&backup{sizeGB: 50, parentID: "backup-00"})),
+		oneResource(typeShare, "share-01", cloudDay(5), cloudTo, stateAvailable,
+			shareSizeOf(&share{sizeGB: 150, shareType: "replicated"})))
 
 	t.Run("the size a snapshot was taken at", func(t *testing.T) {
 		document := servedListing(t, server, token, snapshotsPath, "snapshots")
@@ -839,6 +881,20 @@ func TestFakeAPIServesTheSizesTheOracleStates(t *testing.T) {
 		holdsMember(t, document, "status", stateAvailable)
 		holdsMember(t, document, "os-backup-project-attr:project_id", cloudTenant)
 		holdsMember(t, document, "created_at", cloudDay(4).Format(fractionalLayout))
+	})
+
+	t.Run("the size and the type of a share", func(t *testing.T) {
+		document := servedListing(t, server, token, sharesPath, "shares")
+		holdsMember(t, document, "size", float64(150))
+		holdsMember(t, document, "share_type_name", "replicated")
+		holdsMember(t, document, "share_type", shareTypeIDs["replicated"])
+		holdsMember(t, document, "status", stateAvailable)
+		holdsMember(t, document, "project_id", cloudTenant)
+		holdsMember(t, document, "is_soft_deleted", false)
+		holdsMember(t, document, "created_at", cloudDay(5).Format(fractionalLayout))
+		if value, ok := document["updated_at"]; ok {
+			t.Errorf("the document holds updated_at = %#v, want no such member, which manila does not list", value)
+		}
 	})
 
 	t.Run("the flavor a server carries", func(t *testing.T) {

@@ -154,6 +154,12 @@ func backupSizeOf(b *backup) map[string]any {
 	return map[string]any{"size_gb": json.Number(strconv.Itoa(b.sizeGB)), "type": kind}
 }
 
+// shareSizeOf describes a file share by its provisioned size and the name of
+// its share type.
+func shareSizeOf(s *share) map[string]any {
+	return map[string]any{"size_gb": json.Number(strconv.Itoa(s.sizeGB)), "type": s.shareType}
+}
+
 // imageSizeOf describes an image. Glance reports bytes, and every image of a
 // month is a whole number of quarter gibibytes, so the quotient is exact. The
 // name and the release are stated where they are not empty, which is the rule
@@ -262,6 +268,11 @@ var billableTypes = map[string]billableType{
 	"backup.create.end":   {"volume_backup", "backup.create.end"},
 	"backup.delete.end":   {"volume_backup", "backup.delete.end"},
 
+	"share.create.end": {"share", "share.create.end"},
+	"share.delete.end": {"share", "share.delete.end"},
+	"share.extend.end": {"share", "share.extend.end"},
+	"share.shrink.end": {"share", "share.shrink.end"},
+
 	"floatingip.create.end": {"floating_ip", "floatingip.create.end"},
 	"floatingip.delete.end": {"floating_ip", "floatingip.delete.end"},
 
@@ -302,7 +313,8 @@ var billableTypes = map[string]billableType{
 // the next billable notification about it. Format 6 adds image_id to the size
 // of an instance booted from an image, and name, os_distro and os_version to
 // the size of an image. Format 7 books volume snapshots and volume backups.
-const oracleFormat = 7
+// Format 8 books file shares.
+const oracleFormat = 8
 
 // Oracle is the generator's statement of what a month contained: for every
 // billable resource the intervals of constant state, size and project it

@@ -244,6 +244,11 @@ var (
 		"num_dependent_backups", "parent_id", "service", "service_metadata", "size", "snapshot_id",
 		"status", "tenant_id", "user_id", "volume_id",
 	}
+	shareMembers = []string{
+		"availability_zone", "description", "host", "is_public", "name", "project_id", "proto",
+		"share_group_id", "share_id", "share_type", "share_type_id", "size", "snapshot_id", "status",
+		"user_id",
+	}
 	imageMembers = []string{
 		"checksum", "container_format", "created_at", "disk_format", "id", "min_disk", "min_ram",
 		"name", "owner", "properties.os_distro", "properties.os_version", "protected", "size",
@@ -360,6 +365,11 @@ var noiseMembers = map[string][]string{
 	"snapshot.delete.start":        snapshotMembers,
 	"backup.create.start":          backupMembers,
 	"backup.delete.start":          backupMembers,
+
+	"share.create.start": shareMembers,
+	"share.extend.start": shareMembers,
+	"share.shrink.start": shareMembers,
+	"share.delete.start": shareMembers,
 
 	"network.create.start": {"network.admin_state_up", "network.name"},
 	"network.create.end": {
