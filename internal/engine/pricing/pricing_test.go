@@ -231,6 +231,26 @@ func TestParseExampleModel(t *testing.T) {
 	})
 }
 
+func TestShippedModelPricesABareMetalServerByType(t *testing.T) {
+	entry, ok := mustParse(t, string(readFile(t, examplePath))).Pricing["openstack"]["baremetal_server"]
+	if !ok || len(entry.Dimensions) != 1 {
+		t.Fatalf("openstack/baremetal_server = %+v, want one dimension", entry)
+	}
+
+	got := entry.Dimensions[0]
+	if got.Metric != "count" || got.Type != pricing.TypeTimeGauge {
+		t.Errorf("Dimensions[0] = %s/%s, want count/%s", got.Metric, got.Type, pricing.TypeTimeGauge)
+	}
+	if len(got.PricePerUnitHourByType) != 1 || !got.PricePerUnitHourByType["bm1.gpu"].Equal(dec(t, "12.50")) {
+		t.Errorf("PricePerUnitHourByType = %v, want bm1.gpu at 12.50", got.PricePerUnitHourByType)
+	}
+	// The machine is reserved whether it is powered on or not, so the shipped
+	// entry bills no state lower.
+	if len(entry.StateModifiers) != 0 || len(entry.TypeModifiers) != 0 {
+		t.Errorf("modifiers = %v and %v, want none", entry.StateModifiers, entry.TypeModifiers)
+	}
+}
+
 func TestPriceSpellings(t *testing.T) {
 	asString := mustParse(t, fmt.Sprintf(oneDimension, `"0.02"`))
 	asNumber := mustParse(t, fmt.Sprintf(oneDimension, "0.02"))
