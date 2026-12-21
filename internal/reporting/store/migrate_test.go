@@ -69,8 +69,8 @@ var wantTables = []string{
 
 // wantResourceTypes is the registry the chain seeds: the size schema of every
 // OpenStack type, keyed by "platform/resource_type". Migration 0002 carries the
-// first four, 0006 the load balancer, and 0013 the volume snapshot and the
-// volume backup.
+// first four, 0006 the load balancer, 0013 the volume snapshot and the volume
+// backup, and 0019 the share.
 var wantResourceTypes = map[string]string{
 	"openstack/instance": `{
 		"type": "object",
@@ -124,6 +124,14 @@ var wantResourceTypes = map[string]string{
 		               "type": {"enum": ["full", "incremental"]}},
 		"additionalProperties": true,
 		"x-tally-seed": 13
+	}`,
+	"openstack/share": `{
+		"type": "object",
+		"required": ["size_gb"],
+		"properties": {"size_gb": {"type": "number", "exclusiveMinimum": 0},
+		               "type": {"type": "string"}},
+		"additionalProperties": true,
+		"x-tally-seed": 19
 	}`,
 }
 
@@ -455,7 +463,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want nil", err)
 		}
-		if want := []int64{18, 17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{19, 18, 17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 		if tableExists(t, s, "size_names") {
@@ -490,7 +498,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(11) error = %v, want the rollback to tolerate the table that is gone", err)
 		}
-		if want := []int64{18, 17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
+		if want := []int64{19, 18, 17, 16, 15, 14, 13, 12}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(11) = %v, want %v", rolledBack, want)
 		}
 	})
@@ -518,7 +526,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(13) error = %v, want nil", err)
 		}
-		if want := []int64{18, 17, 16, 15, 14}; !slices.Equal(rolledBack, want) {
+		if want := []int64{19, 18, 17, 16, 15, 14}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(13) = %v, want %v", rolledBack, want)
 		}
 		if _, ok := columnNullable(t, s, "current_resources", "state_since"); ok {
@@ -602,7 +610,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(14) error = %v, want nil", err)
 		}
-		if want := []int64{18, 17, 16, 15}; !slices.Equal(rolledBack, want) {
+		if want := []int64{19, 18, 17, 16, 15}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(14) = %v, want %v", rolledBack, want)
 		}
 		for _, table := range []string{"instance_usage_measured_days", "instance_usage_days"} {
@@ -630,7 +638,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("MigrateDownTo(15) error = %v, want nil", err)
 			}
-			if want := []int64{18, 17, 16}; !slices.Equal(rolledBack, want) {
+			if want := []int64{19, 18, 17, 16}; !slices.Equal(rolledBack, want) {
 				t.Errorf("MigrateDownTo(15) = %v, want %v", rolledBack, want)
 			}
 			if _, ok := columnNullable(t, s, "current_resources", "application"); ok {
@@ -644,7 +652,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Migrate() error = %v, want nil", err)
 			}
-			if want := []int64{16, 17, 18}; !slices.Equal(applied, want) {
+			if want := []int64{16, 17, 18, 19}; !slices.Equal(applied, want) {
 				t.Errorf("Migrate() = %v, want %v", applied, want)
 			}
 			// Every row names an application, so the column takes no NULL.
@@ -731,7 +739,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("MigrateDownTo(16) error = %v, want nil", err)
 			}
-			if want := []int64{18, 17}; !slices.Equal(rolledBack, want) {
+			if want := []int64{19, 18, 17}; !slices.Equal(rolledBack, want) {
 				t.Errorf("MigrateDownTo(16) = %v, want %v", rolledBack, want)
 			}
 			for _, table := range []string{"network_resources", "network_observed_clouds"} {
@@ -750,7 +758,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Migrate() error = %v, want nil", err)
 			}
-			if want := []int64{17, 18}; !slices.Equal(applied, want) {
+			if want := []int64{17, 18, 19}; !slices.Equal(applied, want) {
 				t.Errorf("Migrate() = %v, want %v", applied, want)
 			}
 			for table, want := range map[string][]string{
@@ -859,7 +867,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("MigrateDownTo(17) error = %v, want nil", err)
 			}
-			if want := []int64{18}; !slices.Equal(rolledBack, want) {
+			if want := []int64{19, 18}; !slices.Equal(rolledBack, want) {
 				t.Errorf("MigrateDownTo(17) = %v, want %v", rolledBack, want)
 			}
 			for table, names := range columns {
@@ -877,7 +885,7 @@ func TestMigrate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Migrate() error = %v, want nil", err)
 			}
-			if want := []int64{18}; !slices.Equal(applied, want) {
+			if want := []int64{18, 19}; !slices.Equal(applied, want) {
 				t.Errorf("Migrate() = %v, want %v", applied, want)
 			}
 			for table, names := range columns {
@@ -977,7 +985,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{14, 15, 16, 17, 18}; !slices.Equal(applied, want) {
+		if want := []int64{14, 15, 16, 17, 18, 19}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 		var filled int
@@ -1491,7 +1499,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MigrateDownTo(12) error = %v, want nil", err)
 		}
-		if want := []int64{18, 17, 16, 15, 14, 13}; !slices.Equal(rolledBack, want) {
+		if want := []int64{19, 18, 17, 16, 15, 14, 13}; !slices.Equal(rolledBack, want) {
 			t.Errorf("MigrateDownTo(12) = %v, want %v", rolledBack, want)
 		}
 		s, err := store.New(t.Context(), copies, 1)
@@ -1535,7 +1543,7 @@ func TestMigrate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Migrate() error = %v, want nil", err)
 		}
-		if want := []int64{13, 14, 15, 16, 17, 18}; !slices.Equal(applied, want) {
+		if want := []int64{13, 14, 15, 16, 17, 18, 19}; !slices.Equal(applied, want) {
 			t.Errorf("Migrate() = %v, want %v", applied, want)
 		}
 
@@ -1614,6 +1622,127 @@ func TestMigrate(t *testing.T) {
 		if backups != 0 {
 			t.Errorf("rows for (openstack, volume_backup) after the rollback to 12 = %d, want the seeded one gone",
 				backups)
+		}
+	})
+
+	t.Run("the share seed leaves an operator's row alone", func(t *testing.T) {
+		// The operator registered the share by hand before 0019 reached their
+		// database, with a document of their own.
+		shares := db.NewSiblingDB(t, "migrate_share_occupied")
+		if _, err := store.Migrate(t.Context(), shares); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		rolledBack, err := store.MigrateDownTo(t.Context(), shares, 18)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(18) error = %v, want nil", err)
+		}
+		if want := []int64{19}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(18) = %v, want %v", rolledBack, want)
+		}
+		s, err := store.New(t.Context(), shares, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		countShares := func(t *testing.T) int {
+			t.Helper()
+
+			var found int
+			if err := s.Pool().QueryRow(t.Context(),
+				`SELECT count(*) FROM resource_types
+				 WHERE platform = 'openstack' AND resource_type = 'share'`).Scan(&found); err != nil {
+				t.Fatalf("counting the share rows: %v", err)
+			}
+			return found
+		}
+		if found := countShares(t); found != 0 {
+			t.Errorf("rows for (openstack, share) after the rollback to 18 = %d, want the seeded one gone", found)
+		}
+
+		const byHand = `{"type": "object", "required": ["size_gb", "type"]}`
+		if _, err := s.Pool().Exec(t.Context(),
+			`INSERT INTO resource_types (platform, resource_type, size_schema)
+			 VALUES ('openstack', 'share', $1)`, byHand); err != nil {
+			t.Fatalf("registering the share by hand: %v", err)
+		}
+
+		applied, err := store.Migrate(t.Context(), shares)
+		if err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		if want := []int64{19}; !slices.Equal(applied, want) {
+			t.Errorf("Migrate() = %v, want %v", applied, want)
+		}
+
+		assertRegisteredByHand := func(t *testing.T) {
+			t.Helper()
+
+			var stored []byte
+			if err := s.Pool().QueryRow(t.Context(),
+				`SELECT size_schema FROM resource_types
+				 WHERE platform = 'openstack' AND resource_type = 'share'`).Scan(&stored); err != nil {
+				t.Fatalf("reading the registered share: %v", err)
+			}
+			if !jsonEqual(t, stored, []byte(byHand)) {
+				t.Errorf("size schema of openstack/share = %s, want the operator's %s", stored, byHand)
+			}
+		}
+		assertRegisteredByHand(t)
+
+		if _, err := store.MigrateDownTo(t.Context(), shares, 18); err != nil {
+			t.Fatalf("MigrateDownTo(18) error = %v, want nil", err)
+		}
+		assertRegisteredByHand(t)
+		if found := countShares(t); found != 1 {
+			t.Errorf("rows for (openstack, share) after the second rollback to 18 = %d, want the operator's", found)
+		}
+	})
+
+	t.Run("rolling the share seed back leaves an edited document alone", func(t *testing.T) {
+		edited := db.NewSiblingDB(t, "migrate_share_edited")
+		if _, err := store.Migrate(t.Context(), edited); err != nil {
+			t.Fatalf("Migrate() error = %v, want nil", err)
+		}
+		s, err := store.New(t.Context(), edited, 1)
+		if err != nil {
+			t.Fatalf("New() error = %v, want nil", err)
+		}
+		defer s.Close()
+
+		// The seeded document fetched, tightened, and registered back, which
+		// keeps the marker inside a document that is now the operator's.
+		const tightened = `{
+			"type": "object",
+			"required": ["size_gb", "type"],
+			"properties": {"size_gb": {"type": "number", "exclusiveMinimum": 0},
+			               "type": {"type": "string"}},
+			"additionalProperties": true,
+			"x-tally-seed": 19
+		}`
+		if _, err := s.Pool().Exec(t.Context(),
+			`UPDATE resource_types SET size_schema = $1
+			 WHERE platform = 'openstack' AND resource_type = 'share'`,
+			tightened); err != nil {
+			t.Fatalf("registering the operator's own share schema: %v", err)
+		}
+
+		rolledBack, err := store.MigrateDownTo(t.Context(), edited, 18)
+		if err != nil {
+			t.Fatalf("MigrateDownTo(18) error = %v, want nil", err)
+		}
+		if want := []int64{19}; !slices.Equal(rolledBack, want) {
+			t.Errorf("MigrateDownTo(18) = %v, want %v", rolledBack, want)
+		}
+
+		var stored []byte
+		if err := s.Pool().QueryRow(t.Context(),
+			`SELECT size_schema FROM resource_types
+			 WHERE platform = 'openstack' AND resource_type = 'share'`).Scan(&stored); err != nil {
+			t.Fatalf("reading the edited share schema after the rollback: %v", err)
+		}
+		if !jsonEqual(t, stored, []byte(tightened)) {
+			t.Errorf("size schema of openstack/share = %s, want the operator's %s", stored, tightened)
 		}
 	})
 

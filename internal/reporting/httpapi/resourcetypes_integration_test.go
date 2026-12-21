@@ -169,8 +169,8 @@ func TestResourceTypesOverHTTP(t *testing.T) {
 		}
 		want := []string{
 			"openstack:floating_ip", "openstack:image", "openstack:instance",
-			"openstack:loadbalancer", "openstack:volume", "openstack:volume_backup",
-			"openstack:volume_snapshot",
+			"openstack:loadbalancer", "openstack:share", "openstack:volume",
+			"openstack:volume_backup", "openstack:volume_snapshot",
 		}
 		if !slices.Equal(pairs, want) {
 			t.Errorf("listed openstack pairs = %v, want the seeded %v", pairs, want)
