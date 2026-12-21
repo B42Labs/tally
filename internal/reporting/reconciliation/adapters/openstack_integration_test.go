@@ -830,6 +830,11 @@ func TestOpenStackSync(t *testing.T) {
 				refused: func(url.Values) bool { return true },
 				code:    http.StatusNotAcceptable, errors: 2,
 			},
+			{
+				name:    "manila refuses the token",
+				refused: func(url.Values) bool { return true },
+				code:    http.StatusUnauthorized, errors: 2,
+			},
 		}
 		for i, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -886,6 +891,50 @@ func TestOpenStackSync(t *testing.T) {
 				assertCorrections(t, db, cloud, "sync.delete", nil)
 			})
 		}
+	})
+
+	t.Run("keeps every share when manila names one without a project", func(t *testing.T) {
+		const cloud = "os-openstack-shares-ownerless"
+		openstack := newCloud(t)
+		openstack.serve(t, sharesPath, "shares.json")
+		openstack.serveSoftDeleted(t, "shares_empty.json", "shares_soft_deleted_projectless.json")
+		writeCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud,
+			map[string]any{"os_cloud": testCloud, "include_manila": true})
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(5, 0, 0))
+
+		// The next listings hold an owned share between two ownerless ones, and
+		// an owned and an ownerless one in the recycle bin, and none of the
+		// shares the first run booked. The type is incomplete, so none of them
+		// is deleted, while the owned ones are still created and the reason is
+		// reported once.
+		openstack.reload(t, sharesPath, "shares_projectless.json")
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting the shares without a project")
+		}
+		if res.Stats.Created != 2 || res.Stats.Updated != 0 || res.Stats.Deleted != 0 {
+			t.Errorf("stats = %+v, want the two owned shares created and nothing deleted", res.Stats)
+		}
+		const reason = "enumerating share: manila reports the share " +
+			"0f1a2b3c-4d5e-4f6a-9b7c-8d9e0f1a2b3c without a project"
+		if len(res.Stats.Errors) != 1 || res.Stats.Errors[0] != reason {
+			t.Errorf("stats errors = %v, want [%s]", res.Stats.Errors, reason)
+		}
+		assertRun(t, db, res, statusFailed)
+		assertCorrections(t, db, cloud, "sync.delete", nil)
+		owned := map[string]any{"size_gb": 10.0, "type": "default"}
+		assertCorrections(t, db, cloud, "sync.create", append([]correction{
+			{
+				resourceType: "share", resourceID: "1a2b3c4d-5e6f-4a7b-8c8d-9e0f1a2b3c4d",
+				projectID: projectA, at: "2026-06-02T10:00:00Z", state: "available", size: owned,
+			},
+			{
+				resourceType: "share", resourceID: "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a",
+				projectID: projectB, at: "2026-06-05T10:00:00Z", state: "available", size: owned,
+			},
+		}, sharesCreated...))
 	})
 
 	t.Run("creates a load balancer the seeded schema accepts", func(t *testing.T) {
