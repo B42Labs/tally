@@ -12,6 +12,12 @@
 # the collector binds by default; the credential then needs the sharev2 rule.
 # Leave include_manila out otherwise: a Reporting API of an earlier release
 # refuses the key and fails every sync, so the line would break a rollback.
+# include_baremetal: true belongs to a cloud whose nova offers bare-metal
+# flavors, once the pricing model prices their names: from the first sync on a
+# server on such a flavor is a baremetal_server, and a flavor without a price
+# bills 0.00. The credential then needs nova's rule for the extra specs of a
+# flavor. Leave the line out otherwise, for the reason include_manila is left
+# out.
 # application_key, another setting of adapter_config, belongs to a cloud that
 # sets TALLY_OSC_APPLICATION_KEY, and has to name the same metadata key. Leave
 # the line out rather than empty: an empty key is refused and fails every sync.
