@@ -3318,7 +3318,11 @@ components:
             `meta` and `partner` are the clouds of the virtual projects, so an
             item carrying either refuses the item as well.
         resource_type:
-          description: The kind of resource, instance or volume for example.
+          description: >-
+            The kind of resource, instance or volume for example. On a cloud
+            with stored type rules, a collector event can be stored under
+            another type: an `instance` whose flavor is a bare-metal one is
+            stored as `baremetal_server`.
         resource_id:
           description: The resource this event is about.
         project_id:
@@ -3378,8 +3382,9 @@ components:
     StoredEvent:
       type: object
       description: >-
-        One event as the events table holds it: what was submitted, plus the
-        instant this API stored it.
+        One event as the events table holds it: what was submitted, with the
+        resource type and the size names the server resolved, plus the instant
+        this API stored it.
       required: [event_id, timestamp, event_type, platform, cloud, resource_type,
                  resource_id, project_id, source, payload, received_at]
       properties:
@@ -3407,7 +3412,10 @@ components:
           description: The installation the resource lives in.
         resource_type:
           type: string
-          description: The kind of resource the event is about.
+          description: >-
+            The kind of resource the event is about. An event the server moved
+            to another type carries the one it arrived under in
+            `payload.provider.resource_type_as_reported`.
         resource_id:
           type: string
           description: The resource the event is about.

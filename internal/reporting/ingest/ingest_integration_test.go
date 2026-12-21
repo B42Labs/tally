@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -869,9 +870,10 @@ func TestIngestResolvesSizeNames(t *testing.T) {
 		cancel()
 
 		// The transaction is begun on a live context, so the first statement the
-		// batch sends on the cancelled one is the read of the names.
+		// batch sends on the cancelled one is the read of the names. A collector's
+		// batch would read the type rules before them.
 		err := db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
-			_, err := lax.Ingest(cancelled, tx, items, event.SourceCollector, nil)
+			_, err := lax.Ingest(cancelled, tx, items, event.SourceReconciliation, nil)
 			return err
 		})
 
@@ -936,6 +938,572 @@ func storeSizeName(t *testing.T, db storetest.DB, cloud, resourceType, member, v
 		Cloud: cloud, ResourceType: resourceType, Member: member, Value: value, Name: name,
 	}); err != nil {
 		t.Fatalf("storing the size name of %s on %s: %v", value, cloud, err)
+	}
+}
+
+// The flavor a stored rule leads to a bare-metal server by, and one no rule
+// names.
+const (
+	metalFlavor = "bm1.gpu"
+	otherFlavor = "m1.large"
+)
+
+// TestIngestRetypesCollectorEvents holds the pipeline to the type rules a sync
+// stored: a collector's event of a server on a flavor one of them names is
+// booked under the type the rule leads to, and so are the events of that server
+// that carry no size. The subtests share one database, so each works on a cloud
+// of its own.
+func TestIngestRetypesCollectorEvents(t *testing.T) {
+	db := storetest.NewDB(t)
+	strict := ingest.New(registry.New(), true, nil, nil)
+
+	server := func(cloud, id string) resource {
+		return resource{cloud: cloud, resourceType: "instance", id: id}
+	}
+	metal := func(res resource) projection.Key {
+		return projection.Key{Cloud: res.cloud, ResourceType: "baremetal_server", ResourceID: res.id}
+	}
+	sizeOf := func(flavor any) map[string]any {
+		return map[string]any{"vcpus": 64.0, "ram_gb": 512.0, "disk_gb": 960.0, "flavor": flavor}
+	}
+	create := func(res resource, flavor any) event.Event {
+		e := res.event(res.id+"-create", "compute.instance.create.end", createTime,
+			payloadOf("active", sizeOf(flavor)))
+		e.Payload.Provider = map[string]any{"oslo_event_type": "compute.instance.create.end"}
+		return e
+	}
+	powerOff := func(res resource) event.Event {
+		return res.event(res.id+"-off", "compute.instance.power_off.end", updateTime, payloadOf("shutoff", nil))
+	}
+	ingestAll := func(t *testing.T, source event.Source, events ...event.Event) {
+		t.Helper()
+
+		items := make([]json.RawMessage, 0, len(events))
+		for _, e := range events {
+			items = append(items, item(t, e))
+		}
+		assertOutcome(t, batch(t, db, strict, items, source, nil), ingest.Outcome{Accepted: len(events)})
+	}
+
+	t.Run("books a create on a named flavor under the type of the rule", func(t *testing.T) {
+		res := server("os-retype-sized", "vm-sized")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+		pipeline, reg := metered(t, true, nil)
+
+		assertOutcome(t, batch(t, db, pipeline, []json.RawMessage{item(t, create(res, metalFlavor))},
+			event.SourceCollector, nil), ingest.Outcome{Accepted: 1})
+
+		wantSize := sizeOf(metalFlavor)
+		wantSize["type"] = metalFlavor
+		payload := assertRetyped(t, db, "vm-sized-create")
+		if !reflect.DeepEqual(payload["size"], wantSize) {
+			t.Errorf("stored size = %v, want %v", payload["size"], wantSize)
+		}
+		wantProvider := map[string]any{
+			"oslo_event_type":           "compute.instance.create.end",
+			"resource_type_as_reported": "instance",
+		}
+		if !reflect.DeepEqual(payload["provider"], wantProvider) {
+			t.Errorf("stored provider = %v, want %v", payload["provider"], wantProvider)
+		}
+		if got := projectedSize(t, db, metal(res)); !reflect.DeepEqual(got, wantSize) {
+			t.Errorf("projection size = %v, want %v", got, wantSize)
+		}
+		assertNoRow(t, db, res.key())
+		counted := resource{cloud: res.cloud, resourceType: "baremetal_server"}
+		assertSamples(t, reg, ingestedSeries, map[string]float64{
+			ingestedLabels(counted, "compute.instance.create.end"): 1,
+		})
+	})
+
+	t.Run("deletes the server a later batch names without a size", func(t *testing.T) {
+		res := server("os-retype-delete", "vm-delete")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor))
+
+		ingestAll(t, event.SourceCollector,
+			res.event("vm-delete-delete", "compute.instance.delete.end", deleteTime, event.PayloadEnvelope{}))
+
+		assertRetyped(t, db, "vm-delete-delete")
+		if state, ok := resourceState(t, db, metal(res)); !ok || state != "deleted" {
+			t.Errorf("bare-metal row = %q, %t, want it deleted", state, ok)
+		}
+		assertNoRow(t, db, res.key())
+	})
+
+	t.Run("moves a sizeless event with the create before it in the batch", func(t *testing.T) {
+		res := server("os-retype-batch", "vm-batch")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor), powerOff(res))
+
+		assertRetyped(t, db, "vm-batch-create")
+		payload := assertRetyped(t, db, "vm-batch-off")
+		if size, ok := payload["size"]; ok {
+			t.Errorf("stored size of the power-off = %v, want none", size)
+		}
+		if state, ok := resourceState(t, db, metal(res)); !ok || state != "shutoff" {
+			t.Errorf("bare-metal row = %q, %t, want it shutoff", state, ok)
+		}
+		assertNoRow(t, db, res.key())
+	})
+
+	t.Run("follows the server when its flavor is no longer published", func(t *testing.T) {
+		res := server("os-retype-gone", "vm-gone")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor))
+
+		rebuilt := res.event("vm-gone-rebuild", "compute.instance.rebuild.end", updateTime,
+			payloadOf("active", sizeOf("bm0.retired")))
+		ingestAll(t, event.SourceCollector, rebuilt)
+
+		size, _ := assertRetyped(t, db, "vm-gone-rebuild")["size"].(map[string]any)
+		if size["type"] != "bm0.retired" {
+			t.Errorf("stored type = %v, want the flavor the event carries", size["type"])
+		}
+	})
+
+	t.Run("moves a power-off that arrives after the delete with the server it was sent for", func(t *testing.T) {
+		res := server("os-retype-deleted", "vm-deleted")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor))
+		ingestAll(t, event.SourceCollector,
+			res.event("vm-deleted-delete", "compute.instance.delete.end", deleteTime, event.PayloadEnvelope{}))
+
+		ingestAll(t, event.SourceCollector, powerOff(res))
+
+		assertRetyped(t, db, "vm-deleted-off")
+		if state, ok := resourceState(t, db, metal(res)); !ok || state != "deleted" {
+			t.Errorf("bare-metal row = %q, %t, want it to stay deleted", state, ok)
+		}
+		assertNoRow(t, db, res.key())
+
+		// The life ends with the delete, so an event dated behind it is not of it.
+		on := res.event("vm-deleted-on", "compute.instance.power_on.end", deleteTime.Add(time.Minute),
+			payloadOf("active", nil))
+		ingestAll(t, event.SourceCollector, on)
+		assertStoredAsSent(t, db, on)
+		if got := storedType(t, db, on.EventID); got != "instance" {
+			t.Errorf("stored resource type = %q, want instance: the server was deleted before", got)
+		}
+	})
+
+	t.Run("keeps an event from after the end of a life out of it when the batch holds one from before", func(t *testing.T) {
+		endedAt := updateTime.Add(5 * time.Minute)
+		for _, tc := range []struct {
+			name string
+			res  resource
+			// ending is what ended the life the server had as a bare-metal one.
+			ending func(res resource) []event.Event
+		}{
+			{
+				name: "a server a sync moved back", res: server("os-retype-back", "vm-back"),
+				ending: func(res resource) []event.Event {
+					bareMetal := resource{cloud: res.cloud, resourceType: "baremetal_server", id: res.id}
+					return []event.Event{
+						res.event("vm-back-in", "sync.create", endedAt, payloadOf("active", sizeOf(metalFlavor))),
+						bareMetal.event("vm-back-out", "sync.delete", endedAt, event.PayloadEnvelope{}),
+					}
+				},
+			},
+			{
+				name: "a deleted server", res: server("os-retype-behind", "vm-behind"),
+				ending: func(res resource) []event.Event {
+					bareMetal := resource{cloud: res.cloud, resourceType: "baremetal_server", id: res.id}
+					return []event.Event{
+						bareMetal.event("vm-behind-out", "sync.delete", endedAt, event.PayloadEnvelope{}),
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				storeTypeRule(t, db, tc.res.cloud, metalFlavor)
+				ingestAll(t, event.SourceCollector, create(tc.res, metalFlavor))
+				ingestAll(t, event.SourceReconciliation, tc.ending(tc.res)...)
+
+				off := powerOff(tc.res)
+				on := tc.res.event(tc.res.id+"-on", "compute.instance.power_on.end", endedAt.Add(5*time.Minute),
+					payloadOf("active", nil))
+				ingestAll(t, event.SourceCollector, off, on)
+
+				assertRetyped(t, db, off.EventID)
+				assertStoredAsSent(t, db, on)
+				if got := storedType(t, db, on.EventID); got != "instance" {
+					t.Errorf("stored resource type of the power-on = %q, want instance: the other life had ended", got)
+				}
+				if state, ok := resourceState(t, db, metal(tc.res)); !ok || state != "deleted" {
+					t.Errorf("bare-metal row = %q, %t, want it to stay deleted", state, ok)
+				}
+			})
+		}
+	})
+
+	t.Run("moves a sizeless event with the one before it that brings a deleted server back", func(t *testing.T) {
+		res := server("os-retype-revived", "vm-revived")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor))
+		bareMetal := resource{cloud: res.cloud, resourceType: "baremetal_server", id: res.id}
+		ingestAll(t, event.SourceReconciliation,
+			bareMetal.event("vm-revived-out", "sync.delete", updateTime, event.PayloadEnvelope{}))
+
+		again := create(res, metalFlavor)
+		again.EventID, again.Timestamp = "vm-revived-again", deleteTime
+		off := res.event("vm-revived-off", "compute.instance.power_off.end", deleteTime.Add(time.Minute),
+			payloadOf("shutoff", nil))
+		ingestAll(t, event.SourceCollector, again, off)
+
+		assertRetyped(t, db, again.EventID)
+		assertRetyped(t, db, off.EventID)
+		assertNoRow(t, db, res.key())
+	})
+
+	t.Run("leaves a server a sync has yet to move under the one type it is live under", func(t *testing.T) {
+		res := server("os-retype-pending", "vm-pending")
+		// The rule is stored after the server was booked as an instance.
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor))
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+
+		rebuilt := res.event("vm-pending-rebuild", "compute.instance.rebuild.end", updateTime.Add(time.Minute),
+			payloadOf("active", sizeOf(metalFlavor)))
+		off := powerOff(res)
+		ingestAll(t, event.SourceCollector, rebuilt, off)
+
+		for _, sent := range []event.Event{rebuilt, off} {
+			assertStoredAsSent(t, db, sent)
+			if got := storedType(t, db, sent.EventID); got != "instance" {
+				t.Errorf("stored resource type of %s = %q, want the type the server is live under", sent.EventID, got)
+			}
+		}
+		assertNoRow(t, db, metal(res))
+	})
+
+	t.Run("leaves an event from before the move where the server was", func(t *testing.T) {
+		res := server("os-retype-late", "vm-late")
+		// The server is booked as an instance, and a sync moves it an hour after
+		// the last event the collector sends late.
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor))
+		movedAt := updateTime.Add(time.Hour)
+		size := sizeOf(metalFlavor)
+		size["type"] = metalFlavor
+		bareMetal := resource{cloud: res.cloud, resourceType: "baremetal_server", id: res.id}
+		ingestAll(t, event.SourceReconciliation,
+			bareMetal.event("vm-late-in", "sync.create", movedAt, payloadOf("active", size)),
+			res.event("vm-late-out", "sync.delete", movedAt, event.PayloadEnvelope{}))
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+
+		rebuilt := res.event("vm-late-rebuild", "compute.instance.rebuild.end", updateTime.Add(time.Minute),
+			payloadOf("active", sizeOf(metalFlavor)))
+		off := powerOff(res)
+		ingestAll(t, event.SourceCollector, rebuilt, off)
+		for _, sent := range []event.Event{rebuilt, off} {
+			assertStoredAsSent(t, db, sent)
+			if got := storedType(t, db, sent.EventID); got != "instance" {
+				t.Errorf("stored resource type of %s = %q, want the type the server had then", sent.EventID, got)
+			}
+		}
+
+		// An event of the instant of the move is the new type's.
+		ingestAll(t, event.SourceCollector, res.event("vm-late-on", "compute.instance.power_on.end", movedAt,
+			payloadOf("active", nil)))
+		assertRetyped(t, db, "vm-late-on")
+	})
+
+	t.Run("resolves the size names of the type the event was moved to", func(t *testing.T) {
+		res := server("os-retype-named", "vm-named")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+		storeSizeName(t, db, res.cloud, "baremetal_server", "type", metalFlavor, "gpu-node")
+
+		ingestAll(t, event.SourceCollector, create(res, metalFlavor))
+
+		payload := assertRetyped(t, db, "vm-named-create")
+		size, _ := payload["size"].(map[string]any)
+		if size["type"] != "gpu-node" || size["flavor"] != metalFlavor {
+			t.Errorf("stored size = %v, want the type named and the flavor as it arrived", size)
+		}
+		provider, _ := payload["provider"].(map[string]any)
+		if want := map[string]any{"type": metalFlavor}; !reflect.DeepEqual(provider["size_as_reported"], want) {
+			t.Errorf("stored size_as_reported = %v, want %v", provider["size_as_reported"], want)
+		}
+	})
+
+	t.Run("writes its own value over a resource_type_as_reported the item brought", func(t *testing.T) {
+		res := server("os-retype-forged", "vm-forged")
+		storeTypeRule(t, db, res.cloud, metalFlavor)
+		sent := create(res, metalFlavor)
+		sent.Payload.Provider["resource_type_as_reported"] = "volume"
+
+		ingestAll(t, event.SourceCollector, sent)
+
+		// assertRetyped checks that the member holds "instance".
+		assertRetyped(t, db, "vm-forged-create")
+	})
+
+	t.Run("looks the servers of a batch up in one query", func(t *testing.T) {
+		const cloud = "os-retype-lookups"
+		storeTypeRule(t, db, cloud, metalFlavor)
+		var known, items []event.Event
+		for i := range 20 {
+			res := server(cloud, fmt.Sprintf("vm-lookup-%02d", i))
+			items = append(items, powerOff(res))
+			// Every other server is a bare-metal one.
+			if i%2 == 0 {
+				known = append(known, create(res, metalFlavor))
+			}
+		}
+		ingestAll(t, event.SourceCollector, known...)
+
+		counter := &queryCounter{}
+		if err := db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
+			counter.Tx = tx
+			var raws []json.RawMessage
+			for _, e := range items {
+				raws = append(raws, item(t, e))
+			}
+			_, err := strict.Ingest(t.Context(), counter, raws, event.SourceCollector, nil)
+			return err
+		}); err != nil {
+			t.Fatalf("Ingest() error = %v, want nil", err)
+		}
+
+		if counter.lookups != 1 {
+			t.Errorf("the batch looked resources up %d times, want once", counter.lookups)
+		}
+		for i, e := range items {
+			want := "instance"
+			if i%2 == 0 {
+				want = "baremetal_server"
+			}
+			if got := storedType(t, db, e.EventID); got != want {
+				t.Errorf("stored resource type of %s = %q, want %q", e.EventID, got, want)
+			}
+		}
+	})
+
+	t.Run("takes the first rule in the stored order", func(t *testing.T) {
+		res := resource{cloud: "os-retype-order", resourceType: "vm", id: "vm-order"}
+		lax := ingest.New(registry.New(), false, nil, nil)
+		for _, rule := range []sqlcgen.InsertTypeRuleParams{
+			{Cloud: res.cloud, ResourceType: "vm", Member: "rack", Value: "r1", Becomes: "racked"},
+			{Cloud: res.cloud, ResourceType: "vm", Member: "flavor", Value: metalFlavor, Becomes: "metal"},
+		} {
+			if err := sqlcgen.New(db.Store.Pool()).InsertTypeRule(t.Context(), rule); err != nil {
+				t.Fatalf("storing the type rule of %s: %v", rule.Value, err)
+			}
+		}
+
+		assertOutcome(t, batch(t, db, lax, []json.RawMessage{item(t, res.event("vm-order-create", "vm.create",
+			createTime, payloadOf("active", map[string]any{"rack": "r1", "flavor": metalFlavor})))},
+			event.SourceCollector, nil), ingest.Outcome{Accepted: 1})
+
+		if got := storedType(t, db, "vm-order-create"); got != "metal" {
+			t.Errorf("stored resource type = %q, want metal: flavor sorts before rack", got)
+		}
+	})
+
+	t.Run("leaves a power-off behind a refused create where it was reported", func(t *testing.T) {
+		res := resource{cloud: "os-retype-refused", resourceType: "vm", id: "vm-refused"}
+		lax := ingest.New(registry.New(), false, nil, nil)
+		queries := sqlcgen.New(db.Store.Pool())
+		if _, err := queries.UpsertResourceType(t.Context(), sqlcgen.UpsertResourceTypeParams{
+			Platform: platform, ResourceType: "racked_server",
+			SizeSchema: []byte(`{"type":"object","required":["rack"]}`),
+		}); err != nil {
+			t.Fatalf("registering the size schema: %v", err)
+		}
+		if err := queries.InsertTypeRule(t.Context(), sqlcgen.InsertTypeRuleParams{
+			Cloud: res.cloud, ResourceType: "vm", Member: "flavor", Value: metalFlavor, Becomes: "racked_server",
+		}); err != nil {
+			t.Fatalf("storing the type rule: %v", err)
+		}
+
+		refused := item(t, res.event("vm-refused-create", "vm.create", createTime,
+			payloadOf("active", map[string]any{"flavor": metalFlavor})))
+		off := res.event("vm-refused-off", "vm.power_off", updateTime, payloadOf("shutoff", nil))
+		out := batch(t, db, lax, []json.RawMessage{refused, item(t, off)}, event.SourceCollector, nil)
+
+		if out.Accepted != 1 || len(out.Rejected) != 1 {
+			t.Fatalf("Ingest() = %+v, want the create refused and the power-off taken", out)
+		}
+		assertRejected(t, out.Rejected[0], 0, "vm-refused-create", "size_schema: ")
+		// The dead letter holds what the collector sent, not what it became.
+		assertDeadLettered(t, db, out.Rejected[0].Reason, refused)
+		assertStoredAsSent(t, db, off)
+		if got := storedType(t, db, "vm-refused-off"); got != "vm" {
+			t.Errorf("stored resource type = %q, want vm: no resource was created under the other type", got)
+		}
+	})
+
+	t.Run("leaves an event no rule leads elsewhere as it was sent", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			res  resource
+			// flavor is what the rule of the cloud names, empty for a cloud
+			// without a rule.
+			flavor string
+			// known says the projection holds the id as a live bare-metal server.
+			known  bool
+			source event.Source
+			size   any
+		}{
+			{
+				name: "a cloud without a rule", res: server("os-retype-ruleless", "vm-ruleless"),
+				known: true, source: event.SourceCollector, size: metalFlavor,
+			},
+			{
+				name: "a flavor no rule names", res: server("os-retype-unnamed", "vm-unnamed"),
+				flavor: metalFlavor, source: event.SourceCollector, size: otherFlavor,
+			},
+			{
+				name: "a reconciliation run", res: server("os-retype-reconciled", "vm-reconciled"),
+				flavor: metalFlavor, known: true, source: event.SourceReconciliation, size: metalFlavor,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.flavor != "" {
+					storeTypeRule(t, db, tc.res.cloud, tc.flavor)
+				}
+				if tc.known {
+					bareMetal := resource{cloud: tc.res.cloud, resourceType: "baremetal_server", id: tc.res.id}
+					size := sizeOf(metalFlavor)
+					size["type"] = metalFlavor
+					ingestAll(t, event.SourceReconciliation, bareMetal.event(tc.res.id+"-sync", "sync.create",
+						createTime, payloadOf("active", size)))
+				}
+
+				sized, sizeless := create(tc.res, tc.size), powerOff(tc.res)
+				ingestAll(t, tc.source, sized, sizeless)
+
+				for _, sent := range []event.Event{sized, sizeless} {
+					assertStoredAsSent(t, db, sent)
+					if got := storedType(t, db, sent.EventID); got != "instance" {
+						t.Errorf("stored resource type of %s = %q, want instance", sent.EventID, got)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("does not read a flavor that is a number", func(t *testing.T) {
+		res := server("os-retype-number", "vm-number")
+		lax := ingest.New(registry.New(), false, nil, nil)
+		storeTypeRule(t, db, res.cloud, "7")
+		sent := create(res, 7.0)
+		// The seeded (openstack, instance) schema refuses the number first, so
+		// the event reports for a platform nothing is registered for.
+		sent.Platform = "hetzner"
+
+		assertOutcome(t, batch(t, db, lax, []json.RawMessage{item(t, sent)},
+			event.SourceCollector, nil), ingest.Outcome{Accepted: 1})
+
+		assertStoredAsSent(t, db, sent)
+		if got := storedType(t, db, sent.EventID); got != "instance" {
+			t.Errorf("stored resource type = %q, want instance", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		table string
+		want  string
+	}{
+		{
+			name: "the rules cannot be read", table: "type_rules",
+			want: "loading the type rules of (os-retype-broken, instance): ",
+		},
+		{
+			name: "the projection cannot be read", table: "current_resources",
+			want: "looking up the resource types vm-broken lives under: ",
+		},
+	} {
+		t.Run("fails the batch when "+tc.name, func(t *testing.T) {
+			res := server("os-retype-broken", "vm-broken")
+			storeTypeRule(t, db, res.cloud, metalFlavor)
+			items := []json.RawMessage{item(t, powerOff(res))}
+
+			// The rename is rolled back with the batch it breaks.
+			err := db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), `ALTER TABLE `+tc.table+` RENAME TO moved_away`); err != nil {
+					t.Fatalf("renaming %s: %v", tc.table, err)
+				}
+				_, err := strict.Ingest(t.Context(), tx, items, event.SourceCollector, nil)
+				return err
+			})
+
+			if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("Ingest() error = %v, want it prefixed %q", err, tc.want)
+			}
+			var refused *pgconn.PgError
+			if !errors.As(err, &refused) {
+				t.Errorf("Ingest() error = %v, want it wrapping the database's own", err)
+			}
+			if got := storedEvents(t, db, res.cloud); got != 0 {
+				t.Errorf("events rows = %d, want the batch rolled back, 0", got)
+			}
+		})
+	}
+}
+
+// queryCounter is a transaction that counts the lookups of the resources a
+// batch names.
+type queryCounter struct {
+	pgx.Tx
+	lookups int
+}
+
+func (c *queryCounter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "name: ListResourceLives ") {
+		c.lookups++
+	}
+	return c.Tx.Query(ctx, sql, args...)
+}
+
+// storeTypeRule stores the rule that moves an instance on flavor to a
+// bare-metal server, the way a sync stores it. Storing it twice is one rule.
+func storeTypeRule(t *testing.T, db storetest.DB, cloud, flavor string) {
+	t.Helper()
+
+	if _, err := db.Store.Pool().Exec(t.Context(),
+		`INSERT INTO type_rules (cloud, resource_type, member, value, becomes)
+		 VALUES ($1, 'instance', 'flavor', $2, 'baremetal_server') ON CONFLICT DO NOTHING`,
+		cloud, flavor); err != nil {
+		t.Fatalf("storing the type rule of %s on %s: %v", flavor, cloud, err)
+	}
+}
+
+// storedType is the resource type an event was stored under.
+func storedType(t *testing.T, db storetest.DB, eventID string) string {
+	t.Helper()
+
+	var resourceType string
+	if err := db.Store.Pool().QueryRow(t.Context(),
+		`SELECT resource_type FROM events WHERE event_id = $1`, eventID).Scan(&resourceType); err != nil {
+		t.Fatalf("reading the resource type of event %s: %v", eventID, err)
+	}
+	return resourceType
+}
+
+// assertRetyped fails the test unless the event was stored as a bare-metal
+// server that arrived as an instance, and returns its payload.
+func assertRetyped(t *testing.T, db storetest.DB, eventID string) map[string]any {
+	t.Helper()
+
+	if got := storedType(t, db, eventID); got != "baremetal_server" {
+		t.Errorf("stored resource type of %s = %q, want baremetal_server", eventID, got)
+	}
+	payload := storedPayload(t, db, eventID)
+	provider, _ := payload["provider"].(map[string]any)
+	if got := provider["resource_type_as_reported"]; got != "instance" {
+		t.Errorf("resource_type_as_reported of %s = %v, want instance", eventID, got)
+	}
+	return payload
+}
+
+// assertNoRow fails the test when the projection holds a row under key.
+func assertNoRow(t *testing.T, db storetest.DB, key projection.Key) {
+	t.Helper()
+
+	if state, ok := resourceState(t, db, key); ok {
+		t.Errorf("the projection holds %s %s in the state %q, want no row", key.ResourceType, key.ResourceID, state)
 	}
 }
 
@@ -1102,6 +1670,46 @@ func TestIngestHoldsShareSizesToTheSeededSchema(t *testing.T) {
 				t.Errorf("projection size = %v, want %v as it was sent", got, sent.Payload.Size)
 			}
 		})
+	}
+}
+
+// TestIngestHoldsBareMetalSizesToTheSeededSchema holds the strict pipeline to
+// the size schema migration 0021 seeds. A bare-metal server has to name the
+// type it is priced by, and what else its flavor is made of travels with it
+// unchecked.
+func TestIngestHoldsBareMetalSizesToTheSeededSchema(t *testing.T) {
+	db := storetest.NewDB(t)
+	strict := ingest.New(registry.New(), true, nil, nil)
+	const cloud = "os-ingest-baremetal"
+
+	create := func(id string, size map[string]any) event.Event {
+		res := resource{cloud: cloud, resourceType: "baremetal_server", id: id}
+		return res.event(id+"-create", "sync.create", createTime, payloadOf("active", size))
+	}
+	accepted := create("bm-typed", map[string]any{"vcpus": 64.0, "flavor": "bm1.gpu", "type": "bm1.gpu"})
+	refused := []event.Event{
+		create("bm-untyped", map[string]any{"vcpus": 64.0, "flavor": "bm1.gpu"}),
+		create("bm-unnamed", map[string]any{"type": ""}),
+		create("bm-numbered", map[string]any{"type": 7.0}),
+	}
+
+	items := []json.RawMessage{item(t, accepted)}
+	for _, sent := range refused {
+		items = append(items, item(t, sent))
+	}
+	out := batch(t, db, strict, items, event.SourceReconciliation, nil)
+
+	if out.Accepted != 1 || len(out.Rejected) != len(refused) {
+		t.Fatalf("Ingest() = %+v, want 1 accepted and %d refused", out, len(refused))
+	}
+	assertStoredAsSent(t, db, accepted)
+	for i, sent := range refused {
+		got := out.Rejected[i]
+		assertRejected(t, got, i+1, sent.EventID, "size_schema: ")
+		if !strings.Contains(got.Reason, "type") {
+			t.Errorf("rejected reason = %q, want it to name type", got.Reason)
+		}
+		assertDeadLettered(t, db, got.Reason, items[i+1])
 	}
 }
 

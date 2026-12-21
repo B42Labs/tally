@@ -93,9 +93,10 @@ type PayloadEnvelope struct {
 	// string means the resource carries no such tag.
 	Application *string `json:"application,omitempty"`
 	// Provider is free-form raw provider data, kept for debugging and audit. Core
-	// logic never reads it. The Reporting API writes size_as_reported into it,
-	// holding the value each size member arrived with that it replaced with a
-	// stored name.
+	// logic never reads it. The Reporting API writes two members into it:
+	// size_as_reported, holding the value each size member arrived with that it
+	// replaced with a stored name, and resource_type_as_reported, holding the
+	// resource type an event arrived under that it moved to another one.
 	Provider map[string]any `json:"provider,omitempty"`
 
 	extra map[string]json.RawMessage

@@ -1,6 +1,7 @@
 // Package ingest is the batch pipeline every event reaches the reporting
 // database through. It decodes an item, validates it, checks it against the
-// scope its credential may report for, puts a stored name in place of a size
+// scope its credential may report for, moves a collector's event to the
+// resource type a sync stored a rule for, puts a stored name in place of a size
 // value a sync named, checks its size against the registered schema, stores
 // it, and folds what it stored into the projection. All of that runs in the
 // caller's transaction, so a batch lands whole or not at all.
@@ -21,7 +22,9 @@
 // take the row locks of the events they share and the advisory locks of the
 // resources they share in the same order. Without that, two concurrent batches
 // naming the same two events or the same two resources in opposite orders
-// deadlock (SQLSTATE 40P01) and Postgres kills one of them.
+// deadlock (SQLSTATE 40P01) and Postgres kills one of them. A collector's batch
+// takes the shared lock on the type moves of its cloud before any of these, which
+// keeps a sync from moving a resource the batch already placed.
 //
 // The normative specification is roadmap/01-phase-1-core-platform-openstack.md,
 // WP 1.6.
@@ -37,6 +40,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -69,11 +73,75 @@ const (
 // instead.
 const sizeAsReported = "size_as_reported"
 
-// sizeNamesKey is one (cloud, resource_type) pair whose size names a batch has
+// resourceTypeAsReported is the provider member under which a re-typed event
+// records the resource type it arrived under. The pipeline owns it the way it
+// owns sizeAsReported.
+const resourceTypeAsReported = "resource_type_as_reported"
+
+// stateDeleted is the state the projection row of a deleted resource holds.
+const stateDeleted = "deleted"
+
+// sizeType is the size member a re-typed event names its type under, which is
+// what a price per type is selected by.
+const sizeType = "type"
+
+// pairKey is one (cloud, resource_type) pair whose stored rows a batch has
 // loaded.
-type sizeNamesKey struct {
+type pairKey struct {
 	cloud        string
 	resourceType string
+}
+
+// batchState is what screening one batch keeps from item to item. The rows of
+// every pair the batch met are loaded once per pair: a batch is one cloud's
+// events as a rule, so most batches send one query per table.
+type batchState struct {
+	// items is the batch as it was submitted.
+	items []json.RawMessage
+	// source is what the stored rows report, and scope is the pair the items are
+	// checked against, nil for a caller that reports for every cloud.
+	source event.Source
+	scope  *Scope
+
+	sizeNames map[pairKey][]sqlcgen.ListSizeNamesRow
+	typeRules map[pairKey][]sqlcgen.ListTypeRulesRow
+	// held is what the projection holds of the resources the batch names, for
+	// every pair with a type rule and by resource id.
+	held map[pairKey]map[string]heldResource
+	// retyped is the resource type a resource's events were moved to in this
+	// batch, where remember kept it. The type in the key is the one the
+	// resource's events arrive under. The projection holds none of the batch's
+	// own events until the batch is folded.
+	retyped map[projection.Key]string
+}
+
+// heldResource is what the projection holds of one resource id whose events
+// arrive under a type with rules.
+type heldResource struct {
+	// live says that the resource is alive under the type its events arrive under.
+	live bool
+	// becomes is the type a rule leads to that the resource is alive under, empty
+	// for a resource alive under none.
+	becomes string
+	// ended is the last life the resource had under each type it was deleted
+	// under.
+	ended map[string]endedLife
+}
+
+// endedLife is the time a resource was held under one type. createdAt is nil for
+// a history that lost its create.
+type endedLife struct {
+	createdAt *time.Time
+	deletedAt time.Time
+}
+
+// endedUnder reports whether ts lies inside the life the resource had under
+// resourceType, before its end. An event of that instant belongs to that life,
+// whatever the resource became since.
+func (h heldResource) endedUnder(resourceType string, ts time.Time) bool {
+	life, ended := h.ended[resourceType]
+	return ended && ts.Before(life.deletedAt) &&
+		(life.createdAt == nil || !ts.Before(*life.createdAt))
 }
 
 // Scope is the platform and cloud an ingest credential may report for. A nil
@@ -170,14 +238,19 @@ func (p *Pipeline) Ingest(ctx context.Context, tx pgx.Tx, items []json.RawMessag
 		refusedCloud = scope.Cloud
 	}
 
-	// The size names of every (cloud, resource_type) pair the batch met, loaded
-	// once per pair: a batch is one cloud's events as a rule, so most batches
-	// send one query.
-	names := map[sizeNamesKey][]sqlcgen.ListSizeNamesRow{}
+	batch := batchState{
+		items:     items,
+		source:    source,
+		scope:     scope,
+		sizeNames: map[pairKey][]sqlcgen.ListSizeNamesRow{},
+		typeRules: map[pairKey][]sqlcgen.ListTypeRulesRow{},
+		held:      map[pairKey]map[string]heldResource{},
+		retyped:   map[projection.Key]string{},
+	}
 
 	screened := make([]event.Event, 0, len(items))
 	for i, raw := range items {
-		e, reason, unvalidated, err := p.screen(ctx, q, raw, scope, names)
+		e, reason, unvalidated, err := p.screen(ctx, q, raw, &batch)
 		if err != nil {
 			return Outcome{}, err
 		}
@@ -276,8 +349,9 @@ type unvalidatedSize struct {
 }
 
 // screen runs the checks one item passes before it is stored: decode and
-// validate, scope, size. Between the scope and the size it resolves the size
-// names, so what the schema validates is the size that is stored and folded.
+// validate, scope, size. Between the scope and the size it resolves the resource
+// type and then the size names, so what the schema of the resolved type
+// validates is the size that is stored and folded.
 // It returns the event the item carries, the reason it was refused, which is
 // empty for an item that survives, and whether its size was taken without a
 // schema validating it.
@@ -286,10 +360,7 @@ type unvalidatedSize struct {
 // dead-letter row or an audit row, is written here, and the error return is for
 // what takes the whole batch down. A refused item is dead-lettered as it
 // arrived, not as it was resolved.
-//
-// names caches the size names of the batch per (cloud, resource_type).
-func (p *Pipeline) screen(ctx context.Context, q *sqlcgen.Queries, raw json.RawMessage, scope *Scope,
-	names map[sizeNamesKey][]sqlcgen.ListSizeNamesRow,
+func (p *Pipeline) screen(ctx context.Context, q *sqlcgen.Queries, raw json.RawMessage, batch *batchState,
 ) (event.Event, string, bool, error) {
 	var e event.Event
 	if carriesNUL(raw) {
@@ -311,16 +382,22 @@ func (p *Pipeline) screen(ctx context.Context, q *sqlcgen.Queries, raw json.RawM
 		return e, reason, false, deadLetter(ctx, q, reason, raw)
 	}
 
-	if scope != nil && (e.Platform != scope.Platform || e.Cloud != scope.Cloud) {
+	if scope := batch.scope; scope != nil && (e.Platform != scope.Platform || e.Cloud != scope.Cloud) {
 		return e, reasonScope, false, auditScopeViolation(ctx, q, *scope, e)
+	}
+
+	reported := projection.Key{Cloud: e.Cloud, ResourceType: e.ResourceType, ResourceID: e.ResourceID}
+	if err := resolveResourceType(ctx, q, batch, &e); err != nil {
+		return e, "", false, err
 	}
 
 	// An event without a size reports that the size did not change, so there is
 	// nothing to validate.
 	if e.Payload.Size == nil {
+		batch.remember(reported, e)
 		return e, "", false, nil
 	}
-	if err := resolveSizeNames(ctx, q, names, &e); err != nil {
+	if err := resolveSizeNames(ctx, q, batch.sizeNames, &e); err != nil {
 		return e, "", false, err
 	}
 	reason, unvalidated, err := p.checkSize(ctx, q, e)
@@ -328,9 +405,190 @@ func (p *Pipeline) screen(ctx context.Context, q *sqlcgen.Queries, raw json.RawM
 		return e, "", false, err
 	}
 	if reason == "" {
+		batch.remember(reported, e)
 		return e, "", unvalidated, nil
 	}
 	return e, reason, false, deadLetter(ctx, q, reason, raw)
+}
+
+// remember keeps the resource type an event was moved to for the events of the
+// same resource that follow it in the batch. Only an event that passed its
+// checks is remembered: a refused create stores no resource, so the power-off
+// behind it has none to belong to. An event dated before the end of the life the
+// resource had under that type is not remembered either: it says nothing about
+// where the resource is after that end.
+func (b *batchState) remember(reported projection.Key, e event.Event) {
+	if e.ResourceType == reported.ResourceType {
+		return
+	}
+	held := b.held[pairKey{cloud: reported.Cloud, resourceType: reported.ResourceType}][reported.ResourceID]
+	if life, ended := held.ended[e.ResourceType]; ended && e.Timestamp.Before(life.deletedAt) {
+		return
+	}
+	b.retyped[reported] = e.ResourceType
+}
+
+// resolveResourceType moves a collector's event to the resource type the stored
+// rules of its cloud name for it, and records under
+// provider.resource_type_as_reported the type it arrived under.
+//
+// A rule matches by size where the member it names holds its value as a string,
+// and the first match in the stored order wins. An event no rule matches so
+// follows its resource: it takes the type the resource is already known under,
+// in the batch or alive in the projection, or the type of the ended life it is
+// dated inside. That is what moves a delete or a power-off, which carry no size, a
+// power-off that arrives after the delete, and a sized event of a resource whose
+// value the platform no longer publishes. A size the event carries gets its type
+// from the member the rule names.
+//
+// An event dated before a sync moved its resource stays under the type it arrived
+// under, which is the one that held the resource then. So does an event of a
+// resource that is alive under that type and that no rule's type held at the
+// event's instant, whatever its size names: moving the resource is left to the
+// sync, which ends the one row where it opens the other. Either event, moved,
+// would open the other type's history at its own instant, and the time up to the
+// move would be billed under both.
+//
+// An event of any other source is left alone. A reconciliation run observed the
+// resource under its type, and re-typing the delete it corrects a resource with
+// would hit the resource it just created.
+func resolveResourceType(ctx context.Context, q *sqlcgen.Queries, batch *batchState, e *event.Event) error {
+	if batch.source != event.SourceCollector {
+		return nil
+	}
+
+	key := pairKey{cloud: e.Cloud, resourceType: e.ResourceType}
+	rules, loaded := batch.typeRules[key]
+	if !loaded {
+		// A sync that moved a resource between this read and the fold would leave
+		// the resource's event behind the end of the row the sync closed.
+		if err := q.LockTypeMovesShared(ctx, e.Cloud); err != nil {
+			return fmt.Errorf("locking the type moves of %s: %w", e.Cloud, err)
+		}
+		var err error
+		rules, err = q.ListTypeRules(ctx, sqlcgen.ListTypeRulesParams{
+			Cloud: e.Cloud, ResourceType: e.ResourceType,
+		})
+		if err != nil {
+			return fmt.Errorf("loading the type rules of (%s, %s): %w", e.Cloud, e.ResourceType, err)
+		}
+		batch.typeRules[key] = rules
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+
+	reported := projection.Key{Cloud: e.Cloud, ResourceType: e.ResourceType, ResourceID: e.ResourceID}
+	held, err := batch.heldResource(ctx, q, rules, reported)
+	if err != nil {
+		return err
+	}
+	if held.endedUnder(e.ResourceType, e.Timestamp) {
+		return nil
+	}
+
+	// The projection holds none of the batch's own events, so the type an earlier
+	// one of them was moved to comes first.
+	known := cmp.Or(batch.retyped[reported], held.becomes)
+	followed := slices.IndexFunc(rules, func(rule sqlcgen.ListTypeRulesRow) bool {
+		return rule.Becomes == known || held.endedUnder(rule.Becomes, e.Timestamp)
+	})
+	if held.live && followed < 0 {
+		return nil
+	}
+
+	matched := slices.IndexFunc(rules, func(rule sqlcgen.ListTypeRulesRow) bool {
+		value, ok := e.Payload.Size[rule.Member].(string)
+		return ok && value == rule.Value
+	})
+	if matched < 0 {
+		matched = followed
+	}
+	if matched < 0 {
+		return nil
+	}
+
+	rule := rules[matched]
+	if value, ok := e.Payload.Size[rule.Member].(string); ok {
+		e.Payload.Size[sizeType] = value
+	}
+	if e.Payload.Provider == nil {
+		e.Payload.Provider = map[string]any{}
+	}
+	e.Payload.Provider[resourceTypeAsReported] = e.ResourceType
+	e.ResourceType = rule.Becomes
+	return nil
+}
+
+// heldResource is what the projection holds of the resource reported names, under
+// the type its events arrive under and under the types rules lead to. The rows of
+// every resource the batch names under that pair are read with the first one, so a
+// batch sends one query per pair with rules.
+func (b *batchState) heldResource(ctx context.Context, q *sqlcgen.Queries,
+	rules []sqlcgen.ListTypeRulesRow, reported projection.Key,
+) (heldResource, error) {
+	key := pairKey{cloud: reported.Cloud, resourceType: reported.ResourceType}
+	if held, loaded := b.held[key]; loaded {
+		return held[reported.ResourceID], nil
+	}
+
+	types := []string{reported.ResourceType}
+	for _, rule := range rules {
+		types = append(types, rule.Becomes)
+	}
+	slices.Sort(types)
+	rows, err := q.ListResourceLives(ctx, sqlcgen.ListResourceLivesParams{
+		Cloud: reported.Cloud, ResourceTypes: slices.Compact(types), ResourceIds: b.resourceIDs(key),
+	})
+	if err != nil {
+		return heldResource{}, fmt.Errorf("looking up the resource types %s lives under: %w", reported.ResourceID, err)
+	}
+
+	held := make(map[string]heldResource, len(rows))
+	for _, row := range rows {
+		resource := held[row.ResourceID]
+		if row.State != stateDeleted {
+			if row.ResourceType == reported.ResourceType {
+				resource.live = true
+			} else if resource.becomes == "" {
+				resource.becomes = row.ResourceType
+			}
+		}
+		if row.DeletedAt.Valid {
+			life := endedLife{deletedAt: row.DeletedAt.Time}
+			if row.CreatedAt.Valid {
+				life.createdAt = &row.CreatedAt.Time
+			}
+			if resource.ended == nil {
+				resource.ended = map[string]endedLife{}
+			}
+			resource.ended[row.ResourceType] = life
+		}
+		held[row.ResourceID] = resource
+	}
+	b.held[key] = held
+	return held[reported.ResourceID], nil
+}
+
+// resourceIDs is every resource id the items of the batch name under key. An item
+// that carries a NUL or does not decode is refused by screen and is left out here.
+func (b *batchState) resourceIDs(key pairKey) []string {
+	ids := make([]string, 0, len(b.items))
+	for _, raw := range b.items {
+		var item struct {
+			Cloud        string `json:"cloud"`
+			ResourceType string `json:"resource_type"`
+			ResourceID   string `json:"resource_id"`
+		}
+		if carriesNUL(raw) || json.Unmarshal(raw, &item) != nil {
+			continue
+		}
+		if item.Cloud == key.cloud && item.ResourceType == key.resourceType {
+			ids = append(ids, item.ResourceID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // resolveSizeNames puts the stored name in place of every size member whose
@@ -343,9 +601,9 @@ func (p *Pipeline) screen(ctx context.Context, q *sqlcgen.Queries, raw json.RawM
 // does every member of an event whose pair has no rows. A member is replaced at
 // most once, so a name that is also another row's value is not resolved again.
 func resolveSizeNames(ctx context.Context, q *sqlcgen.Queries,
-	names map[sizeNamesKey][]sqlcgen.ListSizeNamesRow, e *event.Event,
+	names map[pairKey][]sqlcgen.ListSizeNamesRow, e *event.Event,
 ) error {
-	key := sizeNamesKey{cloud: e.Cloud, resourceType: e.ResourceType}
+	key := pairKey{cloud: e.Cloud, resourceType: e.ResourceType}
 	rows, loaded := names[key]
 	if !loaded {
 		var err error
