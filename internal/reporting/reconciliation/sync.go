@@ -24,6 +24,7 @@ import (
 	"github.com/b42labs/tally/internal/reporting/ingest"
 	"github.com/b42labs/tally/internal/reporting/metrics"
 	"github.com/b42labs/tally/internal/reporting/network"
+	"github.com/b42labs/tally/internal/reporting/projection"
 	"github.com/b42labs/tally/internal/reporting/projects"
 	"github.com/b42labs/tally/internal/reporting/store"
 	"github.com/b42labs/tally/internal/reporting/store/sqlcgen"
@@ -61,7 +62,8 @@ const (
 // batch is also how many of the shared lock table's slots the run holds at
 // once, and the first sync of a fleet emits one correction per resource it
 // holds. projection.Rebuild bounds its replay at the same size for the same
-// reason.
+// reason. The delete of a move travels with its create and is not counted, so a
+// batch of nothing but moves holds twice as many.
 const correctionBatchSize = 100
 
 // maxRecordedErrors is how many reasons one run keeps in Stats.Errors. Nothing
@@ -103,9 +105,10 @@ type Stats struct {
 	Updated   int `json:"updated"`
 	Refreshed int `json:"refreshed"`
 	Deleted   int `json:"deleted"`
-	// Deferred counts the corrections the run found and left to a later run. It
-	// is set before the first batch is ingested, so a run that fails while
-	// ingesting still records it.
+	// Deferred counts the corrections the run found and left to a later run. The
+	// diff sets it before the first batch is ingested, so a run that fails while
+	// ingesting still records it, and a committed batch adds the moves it held
+	// back.
 	Deferred Deferred `json:"deferred"`
 	// Projects counts the registry rows the run's project step wrote. It is set
 	// once the step's transaction committed, and stays zero on a cloud whose
@@ -126,6 +129,12 @@ type Stats struct {
 // Deferred counts the corrections a run did not book, by the reason it waited.
 // A resource deferred in five runs counts in each of the five: the counts are
 // of corrections a run did not book, not of distinct resources.
+//
+// The two corrections that move a resource between types wait together and count
+// once. Recent also counts a move the run could not finish, because it did not
+// reach the end of the type the resource leaves, observed no size for the type
+// it enters, or could not store the type rules of the cloud, and a move of a
+// resource whose row gained a newer event while the run was booking.
 type Deferred struct {
 	Transitional int `json:"transitional"`
 	Recent       int `json:"recent"`
@@ -224,6 +233,14 @@ func (s *Syncer) WithNetwork(recorder *network.Recorder) *Syncer {
 // the listing finished. A failure there is recorded like any other and fails
 // the run, but it costs no resource type its completeness: the names say
 // nothing about what the cloud holds.
+//
+// An adapter that implements Retyper has the cloud's type rules replaced right
+// after that, under the same terms: a failure is recorded, fails the run, leaves
+// the stored rules as they were, and costs no resource type its completeness. It
+// holds back every move between two types, because a resource must not change its
+// type before the pipeline can send its events after it. A run that finds no rule
+// deletes the stored ones behind its correction batches instead, and keeps the
+// ones that lead to a type it left a resource live under.
 //
 // A cloud whose entry sets register_projects, on an adapter that implements
 // ProjectLister, has the projects the platform lists registered once the listing
@@ -333,6 +350,18 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 			recordError(&stats, err.Error())
 		}
 	}
+	// ruled says that no rule of the cloud is missing, which holds for an adapter
+	// that lists none. ruleless says that the run found no rule, so that the stored
+	// ones are to go.
+	ruled, ruleless := true, false
+	if retyper, ok := adapter.(Retyper); ok {
+		stored, err := s.storeTypeRules(ctx, retyper, entry, observed, incomplete)
+		if err != nil {
+			recordError(&stats, err.Error())
+			ruled = false
+		}
+		ruleless = err == nil && stored == 0
+	}
 	if lister, ok := adapter.(ProjectLister); ok && entry.RegisterProjects {
 		counts, err := s.registerProjects(ctx, lister, entry)
 		if err != nil {
@@ -347,7 +376,9 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 	}
 	// Only a type the run reached the end of can say that a row it did not name
 	// is gone. The set is the positive one for that reason: a type that holds
-	// nothing is still a type that was enumerated.
+	// nothing is still a type that was enumerated. A type the adapter lists and
+	// the run did not finish is in the map as false, which tells it from a type
+	// this adapter says nothing about.
 	//
 	// An observation the adapter reported without naming a type is missing
 	// information about the inventory as a whole rather than about one type of
@@ -355,12 +386,8 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 	// did not name is gone. collect records such an item under the empty key,
 	// which screen refuses as a resource type, and the whole pass steps aside.
 	enumerated := make(map[string]bool, len(types))
-	if !incomplete[""] {
-		for _, resourceType := range types {
-			if !incomplete[resourceType] {
-				enumerated[resourceType] = true
-			}
-		}
+	for _, resourceType := range types {
+		enumerated[resourceType] = !incomplete[""] && !incomplete[resourceType]
 	}
 
 	rows, err := q.ListCurrentResourcesByCloud(ctx, cloud)
@@ -368,48 +395,39 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 		return abort(fmt.Errorf("loading the projection of %s: %w", cloud, err))
 	}
 
-	events, refreshes, deferred, err := diff(runID, entry, observed, rows, enumerated, now, runAt,
-		s.settle)
+	corrected, err := diff(runID, entry, observed, rows, enumerated, ruled, now, runAt, s.settle)
 	if err != nil {
 		return abort(err)
 	}
-	stats.Deferred = deferred
+	stats.Deferred = corrected.deferred
 	// The corrections go in one transaction per batch rather than one for the
 	// whole run, the way projection.Rebuild replays in batches and for the same
 	// reason: the pipeline takes an advisory lock per resource that the
 	// transaction holds until it commits, and the first sync of a fleet emits a
 	// correction per resource. A run that fails partway keeps the batches it
 	// committed, so the next one has less to do rather than exactly as much.
-	for batch := range slices.Chunk(events, correctionBatchSize) {
-		items := make([]json.RawMessage, len(batch))
-		for i, e := range batch {
-			raw, err := json.Marshal(e)
-			if err != nil {
-				return abort(fmt.Errorf("marshaling the correction %s: %w", e.EventID, err))
-			}
-			items[i] = raw
-		}
-
-		var outcome ingest.Outcome
+	for batch := range slices.Chunk(corrected.events, correctionBatchSize) {
+		var done booked
 		if err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
 			var err error
-			outcome, err = s.pipeline.Ingest(ctx, tx, items, event.SourceReconciliation, nil)
+			done, err = s.book(ctx, tx, batch, corrected.leaving)
 			return err
 		}); err != nil {
 			return abort(fmt.Errorf("ingesting the corrections of %s: %w", cloud, err))
 		}
+		stats.Deferred.Recent += done.heldBack
 
 		// Counted once the batch is committed rather than once it is built: a
 		// batch the database rolled back wrote nothing, and a row claiming those
 		// corrections is a record of a fleet that never went through them.
-		for _, e := range batch {
+		for _, e := range done.events {
 			switch event.Categorize(e.EventType) {
 			case event.CategoryCreate:
 				stats.Created++
 			case event.CategoryUpdate:
 				// A refresh is a sync.update like any other update. The diff kept
 				// its verdict by event id, and that is the only place it lives.
-				if refreshes[e.EventID] {
+				if corrected.refreshes[e.EventID] {
 					stats.Refreshed++
 				} else {
 					stats.Updated++
@@ -421,9 +439,15 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 		// A refused correction is the run's problem rather than the batch's: it
 		// was dead-lettered, the corrections around it landed, and the reason is
 		// what an operator works from.
-		for _, rejected := range outcome.Rejected {
+		for _, rejected := range done.rejected {
 			recordError(&stats,
 				fmt.Sprintf("event %s rejected: %s", rejected.EventID, rejected.Reason))
+		}
+	}
+
+	if ruleless {
+		if err := s.deleteTypeRules(ctx, entry, incomplete); err != nil {
+			recordError(&stats, err.Error())
 		}
 	}
 
@@ -442,6 +466,114 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 			cloud, strings.Join(stats.Errors, "; "))
 	}
 	return result, nil
+}
+
+// booked is what one batch of corrections came to: the events it handed to the
+// pipeline, the ones of those the pipeline refused, and how many moves it held
+// back.
+type booked struct {
+	events   []event.Event
+	rejected []ingest.Rejected
+	heldBack int
+}
+
+// book ingests one batch of corrections through tx. leaving holds the delete
+// that belongs to a create of the batch, by the event id of the create, for a
+// resource that moves between two types.
+//
+// The two halves of a move land together or not at all. The delete is ingested
+// after the pipeline took the create and never for a create it refused, which
+// leaves the resource live under the type it had. A delete carries no size, so
+// the pipeline has nothing to refuse it for.
+//
+// A move whose left row is deleted, or holds an event newer than the move, is
+// held back whole: the platform reported that event after the run read the rows,
+// and a delete dated before it would leave an update behind the end of the
+// resource. The rows are read under the lock on the type moves of the cloud, which
+// waits for every ingest transaction that already looked a resource up, so the
+// event such a transaction folded is seen. One that starts later waits for the
+// batch and finds the resource where the move left it.
+func (s *Syncer) book(ctx context.Context, tx pgx.Tx, batch []event.Event, leaving map[string]event.Event,
+) (booked, error) {
+	// The locks of both halves are taken up front and in one order, because the
+	// pipeline sorts the resources of one call only.
+	var keys []projection.Key
+	var moving bool
+	for _, e := range batch {
+		keys = append(keys, keyOf(e))
+		if left, ok := leaving[e.EventID]; ok {
+			keys = append(keys, keyOf(left))
+			moving = true
+		}
+	}
+	q := sqlcgen.New(tx)
+	if moving {
+		// Taken ahead of the locks on the resources, as an ingest transaction does.
+		if err := q.LockTypeMoves(ctx, batch[0].Cloud); err != nil {
+			return booked{}, fmt.Errorf("locking the type moves of %s: %w", batch[0].Cloud, err)
+		}
+		if err := projection.Lock(ctx, tx, keys); err != nil {
+			return booked{}, err
+		}
+	}
+
+	var done booked
+	for _, e := range batch {
+		if left, ok := leaving[e.EventID]; ok {
+			row, err := q.GetCurrentResource(ctx, sqlcgen.GetCurrentResourceParams{
+				Cloud: left.Cloud, ResourceType: left.ResourceType, ResourceID: left.ResourceID,
+			})
+			if err != nil {
+				return booked{}, fmt.Errorf("reading the row %s %s leaves: %w", left.ResourceType, left.ResourceID, err)
+			}
+			if row.State == stateDeleted || row.LastEventAt.Time.After(left.Timestamp) {
+				done.heldBack++
+				continue
+			}
+		}
+		done.events = append(done.events, e)
+	}
+
+	var err error
+	if done.rejected, err = s.ingest(ctx, tx, done.events); err != nil {
+		return booked{}, err
+	}
+	refused := make(map[string]bool, len(done.rejected))
+	for _, rejected := range done.rejected {
+		refused[rejected.EventID] = true
+	}
+	var deletes []event.Event
+	for _, e := range done.events {
+		if left, ok := leaving[e.EventID]; ok && !refused[e.EventID] {
+			deletes = append(deletes, left)
+		}
+	}
+	rejected, err := s.ingest(ctx, tx, deletes)
+	if err != nil {
+		return booked{}, err
+	}
+	done.events = append(done.events, deletes...)
+	done.rejected = append(done.rejected, rejected...)
+	return done, nil
+}
+
+// ingest hands corrections to the pipeline and returns the ones it refused.
+func (s *Syncer) ingest(ctx context.Context, tx pgx.Tx, corrections []event.Event) ([]ingest.Rejected, error) {
+	items := make([]json.RawMessage, len(corrections))
+	for i, e := range corrections {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			return nil, fmt.Errorf("marshaling the correction %s: %w", e.EventID, err)
+		}
+		items[i] = raw
+	}
+	outcome, err := s.pipeline.Ingest(ctx, tx, items, event.SourceReconciliation, nil)
+	return outcome.Rejected, err
+}
+
+// keyOf is the projection key of the resource an event is about.
+func keyOf(e event.Event) projection.Key {
+	return projection.Key{Cloud: e.Cloud, ResourceType: e.ResourceType, ResourceID: e.ResourceID}
 }
 
 // finish ends a run: it writes the final row and, once that write landed,
@@ -638,6 +770,113 @@ func (s *Syncer) storeSizeNames(ctx context.Context, namer SizeNamer, entry Clou
 	return nil
 }
 
+// storeTypeRules replaces the type rules stored for the cloud of entry with the
+// ones retyper lists and the ones the live resources of observed carry, in one
+// transaction. The second kind keeps the events of a resource with it when the
+// platform no longer lists the value its type is told by. A listing that failed
+// is no information rather than an empty list, and one naming a rule incompletely
+// is an adapter bug, and so is a rule that leads back to its own type: each
+// leaves the stored rows as they are, and so does a write the database refused.
+//
+// It returns how many rules it stored. Where that is none, the stored rows are as
+// they were: the caller deletes them with deleteTypeRules once it moved the
+// resources they lead to.
+//
+// A rule that leads to a type of incomplete, the types this run did not reach the
+// end of, is never deleted: the run cannot tell whether a resource it did not see
+// still carries it.
+func (s *Syncer) storeTypeRules(ctx context.Context, retyper Retyper, entry CloudConfig,
+	observed map[resourceKey]ObservedResource, incomplete map[string]bool,
+) (int, error) {
+	listed, err := retyper.TypeRules(ctx, entry.AdapterConfig)
+	if err != nil {
+		return 0, fmt.Errorf("listing the type rules of %s: %w", entry.Cloud, err)
+	}
+
+	rules := slices.Clone(listed)
+	for _, obs := range observed {
+		if obs.TypeRule != nil && obs.DeletedAt == nil {
+			rules = append(rules, *obs.TypeRule)
+		}
+	}
+	// Sorted, so a listing with two incomplete rules names the same one on every
+	// run, and the rows are inserted in one order. A value that is listed and
+	// carried is one rule.
+	slices.SortFunc(rules, compareTypeRule)
+	rules = slices.Compact(rules)
+	if len(rules) == 0 {
+		return 0, nil
+	}
+	for _, rule := range rules {
+		if rule.ResourceType == "" || rule.Member == "" || rule.Value == "" || rule.Becomes == "" ||
+			rule.Becomes == rule.ResourceType {
+			return 0, fmt.Errorf("storing the type rules of %s: the adapter reported an incomplete type rule "+
+				"(resource type %q, member %q, value %q, becomes %q)",
+				entry.Cloud, rule.ResourceType, rule.Member, rule.Value, rule.Becomes)
+		}
+	}
+
+	if err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		// An observation without a type leaves every type unread, so nothing is
+		// deleted for it.
+		if !incomplete[""] {
+			if err := q.DeleteTypeRules(ctx, sqlcgen.DeleteTypeRulesParams{
+				Cloud: entry.Cloud, Unread: unreadTypes(incomplete),
+			}); err != nil {
+				return fmt.Errorf("deleting the stored rules: %w", err)
+			}
+		}
+		for _, rule := range rules {
+			if err := q.InsertTypeRule(ctx, sqlcgen.InsertTypeRuleParams{
+				Cloud:        entry.Cloud,
+				ResourceType: rule.ResourceType,
+				Member:       rule.Member,
+				Value:        rule.Value,
+				Becomes:      rule.Becomes,
+			}); err != nil {
+				return fmt.Errorf("inserting the rule for %q: %w", rule.Value, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("storing the type rules of %s: %w", entry.Cloud, err)
+	}
+	return len(rules), nil
+}
+
+// deleteTypeRules deletes the type rules of the cloud of entry, for a run that
+// found none and has booked its corrections. It keeps the rules storeTypeRules
+// never deletes, and every rule that leads to a type the projection still holds a
+// resource live under. Such a resource is one the run left to a later one, and
+// without a rule its next event would open a second row under the type it arrives
+// under.
+func (s *Syncer) deleteTypeRules(ctx context.Context, entry CloudConfig, incomplete map[string]bool) error {
+	if incomplete[""] {
+		return nil
+	}
+	if err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		q := sqlcgen.New(tx)
+		// An ingest transaction that read the rules before can be opening a row
+		// under the type one of them leads to.
+		if err := q.LockTypeMoves(ctx, entry.Cloud); err != nil {
+			return fmt.Errorf("locking the type moves: %w", err)
+		}
+		return q.DeleteUnheldTypeRules(ctx, sqlcgen.DeleteUnheldTypeRulesParams{
+			Cloud: entry.Cloud, Unread: unreadTypes(incomplete),
+		})
+	}); err != nil {
+		return fmt.Errorf("deleting the type rules of %s: %w", entry.Cloud, err)
+	}
+	return nil
+}
+
+// unreadTypes is the resource types of incomplete as a query takes them: the
+// empty slice rather than a nil one, which the query reads as NULL.
+func unreadTypes(incomplete map[string]bool) []string {
+	return slices.AppendSeq([]string{}, maps.Keys(incomplete))
+}
+
 // storeNetwork stores the floating IPs and routers lister lists for the cloud
 // of entry, as the cloud was at the run's instant at. A listing that failed is
 // no information rather than an empty network, so it writes nothing, and neither
@@ -812,12 +1051,33 @@ type resourceKey struct {
 	ResourceID   string
 }
 
+// corrections is what a run found to correct.
+type corrections struct {
+	// events is every correction in the order the run books them, the deletes
+	// that belong to a move left out.
+	events []event.Event
+	// leaving holds the delete of every row a resource moves away from, by the
+	// event id of the create it belongs to. The two are booked together.
+	leaving map[string]event.Event
+	// refreshes holds the event ids of the updates that are refreshes: the state
+	// and the project match the row, and what differs is the application, or size
+	// members refreshOnly admits, or both. Such an update is a sync.update like
+	// any other; the run counts it apart.
+	refreshes map[string]bool
+	deferred  Deferred
+}
+
 // diff is the correction the observation implies for the projection: what the
 // platform holds that the projection does not, what it holds differently, and
 // what it no longer holds.
 //
-// enumerated is the set of resource types the run reached the end of. A row of
-// any other type is left alone, however absent it was from the observation.
+// enumerated names the resource types the adapter lists, and holds true for the
+// ones the run reached the end of. A row of any other type is left alone, however
+// absent it was from the observation.
+//
+// ruled says that the type rules of the cloud are the ones of this run. Without
+// them the pipeline cannot send a collector's event after a resource that changed
+// its type, so no resource moves, and none that carries a rule is created.
 //
 // now is the run's clock, which is where a correction the platform gave no
 // instant for is dated.
@@ -826,26 +1086,43 @@ type resourceKey struct {
 // before it. A difference on a resource the platform reports as in transition,
 // or one whose change the platform or the projection dates inside the window,
 // is no correction this run books: the collector's notification of it may still
-// be on its way. The second result counts those, by the reason they waited.
+// be on its way. The deferred count says how many waited, by the reason.
 // The projection's own instant counts because the rows are read after the
 // listing: a resource created after the platform answered and booked by the
 // collector before the rows were read is a live row the observation does not
 // name.
 //
-// The second result holds the event ids of the updates that are refreshes: the
-// state and the project match the row, and what differs is the application, or
-// size members refreshOnly admits, or both. Such an update is a sync.update like
-// any other; the run counts it apart.
+// A resource the platform reports under a type the projection does not hold it
+// live under, while it holds the same id under another type, moves between the
+// two. Its create is dated at poll time: the other type covers the time before,
+// and a create at the platform's instant would hold that time twice. When the
+// other row is still live and the observation does not name it, the create and
+// the delete of that row are a pair. The run books both at one instant, the
+// create first, or neither. A row of a type the adapter does not list belongs to
+// another resource that shares the id, and moves nothing.
 func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedResource,
-	rows []sqlcgen.ListCurrentResourcesByCloudRow, enumerated map[string]bool,
+	rows []sqlcgen.ListCurrentResourcesByCloudRow, enumerated map[string]bool, ruled bool,
 	now func() time.Time, at time.Time, settle time.Duration,
-) ([]event.Event, map[string]bool, Deferred, error) {
+) (corrections, error) {
 	stored := make(map[resourceKey]sqlcgen.ListCurrentResourcesByCloudRow, len(rows))
 	for _, row := range rows {
 		stored[resourceKey{ResourceType: row.ResourceType, ResourceID: row.ResourceID}] = row
 	}
 
+	// The keys the projection holds a resource id under, in one order. An id has a
+	// row for every type of the adapter its resource was ever booked under.
+	heldUnder := make(map[string][]resourceKey, len(rows))
+	for _, key := range slices.SortedFunc(maps.Keys(stored), compareResourceKey) {
+		if _, listed := enumerated[key.ResourceType]; listed {
+			heldUnder[key.ResourceID] = append(heldUnder[key.ResourceID], key)
+		}
+	}
+	// The rows the observed pass decided about as the half of a pair, which the
+	// absence pass leaves alone.
+	settled := map[resourceKey]bool{}
+
 	var events []event.Event
+	leaving := map[string]event.Event{}
 	refreshes := map[string]bool{}
 	var deferred Deferred
 	// A change after windowStart is recent. A window of 0 leaves it nil, which
@@ -882,8 +1159,30 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 		}
 
 		if !known || row.State == stateDeleted {
+			// The live row this resource leaves for the type it is observed under,
+			// and the newest event that row holds.
+			left, moves := leaves(key, heldUnder[key.ResourceID], stored, observed)
+			var lastLeft *time.Time
+			if moves {
+				settled[left] = true
+				at := stored[left].LastEventAt.Time
+				lastLeft = &at
+			}
 			if deferred.inTransition(obs.Transitional) ||
-				deferred.changedRecently(windowStart, obs.ChangedAt, lastEvent) {
+				deferred.changedRecently(windowStart, obs.ChangedAt, lastEvent, lastLeft) {
+				continue
+			}
+			// A create without the delete that belongs to it would hold the resource
+			// under both types, and a delete without the create under neither. The
+			// run that did not reach the end of the type the resource leaves must not
+			// book the delete, and a create without a size is one the size schema of
+			// the entered type can refuse.
+			//
+			// Without the rules of this run the next event the platform names under
+			// another type would land behind the end of the row the resource left.
+			if moves && (!enumerated[left.ResourceType] || obs.Size == nil) ||
+				!ruled && (moves || obs.TypeRule != nil) {
+				deferred.Recent++
 				continue
 			}
 			// A resource the projection does not hold live starts a life here,
@@ -896,10 +1195,14 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 			// create ordered before it: the fold takes the state from the newest
 			// lifecycle event, which is then still that delete, so the correction
 			// would land, count, and change nothing, and every later run would
-			// write another one.
+			// write another one. One the projection holds under another type, live
+			// or deleted, has its time before this run covered there.
 			ts := now().UTC()
-			if obs.CreatedAt != nil && !known {
+			if obs.CreatedAt != nil && !known && len(heldUnder[key.ResourceID]) == 0 {
 				ts = *obs.CreatedAt
+			}
+			if moves {
+				ts = correctedAt(ts, stored[left])
 			}
 			if known {
 				ts = correctedAt(ts, row)
@@ -914,12 +1217,16 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 			create := syntheticEvent(runID, entry, key, kindCreate, ts, obs.ProjectID)
 			create.Payload = event.PayloadEnvelope{State: &state, Size: size, Application: obs.Application}
 			events = append(events, create)
+			if moves {
+				leaving[create.EventID] = syntheticEvent(runID, entry, left, kindDelete, ts,
+					stored[left].ProjectID)
+			}
 			continue
 		}
 
 		same, err := sameSize(obs.Size, row.Size)
 		if err != nil {
-			return nil, nil, Deferred{}, fmt.Errorf("comparing the size of %s %s: %w",
+			return corrections{}, fmt.Errorf("comparing the size of %s %s: %w",
 				key.ResourceType, key.ResourceID, err)
 		}
 		if row.State == obs.State && row.ProjectID == obs.ProjectID && same &&
@@ -941,7 +1248,7 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 		if refresh && !same {
 			refresh, err = refreshOnly(obs.Size, row.Size, obs.Unannounced, obs.Introduced)
 			if err != nil {
-				return nil, nil, Deferred{}, fmt.Errorf("comparing the size of %s %s: %w",
+				return corrections{}, fmt.Errorf("comparing the size of %s %s: %w",
 					key.ResourceType, key.ResourceID, err)
 			}
 		}
@@ -964,7 +1271,7 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 	// would carry the same synthetic id at poll time and bury that instant.
 	for _, key := range slices.SortedFunc(maps.Keys(stored), compareResourceKey) {
 		row := stored[key]
-		if row.State == stateDeleted || !enumerated[key.ResourceType] {
+		if row.State == stateDeleted || !enumerated[key.ResourceType] || settled[key] {
 			continue
 		}
 		if _, seen := observed[key]; seen {
@@ -978,7 +1285,24 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 		events = append(events,
 			syntheticEvent(runID, entry, key, kindDelete, correctedAt(now().UTC(), row), row.ProjectID))
 	}
-	return events, refreshes, deferred, nil
+	return corrections{events: events, leaving: leaving, refreshes: refreshes, deferred: deferred}, nil
+}
+
+// leaves is the live row a resource observed under key moves away from: one of
+// held, the keys the projection holds its id under, that is of another type,
+// live, and not named by the observation. A row the observation names is another
+// resource that shares the id, or one the platform reports as deleted, and the
+// observed pass corrects it by itself. The second result is false when there is
+// no such row.
+func leaves(key resourceKey, held []resourceKey,
+	stored map[resourceKey]sqlcgen.ListCurrentResourcesByCloudRow, observed map[resourceKey]ObservedResource,
+) (resourceKey, bool) {
+	for _, other := range held {
+		if _, named := observed[other]; other != key && !named && stored[other].State != stateDeleted {
+			return other, true
+		}
+	}
+	return resourceKey{}, false
 }
 
 // inTransition reports whether a run leaves a correction to a later run because
@@ -1167,6 +1491,17 @@ func compareSizeValue(a, b SizeValue) int {
 		strings.Compare(a.ResourceType, b.ResourceType),
 		strings.Compare(a.Member, b.Member),
 		strings.Compare(a.Value, b.Value),
+	)
+}
+
+// compareTypeRule orders two type rules byte-wise over their four fields, which
+// is the order a run stores its type rules in.
+func compareTypeRule(a, b TypeRule) int {
+	return cmp.Or(
+		strings.Compare(a.ResourceType, b.ResourceType),
+		strings.Compare(a.Member, b.Member),
+		strings.Compare(a.Value, b.Value),
+		strings.Compare(a.Becomes, b.Becomes),
 	)
 }
 

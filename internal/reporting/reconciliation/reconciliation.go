@@ -23,6 +23,13 @@
 // difference is still there. A deferred correction is counted, by why it
 // waited, in the run's stats.
 //
+// A resource the platform reports under another type than the projection holds
+// it under moves between the types once: the run ends the row of the one type
+// and opens the row of the other at one instant, so no stretch of time is held
+// under both and none under neither. The rules an adapter that implements
+// Retyper lists are stored for the ingest pipeline, which moves the collector's
+// events of such a resource to the type the run booked it under.
+//
 // A run abandoned by a process crash keeps status='running' in sync_runs
 // forever, because nothing is left to rewrite the row. The advisory lock that
 // guards the cloud is session-scoped, so the database drops it when the
@@ -108,6 +115,11 @@ type ObservedResource struct {
 	// still differs. It is nil on a resource whose collector always booked every
 	// member.
 	Introduced []string
+	// TypeRule is the rule that moves the platform's events of this resource to
+	// its type. It is nil on a resource the events name under the type it is
+	// observed as. The run stores it beside the rules the adapter lists, so a
+	// resource whose value the platform no longer lists keeps its events.
+	TypeRule *TypeRule
 }
 
 // Adapter is the platform-specific half of a sync, and the only half. What the
@@ -155,6 +167,28 @@ type SizeNamer interface {
 	// reports for it. The framework calls it after ListResources finished
 	// without ending the run, so the account's scope is already proven.
 	SizeNames(ctx context.Context, cfg map[string]any) (map[SizeValue]string, error)
+}
+
+// TypeRule says that an event of ResourceType is one of Becomes when its size
+// member Member holds Value.
+type TypeRule struct {
+	ResourceType string
+	Member       string
+	Value        string
+	Becomes      string
+}
+
+// Retyper is the optional part of an adapter, for a platform whose listing tells
+// two kinds of a resource apart while its events do not. The framework detects
+// it with a type assertion, the way it detects SizeNamer.
+type Retyper interface {
+	// TypeRules lists every rule of cfg's cloud. The framework calls it after
+	// ListResources finished without ending the run, so the account's scope is
+	// already proven. No rule and no error is an answer: the stored rules of the
+	// cloud are deleted for it, but for the ones an observed resource carries as
+	// its TypeRule. Where none does either, the rules leading to a type stay until
+	// no resource is live under it.
+	TypeRules(ctx context.Context, cfg map[string]any) ([]TypeRule, error)
 }
 
 // ObservedProject is one project as the platform's identity service reports it.

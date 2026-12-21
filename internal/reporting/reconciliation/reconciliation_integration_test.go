@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -1108,6 +1109,38 @@ func TestSync(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps the old row when the create of a move is refused", func(t *testing.T) {
+		const cloud = "os-sync-move-refused"
+		registerSizeSchema(t, db, typeQuota, `{
+			"type": "object",
+			"required": ["slots"],
+			"properties": {"slots": {"type": "integer"}}
+		}`)
+		fake := &fakeAdapter{types: []string{typeShare, typeQuota}, steps: stream(
+			seen(typeShare, "res-1", projectA, "available", map[string]any{"size_gb": 10}))}
+		syncer := newSyncer(t, db, pipeline, cloud, fake)
+		mustSync(t, syncer, cloud)
+
+		fake.steps = stream(seen(typeQuota, "res-1", projectA, "active", map[string]any{"slots": "many"}))
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting the refused create")
+		}
+		if res.Stats.Deleted != 0 {
+			t.Errorf("stats = %+v, want no delete counted for a move that did not land", res.Stats)
+		}
+		assertRun(t, db, res, statusFailed)
+		got := rows(t, db, cloud)
+		if len(got) != 1 || got[0].resourceType != typeShare || got[0].state != "available" {
+			t.Errorf("projection rows = %+v, want the share still live", got)
+		}
+
+		// A size the schema takes moves the resource on the next run.
+		fake.steps = stream(seen(typeQuota, "res-1", projectA, "active", map[string]any{"slots": 4}))
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(1, 0, 1))
+	})
+
 	t.Run("records a platform error text a jsonb column cannot hold", func(t *testing.T) {
 		const cloud = "os-sync-error-text"
 		// An HTTP client hands the response body back verbatim, and a misbehaving
@@ -1232,6 +1265,81 @@ func TestSync(t *testing.T) {
 		}
 		if got := len(rows(t, db, cloud)); got != fleet {
 			t.Errorf("projection rows = %d, want one per resource, %d", got, fleet)
+		}
+	})
+
+	t.Run("keeps both halves of a move in one transaction", func(t *testing.T) {
+		const cloud = "os-sync-move-boundary"
+		fake := &fakeAdapter{types: []string{typeShare, typeQuota}, steps: stream(
+			seen(typeShare, "res-move", projectA, "available", map[string]any{"size_gb": 10}))}
+		syncer := newSyncer(t, db, pipeline, cloud, fake)
+		mustSync(t, syncer, cloud)
+
+		if _, err := db.Store.Pool().Exec(t.Context(), `
+			CREATE FUNCTION refuse_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'refusing the delete of %', NEW.resource_id; END $$;
+			CREATE TRIGGER refuse_delete BEFORE INSERT ON events FOR EACH ROW
+			WHEN (NEW.cloud = '`+cloud+`' AND NEW.event_type = 'sync.delete') EXECUTE FUNCTION refuse_delete();`); err != nil {
+			t.Fatalf("creating the refusing trigger: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := db.Store.Pool().Exec(context.Background(),
+				`DROP TRIGGER refuse_delete ON events; DROP FUNCTION refuse_delete();`); err != nil {
+				t.Errorf("dropping the refusing trigger: %v", err)
+			}
+		})
+
+		// The creates of 99 other resources sort ahead of the move, so its create is
+		// the last correction one transaction carries.
+		fake.steps = stream(append(quotas(99),
+			seen(typeQuota, "res-move", projectA, "active", map[string]any{"slots": 4}))...)
+		if _, err := syncer.Sync(t.Context(), cloud, nil); err == nil {
+			t.Fatal("Sync() error = nil, want the refused delete")
+		}
+
+		for _, row := range rows(t, db, cloud) {
+			if row.resourceID == "res-move" && row.resourceType == typeQuota {
+				t.Errorf("projection holds %+v, want no create without the delete that belongs to it", row)
+			}
+		}
+	})
+
+	t.Run("holds a move back when its resource changed while the run was booking", func(t *testing.T) {
+		const cloud = "os-sync-move-overtaken"
+		// The hook runs while the first batch of the second run is ingested, which
+		// is after that run read the projection. The collector's power-off lands
+		// there, under the type the resource still has.
+		armed := false
+		overtaking := ingest.New(registry.New(), false, hookFunc(func(_ context.Context, e event.Stored) error {
+			if !armed || e.Cloud != cloud {
+				return nil
+			}
+			armed = false
+			ingestCollected(t, db, pipeline, collected(cloud, typeShare, "res-move", "share.power_off",
+				pollTime.Add(time.Hour), "shutoff", nil))
+			return nil
+		}), nil)
+		fake := &fakeAdapter{types: []string{typeShare, typeQuota}, steps: stream(
+			seen(typeShare, "res-move", projectA, "available", map[string]any{"size_gb": 10}))}
+		syncer := newSyncer(t, db, overtaking, cloud, fake)
+		mustSync(t, syncer, cloud)
+
+		armed = true
+		moved := append(quotas(100), seen(typeQuota, "res-move", projectA, "active", map[string]any{"slots": 4}))
+		fake.steps = stream(moved...)
+		res := mustSync(t, syncer, cloud)
+
+		want := tally(100, 0, 0)
+		want.Deferred.Recent = 1
+		assertStats(t, res.Stats, want)
+		if row := rowOf(t, db, cloud, typeShare, "res-move"); row.state != "shutoff" {
+			t.Errorf("share state = %q, want the row left live in the state of the power-off", row.state)
+		}
+
+		// The next run dates both halves behind the event.
+		assertStats(t, mustSyncAt(t, syncer, cloud, &toldTime).Stats, tally(1, 0, 1))
+		if row := rowOf(t, db, cloud, typeShare, "res-move"); row.deletedAt != rfc(toldTime) {
+			t.Errorf("share deleted at %s, want %s", row.deletedAt, rfc(toldTime))
 		}
 	})
 
@@ -2264,6 +2372,371 @@ func TestSyncStoresSizeNames(t *testing.T) {
 	})
 }
 
+// TestSyncStoresTypeRules holds the sync to the type rules an adapter lists: a
+// run replaces the cloud's rows with what the listing reported, and a listing
+// that failed or that it cannot store leaves them as they were, without
+// holding back a single correction.
+func TestSyncStoresTypeRules(t *testing.T) {
+	db := storetest.NewDB(t)
+	pipeline := ingest.New(registry.New(), false, nil, nil)
+
+	rule := func(flavor string) reconciliation.TypeRule {
+		return reconciliation.TypeRule{
+			ResourceType: "instance", Member: "flavor", Value: flavor, Becomes: "baremetal_server",
+		}
+	}
+	gpu, big := rule("bm1.gpu"), rule("bm1.big")
+
+	const server = "server-1"
+	servers := []string{"instance", "baremetal_server"}
+	size := func(flavor string) map[string]any {
+		return map[string]any{"vcpus": 64, "ram_gb": 512, "disk_gb": 960, "flavor": flavor}
+	}
+	// metal is the server as the platform's listing tells it, on a flavor that
+	// carries its rule. The platform's events name it an instance.
+	metal := func(flavor string) reconciliation.ObservedResource {
+		carried := rule(flavor)
+		typed := size(flavor)
+		typed["type"] = flavor
+		obs := seen("baremetal_server", server, projectA, "active", typed)
+		obs.TypeRule = &carried
+		return obs
+	}
+	powerOff := func(cloud string, at time.Time) event.Event {
+		return collected(cloud, "instance", server, "compute.instance.power_off.end", at, "shutoff", nil)
+	}
+
+	t.Run("stores the rules the adapter lists and deletes them for an empty list", func(t *testing.T) {
+		const cloud, other = "os-rules-store", "os-rules-store-other"
+		storeTypeRule(t, db, other, gpu)
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: []string{typeShare}},
+			rules:       []reconciliation.TypeRule{gpu, big},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+
+		assertRun(t, db, mustSync(t, syncer, cloud), statusCompleted)
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{big, gpu})
+
+		retyping.rules = nil
+		assertRun(t, db, mustSync(t, syncer, cloud), statusCompleted)
+		assertTypeRules(t, db, cloud, nil)
+		assertTypeRules(t, db, other, []reconciliation.TypeRule{gpu})
+	})
+
+	t.Run("leaves the rules alone for an adapter that lists none", func(t *testing.T) {
+		const cloud = "os-rules-unlisted"
+		storeTypeRule(t, db, cloud, gpu)
+
+		res := mustSync(t, newSyncer(t, db, pipeline, cloud, &fakeAdapter{types: []string{typeShare}}), cloud)
+
+		assertRun(t, db, res, statusCompleted)
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+	})
+
+	t.Run("keeps the rules and the corrections when the listing fails", func(t *testing.T) {
+		const cloud = "os-rules-listing-error"
+		share := seen(typeShare, "share-1", projectA, "available", map[string]any{"size_gb": 10})
+		missed := seen(typeShare, "share-missed", projectB, "available", map[string]any{"size_gb": 20})
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: []string{typeShare}, steps: stream(share, missed)},
+			rules:       []reconciliation.TypeRule{gpu},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+		mustSync(t, syncer, cloud)
+
+		// The missed delete is what a type that lost its completeness would hold
+		// back, so its correction says that none did.
+		retyping.steps, retyping.rulesErr = stream(share), errManilaDown
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting that it did not finish clean")
+		}
+		assertStats(t, res.Stats, reconciliation.Stats{
+			Deleted: 1, ErrorCount: 1,
+			Errors: []string{"listing the type rules of " + cloud + ": " + errManilaDown.Error()},
+		})
+		assertRun(t, db, res, statusFailed)
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+	})
+
+	t.Run("keeps the stored rules when the database refuses one", func(t *testing.T) {
+		const cloud = "os-rules-refused-write"
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: []string{typeShare}},
+			rules:       []reconciliation.TypeRule{gpu},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+		mustSync(t, syncer, cloud)
+
+		// The big flavor sorts first, so its rule is written before the database
+		// refuses the NUL in the other one.
+		retyping.rules = []reconciliation.TypeRule{rule("bm1.g\x00pu"), big}
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting that it did not finish clean")
+		}
+		assertRun(t, db, res, statusFailed)
+		prefix := "storing the type rules of " + cloud + ": inserting the rule for "
+		if len(res.Stats.Errors) != 1 || !strings.HasPrefix(res.Stats.Errors[0], prefix) {
+			t.Errorf("stats errors = %v, want one prefixed %q", res.Stats.Errors, prefix)
+		}
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+	})
+
+	t.Run("refuses an incomplete rule and keeps the stored ones", func(t *testing.T) {
+		for name, edit := range map[string]func(*reconciliation.TypeRule){
+			"the resource type is empty":     func(r *reconciliation.TypeRule) { r.ResourceType = "" },
+			"the member is empty":            func(r *reconciliation.TypeRule) { r.Member = "" },
+			"the value is empty":             func(r *reconciliation.TypeRule) { r.Value = "" },
+			"the type it becomes is empty":   func(r *reconciliation.TypeRule) { r.Becomes = "" },
+			"the type it becomes is its own": func(r *reconciliation.TypeRule) { r.Becomes = r.ResourceType },
+		} {
+			t.Run(name, func(t *testing.T) {
+				cloud := "os-rules-incomplete-" + strings.ReplaceAll(name, " ", "-")
+				storeTypeRule(t, db, cloud, gpu)
+				broken := big
+				edit(&broken)
+				retyping := &retypingAdapter{
+					fakeAdapter: &fakeAdapter{types: []string{typeShare}},
+					rules:       []reconciliation.TypeRule{big, broken},
+				}
+
+				res, err := newSyncer(t, db, pipeline, cloud, retyping).Sync(t.Context(), cloud, nil)
+
+				if err == nil {
+					t.Fatal("Sync() error = nil, want the run reporting that it did not finish clean")
+				}
+				assertRun(t, db, res, statusFailed)
+				prefix := "storing the type rules of " + cloud + ": the adapter reported an incomplete type rule"
+				if len(res.Stats.Errors) != 1 || !strings.HasPrefix(res.Stats.Errors[0], prefix) {
+					t.Errorf("stats errors = %v, want one prefixed %q", res.Stats.Errors, prefix)
+				}
+				assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+			})
+		}
+	})
+
+	t.Run("leaves the rules alone when the listing ends the run", func(t *testing.T) {
+		const cloud = "os-rules-aborted"
+		storeTypeRule(t, db, cloud, gpu)
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: []string{typeShare}, steps: []step{{err: errManilaDown}}},
+			rules:       []reconciliation.TypeRule{big},
+		}
+
+		res, err := newSyncer(t, db, pipeline, cloud, retyping).Sync(t.Context(), cloud, nil)
+
+		if !errors.Is(err, errManilaDown) {
+			t.Fatalf("Sync() error = %v, want it wrapping %v", err, errManilaDown)
+		}
+		assertRun(t, db, res, statusFailed)
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+	})
+
+	t.Run("moves no server before its rules are stored", func(t *testing.T) {
+		const cloud = "os-rules-before-move"
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: servers, steps: stream(
+				seen("instance", server, projectA, "active", size("bm1.gpu")))},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+		mustSync(t, syncer, cloud)
+
+		retyping.steps, retyping.rulesErr = stream(metal("bm1.gpu")), errManilaDown
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting that it did not finish clean")
+		}
+		assertStats(t, res.Stats, reconciliation.Stats{
+			Deferred: reconciliation.Deferred{Recent: 1}, ErrorCount: 1,
+			Errors: []string{"listing the type rules of " + cloud + ": " + errManilaDown.Error()},
+		})
+		if row := rowOf(t, db, cloud, "instance", server); row.state != "active" {
+			t.Errorf("instance state = %q, want the server left where its events arrive", row.state)
+		}
+
+		// With the rule stored the server moves, and its next event goes with it.
+		retyping.rules, retyping.rulesErr = []reconciliation.TypeRule{gpu}, nil
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(1, 0, 1))
+		ingestCollected(t, db, pipeline, powerOff(cloud, pollTime.Add(time.Hour)))
+		if row := rowOf(t, db, cloud, "baremetal_server", server); row.state != "shutoff" {
+			t.Errorf("bare-metal state = %q, want the power-off booked there", row.state)
+		}
+	})
+
+	t.Run("keeps the rule a live server carries when the adapter lists it no longer", func(t *testing.T) {
+		const cloud = "os-rules-carried"
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: servers, steps: stream(metal("bm1.gpu"))},
+			rules:       []reconciliation.TypeRule{gpu, big},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+		mustSync(t, syncer, cloud)
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{big, gpu})
+
+		// The operator deletes both flavors while a server still runs on one.
+		retyping.rules = nil
+		assertRun(t, db, mustSync(t, syncer, cloud), statusCompleted)
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+
+		ingestCollected(t, db, pipeline, powerOff(cloud, pollTime.Add(time.Hour)))
+		if got := rows(t, db, cloud); len(got) != 1 || got[0].resourceType != "baremetal_server" ||
+			got[0].state != "shutoff" {
+			t.Errorf("projection rows = %+v, want the power-off on the bare-metal server alone", got)
+		}
+
+		// A run that did not reach the end of the servers cannot tell which of them
+		// still carry a rule, and one that did deletes the rule with the server.
+		retyping.steps = []step{{err: &reconciliation.EnumerationError{
+			ResourceType: "baremetal_server", Err: errManilaDown,
+		}}}
+		if _, err := syncer.Sync(t.Context(), cloud, nil); err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting the failed listing")
+		}
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+		retyping.steps = nil
+		mustSync(t, syncer, cloud)
+		assertTypeRules(t, db, cloud, nil)
+	})
+
+	t.Run("keeps the rules for a server the last run without one left where it was", func(t *testing.T) {
+		const cloud, moved = "os-rules-deferred", "server-2"
+		second := metal("bm1.gpu")
+		second.ResourceID = moved
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: servers, steps: stream(metal("bm1.gpu"), second)},
+			rules:       []reconciliation.TypeRule{gpu},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+		mustSync(t, syncer, cloud)
+
+		// The operator switches the setting off while nova rebuilds one of the two.
+		rebuilding := seen("instance", server, projectA, "active", size("bm1.gpu"))
+		rebuilding.Transitional = true
+		other := seen("instance", moved, projectA, "active", size("bm1.gpu"))
+		retyping.rules, retyping.steps = nil, stream(rebuilding, other)
+		want := tally(1, 0, 1)
+		want.Deferred.Transitional = 1
+		assertStats(t, mustSync(t, syncer, cloud).Stats, want)
+		assertTypeRules(t, db, cloud, []reconciliation.TypeRule{gpu})
+
+		// The rule sends the events of the server it was kept for to its row, and
+		// moves the other one nowhere.
+		for _, id := range []string{server, moved} {
+			ingestCollected(t, db, pipeline, collected(cloud, "instance", id, "compute.instance.rebuild.end",
+				pollTime.Add(time.Hour), "active", size("bm1.gpu")))
+		}
+		live := map[string]string{}
+		for _, row := range rows(t, db, cloud) {
+			if row.state != "deleted" {
+				live[row.resourceID] += row.resourceType
+			}
+		}
+		if want := map[string]string{server: "baremetal_server", moved: "instance"}; !maps.Equal(live, want) {
+			t.Errorf("live rows = %v, want %v", live, want)
+		}
+
+		rebuilding.Transitional = false
+		retyping.steps = stream(rebuilding, other)
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(1, 0, 1))
+		assertTypeRules(t, db, cloud, nil)
+	})
+
+	t.Run("fails the run that cannot delete the rules, and keeps its corrections", func(t *testing.T) {
+		const cloud = "os-rules-refused-delete"
+		storeTypeRule(t, db, cloud, gpu)
+		if _, err := db.Store.Pool().Exec(t.Context(), `
+			CREATE FUNCTION refuse_rule_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'refusing the delete of %', OLD.value; END $$;
+			CREATE TRIGGER refuse_rule_delete BEFORE DELETE ON type_rules FOR EACH ROW
+			WHEN (OLD.cloud = '`+cloud+`') EXECUTE FUNCTION refuse_rule_delete();`); err != nil {
+			t.Fatalf("creating the refusing trigger: %v", err)
+		}
+		retyping := &retypingAdapter{fakeAdapter: &fakeAdapter{types: servers, steps: stream(
+			seen("instance", server, projectA, "active", size("m1.large")))}}
+
+		res, err := newSyncer(t, db, pipeline, cloud, retyping).Sync(t.Context(), cloud, nil)
+
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the run reporting that it did not finish clean")
+		}
+		assertRun(t, db, res, statusFailed)
+		prefix := "deleting the type rules of " + cloud + ": "
+		if len(res.Stats.Errors) != 1 || !strings.HasPrefix(res.Stats.Errors[0], prefix) {
+			t.Errorf("stats errors = %v, want one prefixed %q", res.Stats.Errors, prefix)
+		}
+		if res.Stats.Created != 1 {
+			t.Errorf("stats = %+v, want the create booked", res.Stats)
+		}
+	})
+
+	t.Run("waits for the batch that placed an event before the run moved its server", func(t *testing.T) {
+		const cloud = "os-rules-concurrent"
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: servers, steps: stream(
+				seen("instance", server, projectA, "active", size("bm1.gpu")))},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+		mustSync(t, syncer, cloud)
+
+		// The run that stores the first rule and moves the server starts once the
+		// batch has placed the power-off and before it folds it.
+		retyping.rules, retyping.steps = []reconciliation.TypeRule{gpu}, stream(metal("bm1.gpu"))
+		type ran struct {
+			res reconciliation.Result
+			err error
+		}
+		finished := make(chan ran, 1)
+		ingestCollectedThrough(t, db, pipeline, powerOff(cloud, pollTime.Add(time.Hour)), func(tx pgx.Tx) pgx.Tx {
+			return &foldInterceptor{Tx: tx, before: func() {
+				go func() {
+					res, err := syncer.Sync(t.Context(), cloud, nil)
+					finished <- ran{res, err}
+				}()
+				awaitBlockedOr(t, db, func() bool { return len(finished) > 0 })
+			}}
+		})
+
+		second := <-finished
+		if second.err != nil {
+			t.Fatalf("Sync() error = %v, want nil", second.err)
+		}
+		want := tally(0, 0, 0)
+		want.Deferred.Recent = 1
+		assertStats(t, second.res.Stats, want)
+		if got := rows(t, db, cloud); len(got) != 1 || got[0].resourceType != "instance" || got[0].state != "shutoff" {
+			t.Errorf("projection rows = %+v, want the instance alone, in the state of the power-off", got)
+		}
+
+		// The next run dates both halves behind the event.
+		assertStats(t, mustSyncAt(t, syncer, cloud, &toldTime).Stats, tally(1, 0, 1))
+	})
+
+	t.Run("books no correction for a collector event the rules moved", func(t *testing.T) {
+		const cloud = "os-rules-no-drift"
+		retyping := &retypingAdapter{
+			fakeAdapter: &fakeAdapter{types: servers, steps: stream(metal("bm1.gpu"))},
+			rules:       []reconciliation.TypeRule{gpu, big},
+		}
+		syncer := newSyncer(t, db, pipeline, cloud, retyping)
+		mustSync(t, syncer, cloud)
+
+		// Nova reports the server as an instance and names no type.
+		ingestCollected(t, db, pipeline, collected(cloud, "instance", server, "compute.instance.rebuild.end",
+			pollTime.Add(time.Hour), "active", size("bm1.big")))
+
+		retyping.steps = stream(metal("bm1.big"))
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(0, 0, 0))
+		assertRun(t, db, res, statusCompleted)
+	})
+}
+
 // The series a finished run lands in.
 const (
 	runsSeries       = "tally_sync_runs_total"
@@ -2940,6 +3413,111 @@ type namingAdapter struct {
 func (a *namingAdapter) SizeNames(context.Context, map[string]any,
 ) (map[reconciliation.SizeValue]string, error) {
 	return a.names, a.namesErr
+}
+
+// hookFunc is an ingest hook that is a function.
+type hookFunc func(context.Context, event.Stored) error
+
+func (f hookFunc) OnEvent(ctx context.Context, e event.Stored) error { return f(ctx, e) }
+
+// quotas is n quotas of projectA, whose ids sort ahead of every other one a
+// subtest observes under the type.
+func quotas(n int) []reconciliation.ObservedResource {
+	observed := make([]reconciliation.ObservedResource, n)
+	for i := range observed {
+		observed[i] = seen(typeQuota, fmt.Sprintf("quota-%03d", i), projectA, "active", map[string]any{"slots": 4})
+	}
+	return observed
+}
+
+// collected is one event of projectA's resource as a collector reports it.
+func collected(cloud, resourceType, resourceID, eventType string, at time.Time, state string,
+	size map[string]any,
+) event.Event {
+	return event.Event{
+		EventID: cloud + "-" + resourceID + "-" + eventType, Timestamp: at, EventType: eventType,
+		Platform: platform, Cloud: cloud, ResourceType: resourceType, ResourceID: resourceID,
+		ProjectID: projectA, Source: event.SourceCollector,
+		Payload: event.PayloadEnvelope{State: &state, Size: size},
+	}
+}
+
+// ingestCollected hands one event to the pipeline the way the ingest route does
+// and fails the test unless it was stored.
+func ingestCollected(t *testing.T, db storetest.DB, pipeline *ingest.Pipeline, e event.Event) {
+	t.Helper()
+
+	ingestCollectedThrough(t, db, pipeline, e, func(tx pgx.Tx) pgx.Tx { return tx })
+}
+
+// ingestCollectedThrough is ingestCollected with the transaction the pipeline
+// works through passed to wrap first.
+func ingestCollectedThrough(t *testing.T, db storetest.DB, pipeline *ingest.Pipeline, e event.Event,
+	wrap func(pgx.Tx) pgx.Tx,
+) {
+	t.Helper()
+
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatalf("marshaling %s: %v", e.EventID, err)
+	}
+	var out ingest.Outcome
+	if err := db.Store.WithTx(t.Context(), func(tx pgx.Tx) error {
+		var err error
+		out, err = pipeline.Ingest(t.Context(), wrap(tx), []json.RawMessage{raw}, event.SourceCollector, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("Ingest() error = %v, want nil", err)
+	}
+	if out.Accepted != 1 {
+		t.Fatalf("Ingest() = %+v, want %s stored", out, e.EventID)
+	}
+}
+
+// foldInterceptor is a transaction that calls before once, ahead of the first lock
+// a batch takes on a resource: its events are placed and none is folded.
+type foldInterceptor struct {
+	pgx.Tx
+	before func()
+}
+
+func (i *foldInterceptor) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if before := i.before; before != nil && strings.Contains(sql, "name: LockResource ") {
+		i.before = nil
+		before()
+	}
+	return i.Tx.Exec(ctx, sql, args...)
+}
+
+// awaitBlockedOr returns once a session of the database waits for an advisory
+// lock or done reports true, and fails the test when neither happens.
+func awaitBlockedOr(t *testing.T, db storetest.DB, done func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var blocked bool
+		if err := db.Store.Pool().QueryRow(t.Context(),
+			`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)`).Scan(&blocked); err != nil {
+			t.Fatalf("reading the locks: %v", err)
+		}
+		if blocked || done() {
+			return
+		}
+	}
+	t.Fatal("the run neither finished nor waited for a lock")
+}
+
+// retypingAdapter is a fake that also lists type rules, the way the adapter of a
+// platform whose events do not tell two kinds of a resource apart does. What it
+// lists, and whether the listing fails, is scripted per subtest.
+type retypingAdapter struct {
+	*fakeAdapter
+	rules    []reconciliation.TypeRule
+	rulesErr error
+}
+
+func (a *retypingAdapter) TypeRules(context.Context, map[string]any) ([]reconciliation.TypeRule, error) {
+	return a.rules, a.rulesErr
 }
 
 // listingAdapter is a fake that also lists projects, the way the adapter of a
@@ -3712,6 +4290,39 @@ func assertSizeNames(t *testing.T, db storetest.DB, cloud string, want []sizeNam
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("size names of %s = %+v, want %+v", cloud, got, want)
+	}
+}
+
+// storeTypeRule stores one rule of cloud the way a sync stores it, which is how a
+// subtest gives a cloud a rule no run of its own listed.
+func storeTypeRule(t *testing.T, db storetest.DB, cloud string, rule reconciliation.TypeRule) {
+	t.Helper()
+
+	if err := sqlcgen.New(db.Store.Pool()).InsertTypeRule(t.Context(), sqlcgen.InsertTypeRuleParams{
+		Cloud: cloud, ResourceType: rule.ResourceType, Member: rule.Member, Value: rule.Value, Becomes: rule.Becomes,
+	}); err != nil {
+		t.Fatalf("storing the type rule for %s on %s: %v", rule.Value, cloud, err)
+	}
+}
+
+// assertTypeRules fails the test unless cloud holds exactly the rules of want,
+// which lists them in the order of their key.
+func assertTypeRules(t *testing.T, db storetest.DB, cloud string, want []reconciliation.TypeRule) {
+	t.Helper()
+
+	rows, err := db.Store.Pool().Query(t.Context(),
+		`SELECT resource_type, member, value, becomes FROM type_rules
+		 WHERE cloud = $1
+		 ORDER BY resource_type, member, value`, cloud)
+	if err != nil {
+		t.Fatalf("reading the type rules of %s: %v", cloud, err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[reconciliation.TypeRule])
+	if err != nil {
+		t.Fatalf("reading the type rules of %s: %v", cloud, err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("type rules of %s = %+v, want %+v", cloud, got, want)
 	}
 }
 
