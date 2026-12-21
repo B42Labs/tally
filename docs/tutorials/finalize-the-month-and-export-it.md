@@ -4,7 +4,7 @@ description: Close July 2026 on the attributed run, see that the month cannot be
 quadrant: tutorial
 audience: all
 ---
-<!-- Shown output captured on 2026-12-17 from commit d11bf92 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.1, Go 1.27.4 on Ubuntu 24.04.5 LTS. -->
+<!-- Shown output captured on 2026-12-21 from commit ac41a84 with kind v0.33.0, kubectl v1.37.0, Docker Engine 29.10.2, Go 1.27.5 on Ubuntu 24.04.5 LTS. -->
 
 # Finalize the month and export it
 
@@ -61,7 +61,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 15a097cb-cfd6-4070-bf18-a0975e974803 finalized, period 2026-07 closed
+   run 53b61277-4853-401a-85b6-7e2bd85b8b62 finalized, period 2026-07 closed
    ```
 
    The line has to match with your own run id in it, the id `RUN_ID` carries.
@@ -98,7 +98,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   2026-07 finalized finalized_run=15a097cb-cfd6-4070-bf18-a0975e974803 finalized_at=2026-12-17T17:25:31Z
+   2026-07 finalized finalized_run=53b61277-4853-401a-85b6-7e2bd85b8b62 finalized_at=2026-12-21T13:36:10Z
    ```
 
    The first line has to read `2026-07 finalized`, and its `finalized_run` has
@@ -118,7 +118,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   Error: the billing period is finalized: 2026-07 was closed by run 15a097cb-cfd6-4070-bf18-a0975e974803, and a finalized period is changed with tally-engine correct --period 2026-07
+   Error: the billing period is finalized: 2026-07 was closed by run 53b61277-4853-401a-85b6-7e2bd85b8b62, and a finalized period is changed with tally-engine correct --period 2026-07
    exit status 1
    ```
 
@@ -133,7 +133,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   Error: the run is not completed: run 15a097cb-cfd6-4070-bf18-a0975e974803 is finalized, and a period is closed over a completed run, which tally-engine run --period 2026-07 produces
+   Error: the run is not completed: run 53b61277-4853-401a-85b6-7e2bd85b8b62 is finalized, and a period is closed over a completed run, which tally-engine run --period 2026-07 produces
    exit status 1
    ```
 
@@ -156,7 +156,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 15a097cb-cfd6-4070-bf18-a0975e974803 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-final
+   run 53b61277-4853-401a-85b6-7e2bd85b8b62 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-final
    wrote run.json and 6 statements
    wrote kickbacks.json with 1 kickbacks
    wrote 1 rollup documents over member_of
@@ -173,7 +173,7 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```json
    {
-     "run_id": "15a097cb-cfd6-4070-bf18-a0975e974803",
+     "run_id": "53b61277-4853-401a-85b6-7e2bd85b8b62",
      "kind": "regular",
      "status": "finalized",
      "pricing_version": "2026-03",
@@ -193,7 +193,7 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 15a097cb-cfd6-4070-bf18-a0975e974803 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-final-again
+   run 53b61277-4853-401a-85b6-7e2bd85b8b62 exported for 2026-07 as json into /home/claude/tally-tutorial/2026-07-final-again
    wrote run.json and 6 statements
    wrote kickbacks.json with 1 kickbacks
    wrote 1 rollup documents over member_of
@@ -229,13 +229,13 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   run 15a097cb-cfd6-4070-bf18-a0975e974803 exported for 2026-07 as csv into /home/claude/tally-tutorial/2026-07-final-csv
-   wrote rated.csv with 3447 rated records
+   run 53b61277-4853-401a-85b6-7e2bd85b8b62 exported for 2026-07 as csv into /home/claude/tally-tutorial/2026-07-final-csv
+   wrote rated.csv with 3468 rated records
    wrote kickbacks.csv with 1 kickbacks
    ```
 
-   `wrote rated.csv with 3447 rated records` and
-   `wrote kickbacks.csv with 1 kickbacks` have to match. 3447 is the rated
+   `wrote rated.csv with 3468 rated records` and
+   `wrote kickbacks.csv with 1 kickbacks` have to match. 3468 is the rated
    record count the `metered` line of every run of this track printed.
 
 2. List what the export wrote:
@@ -260,8 +260,8 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```text
    run_id,kind,corrects_run_id,period_from,period_to,cloud,platform,resource_type,resource_id,project_id,state,from_ts,to_ts,dimension,quantity,amount,currency,application
-   15a097cb-cfd6-4070-bf18-a0975e974803,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,11327c4f-5563-4b70-9769-7ec877ff59b8,018504a6cc10019a40e3f9eef4dae529,active,2026-07-01T02:31:36Z,2026-07-22T01:55:52Z,count,1.0000,2.52,EUR,untagged
-   15a097cb-cfd6-4070-bf18-a0975e974803,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,28b8f170-6b0c-474a-8b0d-a65b479c8e98,d5a8024946ddf673277b9e2490643a2c,active,2026-07-01T03:07:27Z,2026-08-01T00:00:00Z,count,1.0000,3.70,EUR,untagged
+   53b61277-4853-401a-85b6-7e2bd85b8b62,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,11327c4f-5563-4b70-9769-7ec877ff59b8,018504a6cc10019a40e3f9eef4dae529,active,2026-07-01T02:31:36Z,2026-07-22T01:55:52Z,count,1.0000,2.52,EUR,untagged
+   53b61277-4853-401a-85b6-7e2bd85b8b62,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,os-sim,openstack,floating_ip,28b8f170-6b0c-474a-8b0d-a65b479c8e98,d5a8024946ddf673277b9e2490643a2c,active,2026-07-01T03:07:27Z,2026-08-01T00:00:00Z,count,1.0000,3.70,EUR,untagged
    ```
 
    The header has to match, and it is the column order of the table. There is
@@ -275,10 +275,10 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   3448
+   3469
    ```
 
-   3448 has to match, the 3447 records and the header. The `wc` of macOS pads
+   3469 has to match, the 3468 records and the header. The `wc` of macOS pads
    the count with leading spaces.
 
 5. Count the rows of one tenant:
@@ -288,10 +288,10 @@ A connection error from any `go run` command means the cluster is not up, and
    ```
 
    ```text
-   1159
+   1177
    ```
 
-   1159 has to match: the rows whose tenth column, `project_id`, is the tenant
+   1177 has to match: the rows whose tenth column, `project_id`, is the tenant
    of `alpha`. The table carries the tenant that owned each resource, and the
    attribution to `alpha` stands in the statements alone, which is why the JSON
    export has no statement for that tenant while the table has its rows.
@@ -304,7 +304,7 @@ A connection error from any `go run` command means the cluster is not up, and
 
    ```text
    run_id,kind,corrects_run_id,period_from,period_to,beneficiary,cloud,project_id,relation_id,scope,rate,base,amount,currency
-   15a097cb-cfd6-4070-bf18-a0975e974803,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,cloudhouse,os-sim,10e287d5788957a2a331cabd1b5dccdf,ce7109ed-0e35-416f-a641-42815ad927c6,all,0.100000,424.97,42.50,EUR
+   53b61277-4853-401a-85b6-7e2bd85b8b62,regular,,2026-07-01T00:00:00Z,2026-08-01T00:00:00Z,cloudhouse,os-sim,10e287d5788957a2a331cabd1b5dccdf,6b2db3e3-5b41-4de9-8c43-100dc78ef654,all,0.100000,676.76,67.68,EUR
    ```
 
    The header has to match, and there is one row, the `cloudhouse` kickback of
