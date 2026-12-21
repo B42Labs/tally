@@ -1,0 +1,35 @@
+{
+  "flavors": [
+    {
+      "id": "6d1f8b20-3a57-4c9e-b2d4-7e0a5c3f1b68",
+      "name": "bm1.gpu",
+      "ram": 524288,
+      "disk": 960,
+      "vcpus": 64,
+      "swap": "",
+      "rxtx_factor": 1.0,
+      "OS-FLV-EXT-DATA:ephemeral": 0,
+      "OS-FLV-DISABLED:disabled": false,
+      "os-flavor-access:is_public": true,
+      "description": null,
+      "extra_specs": {
+        "resources:CUSTOM_BAREMETAL_GPU": "1",
+        "resources:VCPU": "0",
+        "resources:MEMORY_MB": "0",
+        "resources:DISK_GB": "0"
+      },
+      "links": [
+        {
+          "rel": "self",
+          "href": "https://openstack.invalid/compute/v2.1/flavors/6d1f8b20-3a57-4c9e-b2d4-7e0a5c3f1b68"
+        }
+      ]
+    }
+  ],
+  "flavors_links": [
+    {
+      "rel": "next",
+      "href": "https://openstack.invalid/compute/v2.1/flavors/detail?is_public=None&marker=6d1f8b20-3a57-4c9e-b2d4-7e0a5c3f1b68"
+    }
+  ]
+}
