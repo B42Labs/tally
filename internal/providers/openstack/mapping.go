@@ -280,6 +280,67 @@ var mappings = map[string]mappingEntry{
 		resourceIDPath: []string{"backup_id"},
 		projectIDPath:  []string{"tenant_id"},
 	},
+	// Manila sends a share's .end from ShareManager in manila/share/manager.py:
+	// the create once the share instance is available
+	// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L2443-L2444),
+	// the delete once the instance is gone
+	// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L3914-L3915),
+	// and the extend and the shrink once the share holds its new size
+	// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L5059-L5060,
+	// https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L5164-L5165).
+	// The payload is built in manila/share/utils.py
+	// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/utils.py#L114-L152).
+	// Its size is the provisioned size in GiB, not the bytes in use, and its
+	// share_type is the name of the share type, which manila puts there from
+	// 2023.2 on (https://github.com/openstack/manila/commit/94b71a5faf). An
+	// older manila names no share type, and the first sync books it.
+	//
+	// The state is fixed rather than read: the payload's status is the one of
+	// the share instance as manila read it before the operation, creating,
+	// extending or shrinking, and manila has set the share available by the time
+	// it notifies.
+	//
+	// A host-assisted migration creates a second share instance and deletes the
+	// first, and manila sends a create.end and later a delete.end with the
+	// share's own id for them
+	// (https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L1762,
+	// https://github.com/openstack/manila/blob/415064aa991b1382ddebed47fa6028c96f4b0e3f/manila/share/manager.py#L2070).
+	// The payload names no share instance, so they cannot be told from a real
+	// create and a real delete. The delete is booked, and the next sync books
+	// the share created again.
+	//
+	// Every .start and share.consumed.size, which only some drivers send, are
+	// not mapped.
+	"share.create.end": {
+		eventType:      "share.create.end",
+		resourceType:   "share",
+		state:          fixedState("available"),
+		size:           shareSize,
+		resourceIDPath: []string{"share_id"},
+		projectIDPath:  []string{"project_id"},
+	},
+	"share.delete.end": {
+		eventType:      "share.delete.end",
+		resourceType:   "share",
+		resourceIDPath: []string{"share_id"},
+		projectIDPath:  []string{"project_id"},
+	},
+	"share.extend.end": {
+		eventType:      "share.extend.end",
+		resourceType:   "share",
+		state:          fixedState("available"),
+		size:           shareSize,
+		resourceIDPath: []string{"share_id"},
+		projectIDPath:  []string{"project_id"},
+	},
+	"share.shrink.end": {
+		eventType:      "share.shrink.end",
+		resourceType:   "share",
+		state:          fixedState("available"),
+		size:           shareSize,
+		resourceIDPath: []string{"share_id"},
+		projectIDPath:  []string{"project_id"},
+	},
 	"floatingip.create.end": {
 		eventType:      "floatingip.create.end",
 		resourceType:   "floating_ip",
@@ -614,6 +675,16 @@ func backupSize(payload map[string]any) map[string]any {
 	if stringAt(payload, "parent_id") != "" {
 		size["type"] = "incremental"
 	}
+	return size
+}
+
+// shareSize describes a file share by its provisioned size and the name of its
+// share type. A manila before 2023.2 sends no share_type, and an empty or
+// non-string one names no type either, so the size then carries none.
+func shareSize(payload map[string]any) map[string]any {
+	size := make(map[string]any, 2)
+	setNumber(size, "size_gb", payload, "size")
+	setNonEmptyString(size, "type", payload, "share_type")
 	return size
 }
 

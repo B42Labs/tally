@@ -52,6 +52,10 @@ value with, which is what to look up in the same file.
 | `snapshot.delete.end` | `snapshot.delete.end` | `volume_snapshot` | none | none | `snapshot_id` | `tenant_id` | none |
 | `backup.create.end` | `backup.create.end` | `volume_backup` | `fixedState("available")` | `backupSize` | `backup_id` | `tenant_id` | `abortedBackup` |
 | `backup.delete.end` | `backup.delete.end` | `volume_backup` | none | none | `backup_id` | `tenant_id` | none |
+| `share.create.end` | `share.create.end` | `share` | `fixedState("available")` | `shareSize` | `share_id` | `project_id` | none |
+| `share.delete.end` | `share.delete.end` | `share` | none | none | `share_id` | `project_id` | none |
+| `share.extend.end` | `share.extend.end` | `share` | `fixedState("available")` | `shareSize` | `share_id` | `project_id` | none |
+| `share.shrink.end` | `share.shrink.end` | `share` | `fixedState("available")` | `shareSize` | `share_id` | `project_id` | none |
 | `floatingip.create.end` | `floatingip.create.end` | `floating_ip` | `fixedState("active")` | `floatingIPSize` | `floatingip.id` | `floatingip.tenant_id` | none |
 | `floatingip.delete.end` | `floatingip.delete.end` | `floating_ip` | none | none | `floatingip_id` | request context | none |
 | `image.upload` | `image.create` | `image` | `fixedState("active")` | `imageSize` | `id` | `owner` | none |

@@ -1479,6 +1479,191 @@ func TestMapNotificationProducesACopyEventFromAnEmptyPayload(t *testing.T) {
 	}
 }
 
+// sharePayload is the payload manila builds for a share, at the size and with
+// the status given, the share type named default.
+func sharePayload(size int, status string) map[string]any {
+	return map[string]any{
+		"share_id":          "3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9",
+		"user_id":           "1f0e9d8c7b6a5948372615043f2e1d0c",
+		"project_id":        "project-1",
+		"snapshot_id":       nil,
+		"share_group_id":    nil,
+		"size":              json.Number(strconv.Itoa(size)),
+		"name":              "data",
+		"description":       nil,
+		"proto":             "NFS",
+		"is_public":         false,
+		"availability_zone": "nova",
+		"host":              "storage-01@cephfs#cephfs",
+		"status":            status,
+		"share_type_id":     "d0c1b2a3-9485-4766-a7b8-c9d0e1f2a3b4",
+		"share_type":        "default",
+	}
+}
+
+// TestMapNotificationBooksAShare covers the create of a file share: it is
+// available from the instant manila finished creating it, although the payload
+// names the status the share instance had before, sized by its provisioned
+// gigabytes and its share type, and booked to the project the payload names.
+func TestMapNotificationBooksAShare(t *testing.T) {
+	notification := notify("share.create.end", sharePayload(100, "creating"))
+	notification.ContextProjectID = "project-ctx"
+	got, ok := MapNotification(notification, goldenCloud)
+	if !ok {
+		t.Fatal("MapNotification() ok = false, want true")
+	}
+
+	if got.ResourceType != "share" {
+		t.Errorf("ResourceType = %q, want %q", got.ResourceType, "share")
+	}
+	if got.ResourceID != "3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9" {
+		t.Errorf("ResourceID = %q, want the share_id", got.ResourceID)
+	}
+	if got.ProjectID != "project-1" {
+		t.Errorf("ProjectID = %q, want the payload's project_id %q", got.ProjectID, "project-1")
+	}
+	if got.Payload.State == nil || *got.Payload.State != "available" {
+		t.Errorf("payload.state = %v, want a pointer to %q", got.Payload.State, "available")
+	}
+	want := map[string]any{"size_gb": json.Number("100"), "type": "default"}
+	if !reflect.DeepEqual(got.Payload.Size, want) {
+		t.Errorf("payload.size = %v, want %v", got.Payload.Size, want)
+	}
+}
+
+// TestMapNotificationFollowsAShareThatIsExtendedOrShrunk covers the two resizes.
+// Manila notifies once the share holds its new size and is available again, and
+// the payload's status is still the one the share instance had while it was
+// resized, which the state does not follow.
+func TestMapNotificationFollowsAShareThatIsExtendedOrShrunk(t *testing.T) {
+	tests := []struct {
+		eventType string
+		status    string
+		size      int
+	}{
+		{eventType: "share.extend.end", status: "extending", size: 200},
+		{eventType: "share.shrink.end", status: "shrinking", size: 150},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.eventType, func(t *testing.T) {
+			got, ok := MapNotification(notify(tc.eventType, sharePayload(tc.size, tc.status)), goldenCloud)
+			if !ok {
+				t.Fatal("MapNotification() ok = false, want true")
+			}
+
+			if got.EventType != tc.eventType || got.ResourceType != "share" {
+				t.Errorf("event = %s of %s, want %s of share", got.EventType, got.ResourceType, tc.eventType)
+			}
+			if got.Payload.State == nil || *got.Payload.State != "available" {
+				t.Errorf("payload.state = %v, want a pointer to %q", got.Payload.State, "available")
+			}
+			want := map[string]any{"size_gb": json.Number(strconv.Itoa(tc.size)), "type": "default"}
+			if !reflect.DeepEqual(got.Payload.Size, want) {
+				t.Errorf("payload.size = %v, want %v", got.Payload.Size, want)
+			}
+		})
+	}
+}
+
+// TestMapNotificationBooksAShareAnOlderManilaNamesNoTypeFor covers the members a
+// share's size is read from when they cannot be used. A manila before 2023.2
+// sends no share_type, and one that is empty or not a string names no type
+// either: the size leaves the member out, and the sync books the type. A size
+// that is not a number is left out the same way, and the Reporting API refuses
+// the event against the seeded schema.
+func TestMapNotificationBooksAShareAnOlderManilaNamesNoTypeFor(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(payload map[string]any)
+		want   map[string]any
+	}{
+		{
+			name:   "no share type",
+			change: func(payload map[string]any) { delete(payload, "share_type"); delete(payload, "share_type_id") },
+			want:   map[string]any{"size_gb": json.Number("100")},
+		},
+		{
+			name:   "an empty share type",
+			change: func(payload map[string]any) { payload["share_type"] = "" },
+			want:   map[string]any{"size_gb": json.Number("100")},
+		},
+		{
+			name:   "a null share type",
+			change: func(payload map[string]any) { payload["share_type"] = nil },
+			want:   map[string]any{"size_gb": json.Number("100")},
+		},
+		{
+			name:   "a share type that is a number",
+			change: func(payload map[string]any) { payload["share_type"] = json.Number("7") },
+			want:   map[string]any{"size_gb": json.Number("100")},
+		},
+		{
+			name:   "a size that is a string",
+			change: func(payload map[string]any) { payload["size"] = "100" },
+			want:   map[string]any{"type": "default"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := sharePayload(100, "creating")
+			tc.change(payload)
+			got, ok := MapNotification(notify("share.create.end", payload), goldenCloud)
+			if !ok {
+				t.Fatal("MapNotification() ok = false, want true")
+			}
+
+			if !reflect.DeepEqual(got.Payload.Size, tc.want) {
+				t.Errorf("payload.size = %v, want %v", got.Payload.Size, tc.want)
+			}
+		})
+	}
+}
+
+// TestMapNotificationLeavesTheOtherShareNotificationsUnmapped covers the share
+// notifications that are not booked. A .start comes before the change it
+// announces, and share.consumed.size reports used bytes, which are not metered.
+// The collector counts each under tally_collector_skipped_total.
+func TestMapNotificationLeavesTheOtherShareNotificationsUnmapped(t *testing.T) {
+	for _, eventType := range []string{
+		"share.create.start", "share.delete.start", "share.extend.start", "share.shrink.start",
+		"share.consumed.size",
+	} {
+		t.Run(eventType, func(t *testing.T) {
+			if _, ok := MapNotification(notify(eventType, sharePayload(100, "available")), goldenCloud); ok {
+				t.Error("MapNotification() ok = true, want false")
+			}
+		})
+	}
+}
+
+// TestMapNotificationProducesAShareEventFromAnEmptyPayload covers a share the
+// mapping understands nothing in. It still becomes an event, booked to the
+// project of the request context, which the Reporting API dead-letters against
+// the seeded schema.
+func TestMapNotificationProducesAShareEventFromAnEmptyPayload(t *testing.T) {
+	notification := notify("share.create.end", map[string]any{})
+	notification.ContextProjectID = "project-ctx"
+	got, ok := MapNotification(notification, goldenCloud)
+	if !ok {
+		t.Fatal("MapNotification() ok = false, want true")
+	}
+
+	if got.ResourceID != "" {
+		t.Errorf("ResourceID = %q, want it empty", got.ResourceID)
+	}
+	if got.ProjectID != "project-ctx" {
+		t.Errorf("ProjectID = %q, want the request context's %q", got.ProjectID, "project-ctx")
+	}
+	if got.Payload.State == nil || *got.Payload.State != "available" {
+		t.Errorf("payload.state = %v, want a pointer to %q", got.Payload.State, "available")
+	}
+	if got.Payload.Size == nil || len(got.Payload.Size) != 0 {
+		t.Errorf("payload.size = %#v, want an empty object", got.Payload.Size)
+	}
+}
+
 // applicationText renders payload.application so that a failure tells a member
 // that is not set from one that says the resource has no tag.
 func applicationText(application *string) string {
@@ -1508,6 +1693,7 @@ func mappedWithMetadata(t *testing.T, eventType, metadata string) (event.Event, 
 			"volume_id": "1c38e4d1-42db-4271-bd32-9653e80a3603",
 			"snapshot_id": "5e6f7081-92a3-4beb-8c31-4d5e6f708192",
 			"backup_id": "708192a3-b4c5-4d0d-8e53-6f708192a3b4",
+			"share_id": "3f2a1b0c-9d8e-4f7a-b6c5-d4e3f2a1b0c9",
 			"tenant_id": "project-1"%s
 		}
 	}`, eventType, member)))
@@ -1633,6 +1819,7 @@ func TestSetApplication(t *testing.T) {
 		{name: "a volume is deleted", eventType: "volume.delete.end", key: key},
 		{name: "the event is a volume snapshot's", eventType: "snapshot.create.end", key: key},
 		{name: "the event is a volume backup's", eventType: "backup.create.end", key: key},
+		{name: "the event is a share's", eventType: "share.create.end", key: key},
 	}
 
 	for _, tc := range skipped {

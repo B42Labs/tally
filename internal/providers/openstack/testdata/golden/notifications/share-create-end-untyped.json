@@ -1,0 +1,4 @@
+{
+  "oslo.version": "2.0",
+  "oslo.message": "{\"message_id\": \"1738495a-6b7c-4d8e-80f9-a2b3c4d5e6f7\", \"event_type\": \"share.create.end\", \"publisher_id\": \"share.storage-01@cephfs\", \"priority\": \"INFO\", \"timestamp\": \"2026-03-04 10:00:05.000000\", \"_context_project_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"_context_tenant_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"payload\": {\"share_id\": \"4a3b2c1d-0e9f-4a8b-97c6-e5f4a3b2c1d0\", \"user_id\": \"1f0e9d8c7b6a5948372615043f2e1d0c\", \"project_id\": \"9c4a1b2d3e4f5061728394a5b6c7d8e9\", \"snapshot_id\": null, \"share_group_id\": null, \"size\": 50, \"name\": \"legacy\", \"description\": null, \"proto\": \"NFS\", \"is_public\": false, \"availability_zone\": \"nova\", \"host\": \"storage-01@cephfs#cephfs\", \"status\": \"creating\"}}"
+}
