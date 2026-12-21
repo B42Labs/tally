@@ -306,7 +306,7 @@ func TestSkippedSharesTheBoundWithConsumed(t *testing.T) {
 
 func TestLabelValueLimitIsTheCollectorsOwnBound(t *testing.T) {
 	// The reporting registry bounds its labels at 128 as well. The collector's
-	// bound is its own, raised from 100 so that a simulated month of 95 types
+	// bound is its own, raised from 100 so that a simulated month of 103 types
 	// with the refused-shapes switch on stays inside it, and the two numbers are
 	// not meant to drift together.
 	if LabelValueLimit != 128 {

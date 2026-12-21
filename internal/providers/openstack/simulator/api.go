@@ -101,6 +101,7 @@ const (
 	typeLoadBalancer   = "loadbalancer"
 	typeVolumeSnapshot = "volume_snapshot"
 	typeVolumeBackup   = "volume_backup"
+	typeShare          = "share"
 )
 
 // The timestamp layouts the services write. Nova's created and glance's
@@ -153,9 +154,11 @@ type catalogEntry struct {
 	id, endpointID, serviceType, name, path string
 }
 
-// cloudCatalog is what the token document publishes. The five are the services
+// cloudCatalog is what the token document publishes. The six are the services
 // the reconciliation adapter builds a client for, and a cloud that published
-// one of them less would leave that one resource type unobserved.
+// one of them less would leave that one resource type unobserved. Manila is
+// published versioned in its path, the way cinder is, so a client asks it for
+// no version document.
 var cloudCatalog = []catalogEntry{
 	{
 		id: "1a2b3c4d5e6f7081920a1b2c3d4e5f60", endpointID: "2b3c4d5e6f708192a0b1c2d3e4f50617",
@@ -176,6 +179,10 @@ var cloudCatalog = []catalogEntry{
 	{
 		id: "92a0b1c2d3e4f5061728394051627384", endpointID: "a0b1c2d3e4f506172839405162738495",
 		serviceType: "load-balancer", name: "octavia", path: "/load-balancer",
+	},
+	{
+		id: "b4c5d6e7f8091a2b3c4d5e6f70819203", endpointID: "c5d6e7f8091a2b3c4d5e6f7081920314",
+		serviceType: "shared-file-system", name: "manilav2", path: "/share/v2",
 	},
 }
 
@@ -257,6 +264,7 @@ func NewCloudAPI(clock *Clock, oracle Oracle, schedule Schedule) (http.Handler, 
 	mux.HandleFunc("GET /image/v2/images", api.authorized(api.serveImages))
 	mux.HandleFunc("GET /load-balancer/v2.0/lbaas/loadbalancers",
 		api.listing(typeLoadBalancer, "loadbalancers", loadBalancerDocument))
+	mux.HandleFunc("GET /share/v2/shares/detail", api.authorized(api.serveShares))
 
 	return mux, nil
 }
@@ -408,6 +416,18 @@ func (a *cloudAPI) serveImages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeListing(w, "images", a.documents(typeImage, a.effective(), imageDocument))
+}
+
+// serveShares answers both listings manila publishes at one path. The recycle
+// bin is the request whose is_soft_deleted equals true ignoring case, and it
+// holds no share: no share of the world is in the recycle bin. Every other
+// request is the default listing.
+func (a *cloudAPI) serveShares(w http.ResponseWriter, r *http.Request) {
+	if strings.EqualFold(r.URL.Query().Get("is_soft_deleted"), "true") {
+		writeListing(w, "shares", []map[string]any{})
+		return
+	}
+	writeListing(w, "shares", a.documents(typeShare, a.effective(), shareDocument))
 }
 
 // serveFlavors answers the flavor catalog of the world. A client reads it only
@@ -681,6 +701,35 @@ func backupDocument(resource OracleResource, interval OracleInterval) map[string
 		"created_at":                        resource.Intervals[0].From.UTC().Format(fractionalLayout),
 		"updated_at":                        interval.From.UTC().Format(fractionalLayout),
 		"os-backup-project-attr:project_id": interval.ProjectID,
+	}
+}
+
+// shareDocument is one file share as manila's detail listing reports it at the
+// microversion that lists the recycle bin: the share type by id and by name,
+// and the share's own place outside the recycle bin. Manila's share view names
+// no updated_at, so neither does this one.
+func shareDocument(resource OracleResource, interval OracleInterval) map[string]any {
+	shareType := sizeString(interval.Size, "type")
+	return map[string]any{
+		"id":                         resource.ResourceID,
+		"name":                       resource.ResourceID,
+		"description":                nil,
+		"status":                     interval.State,
+		"size":                       sizeInt(interval.Size, "size_gb"),
+		"share_proto":                shareProto,
+		"share_type":                 shareTypeIDs[shareType],
+		"share_type_name":            shareType,
+		"project_id":                 interval.ProjectID,
+		"user_id":                    cloudUserID,
+		"availability_zone":          availabilityZone,
+		"is_public":                  false,
+		"is_soft_deleted":            false,
+		"scheduled_to_be_deleted_at": nil,
+		"snapshot_id":                nil,
+		"task_state":                 nil,
+		"has_replicas":               false,
+		"metadata":                   map[string]any{},
+		"created_at":                 resource.Intervals[0].From.UTC().Format(fractionalLayout),
 	}
 }
 

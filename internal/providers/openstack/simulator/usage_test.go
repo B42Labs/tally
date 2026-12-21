@@ -201,13 +201,16 @@ func TestUsageRefusesAnActiveInstanceWithoutASize(t *testing.T) {
 	}
 }
 
-// The SHA-256 of what seed 1 makes of July 2026 on testCloud, taken from the
-// generator before the usage samples joined the month: the traffic samples one
-// line each, oracle.json with its traffic rows, and notifications.jsonl.
+// The SHA-256 of what seed 1 makes of July 2026 on testCloud: the traffic
+// samples one line each, oracle.json with its traffic rows, and
+// notifications.jsonl. All three were taken from the generator before the usage
+// samples joined the month. The file shares joined it later and added
+// themselves to the last two, which renumbered the noise after the first
+// share's .start and changed nothing else, so those two were taken again then.
 const (
 	trafficDigest       = "668c90f8f352a0ea173a67da66d552c284407afd74845bf57c52039cf68eed4f"
-	oracleDigest        = "5ce74dc2528cd5e36fbdf7b244526d9a40f3f791eb501901fb58c16ee7ad7425"
-	notificationsDigest = "913be05d99cad74f3485bc4d587d6e7c2b3797da6d3c34795d45bd88fc59725e"
+	oracleDigest        = "e528af8d4264df08da6d248017078b94227ed10a13cccaf0add072de2fddd570"
+	notificationsDigest = "80af5e09fa74810bfa722ef692a2c78e66d6206cbad90ee652a73f4ebdabd7ae"
 )
 
 // TestUsageLeavesTheMonthUnchanged is the guard on the billed half of a month.

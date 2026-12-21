@@ -830,6 +830,31 @@ func backupPayload(p *project, b *backup, status string) map[string]any {
 	}
 }
 
+// sharePayload describes a file share the way manila's _usage_from_share does.
+// The shares of this world are taken from no snapshot, belong to no share
+// group, carry no description and are not public. status is the status of the
+// share instance as manila read it before the operation the notification is
+// about.
+func sharePayload(p *project, s *share, status string) map[string]any {
+	return map[string]any{
+		"share_id":          s.id,
+		"user_id":           p.userID,
+		"project_id":        p.id,
+		"snapshot_id":       nil,
+		"share_group_id":    nil,
+		"size":              s.sizeGB,
+		"name":              s.name,
+		"description":       nil,
+		"proto":             shareProto,
+		"is_public":         false,
+		"availability_zone": availabilityZone,
+		"host":              shareHost,
+		"status":            status,
+		"share_type_id":     shareTypeIDs[s.shareType],
+		"share_type":        s.shareType,
+	}
+}
+
 // attachmentOf is the record cinder writes when a volume is connected to a
 // server: which server holds it, on which compute, since when, and under which
 // device name. A server's root volume is its first disk and every other volume

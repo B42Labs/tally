@@ -112,7 +112,8 @@ func observeMonth(t *testing.T, oracle Oracle, at, since time.Time) enumeration 
 
 	var run enumeration
 	stream := adapters.NewOpenStack(slog.New(slog.DiscardHandler)).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true}, &since, at)
+		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		&since, at)
 	for resource, err := range stream {
 		if err != nil {
 			run.errs = append(run.errs, err)
@@ -263,7 +264,7 @@ func TestFakeAPIObservesThroughTheRealAdapterWhatTheOracleStates(t *testing.T) {
 			continue
 		}
 		alreadyGone++
-		// Of the seven listings a run reads, nova's is the one that names its
+		// Of the eight listings a run reads, nova's is the one that names its
 		// deletions, and it names the ones inside the window the run carries, so
 		// the instances of that window are the whole of what a run observes as
 		// deleted.

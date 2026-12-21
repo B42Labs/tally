@@ -93,6 +93,12 @@ const (
 	backupCreateLead   = 90 * time.Second
 	// copyDeleteStartLead is the .start of the delete of a snapshot or a backup.
 	copyDeleteStartLead = 1 * time.Second
+	// shareCreateLead is the share.create.start before its .end, shareResizeLead
+	// the share.extend.start or share.shrink.start before its .end, and
+	// shareDeleteStartLead the share.delete.start before its .end.
+	shareCreateLead      = 5 * time.Second
+	shareResizeLead      = 3 * time.Second
+	shareDeleteStartLead = 2 * time.Second
 	// imagePrepareLead is the image.prepare before an upload, and
 	// imageActivateLag the image.activate after it.
 	imagePrepareLead = 1 * time.Second

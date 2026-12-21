@@ -166,7 +166,28 @@ const (
 	// floatingPrefix is the network the floating addresses come from. It is the
 	// documentation range of RFC 5737, which no deployment routes.
 	floatingPrefix = "203.0.113."
+	// sharePublisher is the manila share service that serves the shares, on the
+	// backend they live on, shareHost the pool manila reports a share instance
+	// on, and shareProto the protocol every share of this world is exported
+	// over.
+	sharePublisher = "share.storage-01@cephfs"
+	shareHost      = "storage-01@cephfs#cephfs"
+	shareProto     = "NFS"
 )
+
+// shareTypeDefault and shareTypeReplicated are the manila share types of the
+// world, and shareTypeIDs the id manila names each of them by. The ids are
+// fixed rather than drawn, so that the shares joined the month without a draw
+// from the identifier stream.
+const (
+	shareTypeDefault    = "default"
+	shareTypeReplicated = "replicated"
+)
+
+var shareTypeIDs = map[string]string{
+	shareTypeDefault:    "6f1c2a3b-4d5e-4f60-8a71-92b3c4d5e6f7",
+	shareTypeReplicated: "7a2d3b4c-5e6f-4071-9b82-a3c4d5e6f708",
+}
 
 // The publishers of the services the noise catalogue speaks for. None of the
 // recorded fixtures holds one, so they are written in oslo's <service>.<host>
@@ -241,6 +262,8 @@ type project struct {
 	// spare is the volume that is never attached and changes hands inside the
 	// month, which is the only way a resource moves between two projects.
 	spare *volume
+	// shares are the project's manila file shares (shares.go).
+	shares []*share
 }
 
 // image is one glance image. Its size is the one the upload reports, since the
@@ -319,6 +342,16 @@ type backup struct {
 	sizeGB    int
 	parentID  string
 	createdAt time.Time
+}
+
+// share is one manila file share. Its size is the provisioned one, which an
+// extend and a shrink change, and shareType is shareTypeDefault or
+// shareTypeReplicated.
+type share struct {
+	id        string
+	name      string
+	sizeGB    int
+	shareType string
 }
 
 // floatingIP is one neutron address. It has no timestamps of its own, because
