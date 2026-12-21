@@ -80,11 +80,13 @@ an operator runs by hand for a rollback or a repair.
    applied migration 17
    applied migration 18
    applied migration 19
+   applied migration 20
+   applied migration 21
    ```
 
    A chain already at its head answers `nothing to apply`.
 
-   The chain goes before the image that expects it. Reporting migration 19
+   The chain goes before the image that expects it. Reporting migration 21
    takes the reporting database to the version a Reporting API built from this
    tree requires, and that build's readiness check refuses a database below it,
    so rolling the image first leaves the new pods out of rotation until this
@@ -122,6 +124,13 @@ an operator runs by hand for a rollback or a repair.
    file shares of manila, unless an operator registered the pair before. A
    collector of this release books shares once it has run, as
    [meter file shares](/how-to/openstack/meter-file-shares) shows.
+
+   Reporting migration 20 creates `type_rules`, which the reconciliation sync of
+   a cloud fills once its entry sets `include_baremetal`, and migration 21
+   registers the size schema of `openstack/baremetal_server`, unless an operator
+   registered the pair before.
+   [Meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) shows
+   what they are for.
 
 2. Point the engine at its own database and apply the engine chain:
 
@@ -472,14 +481,14 @@ says the rows are gone. The dump taken first is what they come back from.
      kubectl -n tally scale deployment/reporting-api --replicas=0
      kubectl -n tally wait --for=delete pod \
        -l app.kubernetes.io/name=reporting-api --timeout=2m
-     (umask 077; pg_dump -Fc --table=size_names \
+     (umask 077; pg_dump -Fc --table=size_names --table=type_rules \
        'postgres://tally@db.internal:5432/tally_reporting?sslmode=require' \
-       > size-names.dump)
+       > names-and-rules.dump)
      tally-reporting-admin migrate-down-to 9 --yes
      tally-reporting-admin migrate
-     pg_restore --data-only --strict-names --table=size_names \
+     pg_restore --data-only --strict-names --table=size_names --table=type_rules \
        -d 'postgres://tally@db.internal:5432/tally_reporting?sslmode=require' \
-       size-names.dump
+       names-and-rules.dump
    )
    ```
 
@@ -487,6 +496,8 @@ says the rows are gone. The dump taken first is what they come back from.
    cronjob.batch/tally-engine patched
    deployment.apps/reporting-api scaled
    pod/reporting-api-7d9f4c8b5c-2xk9v condition met
+   rolled back migration 21
+   rolled back migration 20
    rolled back migration 19
    rolled back migration 18
    rolled back migration 17
@@ -507,6 +518,8 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 17
    applied migration 18
    applied migration 19
+   applied migration 20
+   applied migration 21
    deployment.apps/reporting-api scaled
    cronjob.batch/tally-engine patched
    ```
@@ -544,11 +557,19 @@ says the rows are gone. The dump taken first is what they come back from.
    stored events are never rewritten, and the intervals those events open stay
    billed under the id until the next run of their cloud, as
    [Size names](/reference/formats/canonical-event#size-names) describes. The
-   rows come from `size-names.dump`, taken once the pod is gone, rather than
+   rows come from `names-and-rules.dump`, taken once the pod is gone, rather than
    from the full dump: the API serves `POST /internal/sync/{cloud}` until then,
    and a run that stored names while the block waited would be put back to the
-   ones before it. `--strict-names` makes a dump without the table an error;
-   without it, `pg_restore` restores nothing and exits 0.
+   ones before it. `--strict-names` makes a dump that lacks a table it names an
+   error; without it, `pg_restore` restores nothing of that table and exits 0.
+
+   The down of `migrations/reporting/0020_type_rules.sql` drops `type_rules`,
+   the bare-metal flavors the last reconciliation run of each cloud stored. The
+   dump and the `pg_restore` carry its rows for the same reason: ingest moves the
+   events of a bare-metal server to `baremetal_server` by them, and without them
+   the first backlog is booked under `instance` until the next run of the cloud
+   moves the server, as
+   [Type rules](/reference/formats/canonical-event#type-rules) describes.
 
    The down of `migrations/reporting/0013_seed_volume_copy_types.sql` deletes
    the size schemas of `openstack/volume_snapshot` and `openstack/volume_backup`
@@ -557,7 +578,9 @@ says the rows are gone. The dump taken first is what they come back from.
    again, so the block needs no step of its own for them. The down of
    `migrations/reporting/0019_seed_share_type.sql` does the same for the size
    schema of `openstack/share`: it deletes the seeded document, keeps one an
-   operator registered or edited, and the `migrate` after it seeds it again.
+   operator registered or edited, and the `migrate` after it seeds it again. So
+   does the down of `migrations/reporting/0021_seed_baremetal_server_type.sql`
+   for `openstack/baremetal_server`.
 
    The down of `migrations/reporting/0014_current_resources_state_since.sql`
    drops `state_since` and the trigger that keeps it from going stale. The
@@ -601,13 +624,14 @@ says the rows are gone. The dump taken first is what they come back from.
    again, while VictoriaMetrics still holds their samples.
 
    The `migrate-status` check refuses a chain that is not at its head, because
-   a rerun of a block that stopped would lose the names. Each down commits on
-   its own, so a down of reporting migration 10 that aborts leaves 19, 18, 17,
-   16, 15, 14, 13, 12 and 11 rolled back, and `migrate-down-to` reports a
-   `partial migration error` without a `rolled back migration` line.
-   `size-names.dump` is then the only copy of the names, and a rerun would write
-   both dumps over from the rolled-back database. Finish a block that stopped in `migrate-down-to` or after it by
-   running it again without the check and the two `pg_dump` commands, so the
+   a rerun of a block that stopped would lose the names and the rules. Each down
+   commits on its own, so a down of reporting migration 10 that aborts leaves 21
+   to 11 rolled back, and `migrate-down-to` reports a `partial migration error`
+   without a `rolled back migration` line. `names-and-rules.dump` is then the
+   only copy of the names and the rules, and a rerun would write both dumps over
+   from the rolled-back database. Finish a block that stopped in
+   `migrate-down-to` or after it by running it again without the check and the
+   two `pg_dump` commands, so the
    `pg_restore` reads the dump the stopped run wrote. That includes a stop in
    the `pg_restore` itself, which leaves the chain at its head and passes the
    check. The status is read into a variable before the `grep` because a
@@ -702,8 +726,8 @@ depend on it: the engine reads the events.
    ```
 
    ```text
-   migration 18 applied
-   migration 19 applied
+   migration 20 applied
+   migration 21 applied
    migration 1 applied
    migration 2 applied
    migration 3 applied

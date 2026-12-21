@@ -200,18 +200,22 @@ replaces the add-on and the deploy steps.
    ```
 
    `cloud` is the value of `TALLY_OSC_CLOUD` in `collector.env`. CronJob
-   `tally-sync` takes its cloud from there, and a sync of a cloud this file
-   does not name is answered 404. `os_cloud` is the name of the entry in
-   `secrets/clouds.yaml` that the Reporting API authenticates with, which
-   [write the secrets](#write-the-secrets) fills. Set `include_octavia: true`
-   when `TALLY_OSC_EXCHANGES` lists `octavia`, so the sync lists the load
-   balancers the events book. Set `include_manila: true` when the cloud runs
-   manila, so the sync lists the file shares the events book; manila publishes
-   on `openstack`, which the default `TALLY_OSC_EXCHANGES` binds already, and
-   [meter file shares](/how-to/openstack/meter-file-shares) is the upgrade
-   that goes with it. Another setting, `application_key`, belongs to a
-   deployment that sets `TALLY_OSC_APPLICATION_KEY` and has to name the same
-   metadata key. Leave the line out otherwise: an empty value fails every sync.
+   `tally-sync` takes its cloud from there, and a sync of a cloud this file does
+   not name is answered 404. `os_cloud` is the name of the entry in
+   `secrets/clouds.yaml` that the Reporting API authenticates with, which [write
+   the secrets](#write-the-secrets) fills. Set `include_octavia: true` when
+   `TALLY_OSC_EXCHANGES` lists `octavia`, so the sync lists the load balancers
+   the events book. Set `include_manila: true` when the cloud runs manila, so
+   the sync lists the file shares the events book; manila publishes on
+   `openstack`, which the default `TALLY_OSC_EXCHANGES` binds already, and
+   [meter file shares](/how-to/openstack/meter-file-shares) is the upgrade that
+   goes with it. Add `include_baremetal: true` when the cloud runs bare-metal
+   servers through ironic, once the pricing model prices the names of their
+   flavors and nova shows the extra specs of a flavor to the credential, as
+   [meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) shows.
+   Another setting, `application_key`, belongs to a deployment that sets
+   `TALLY_OSC_APPLICATION_KEY` and has to name the same metadata key. Leave the
+   line out otherwise: an empty value fails every sync.
 
 2. Keep the `cloud` and the `os_cloud` line at their indentation, unquoted and
    with no comment after the value, because `make prod-up` reads the two lines
@@ -391,6 +395,8 @@ replaces the add-on and the deploy steps.
    [pod/tally-migrate-twtkd/reporting] applied migration 17
    [pod/tally-migrate-twtkd/reporting] applied migration 18
    [pod/tally-migrate-twtkd/reporting] applied migration 19
+   [pod/tally-migrate-twtkd/reporting] applied migration 20
+   [pod/tally-migrate-twtkd/reporting] applied migration 21
    [pod/tally-migrate-twtkd/engine] applied migration 1
    [pod/tally-migrate-twtkd/engine] applied migration 2
    [pod/tally-migrate-twtkd/engine] applied migration 3

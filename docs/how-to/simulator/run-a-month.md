@@ -88,7 +88,7 @@ back through the Reporting API. What such a month holds is in
    ```
 
    ```json
-   {"virtual_now":"2026-07-09T14:22:00Z","factor":0,"published":52,"total":15807,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-07-09T14:22:00Z","factor":0,"published":4464,"total":15975,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
 2. Let the notifications a run with `SIM_FAULTS=held-back` keeps back out. The
@@ -100,7 +100,7 @@ back through the Reporting API. What such a month holds is in
    ```
 
    ```json
-   {"virtual_now":"2026-08-01T00:00:00Z","factor":744,"published":15711,"total":15807,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
+   {"virtual_now":"2026-08-01T00:00:00Z","factor":744,"published":15878,"total":15975,"held":0,"holding":false,"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z"}
    ```
 
 3. Build a backlog on the durable queue and drain it again. The messages are
@@ -176,7 +176,7 @@ back through the Reporting API. What such a month holds is in
      out, and carries the three `octavia.loadbalancer.*.end` series among the
      others.
    - `tally_collector_skipped_total` climbs per type beside it, and it climbs
-     faster: 13573 of the month's 15807 notifications are ones the mapping claims
+     faster: 13726 of the month's 15975 notifications are ones the mapping claims
      nothing for.
    - Neither counter carries an `event_type="other"` series. The month's 103
      types stay inside the bound of 128 label values the two of them share.
@@ -186,8 +186,8 @@ back through the Reporting API. What such a month holds is in
      744. A counter that stays at 0 means the events sit in the outbox and the
      Reporting API is not taking them.
 
-3. Hold the totals against the seed. Seed 1 over `2026-07` renders 15807
-   notifications, 2234 of them billable, and 103 distinct `event_type` values. The
+3. Hold the totals against the seed. Seed 1 over `2026-07` renders 15975
+   notifications, 2249 of them billable, and 103 distinct `event_type` values. The
    shape of a month is the seed's alone, so those counts hold on every cloud.
    They are the counts of a run with every fault switch off.
 

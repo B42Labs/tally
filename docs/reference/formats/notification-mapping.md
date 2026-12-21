@@ -381,6 +381,23 @@ unchanged. For a server booted from an image its `.end` opens no interval. For a
 server booted from a volume it books a size without the `image_id` a sync
 booked, as a resize does.
 
+## The bare-metal servers
+
+Nova announces a bare-metal server with the notifications of an instance, and
+none of them says what the flavor it names stands for. The table therefore maps
+them to `instance`, and the collector sends them under it. The Reporting API
+moves an event of such a server to `baremetal_server` when it arrives, by the
+bare-metal flavors a sync read from nova
+([type rules](/reference/formats/canonical-event#type-rules)). The state, the
+application and the size stay the ones the mapping read, and the size gains
+`type`, the name of the flavor. `payload.provider.resource_type_as_reported`
+holds the `instance` the event arrived under.
+
+A cloud nothing reconciles has no such flavors stored, and neither has one whose
+[clouds file entry](/reference/configuration/clouds-file#the-openstack-adapter)
+does not set `include_baremetal`. Its bare-metal servers are booked as
+instances.
+
 ## The attach and the detach of a volume
 
 The table books the `.end` of every attach and every detach of a volume, so a

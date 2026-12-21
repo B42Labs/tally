@@ -50,7 +50,7 @@ correction is held against, and what it leaves the month with, is in
    run <correction id> completed as a correction of run <run id> for 2026-07 with pricing model 2026-03
    metered <n> candidates into <n> usage records and <n> rated records
    <n> deltas in <k> credit notes
-   warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unreadable fields, 0 unregistered projects
+   warnings recorded in runs.stats: 0 metering, 0 counter, 0 attribution, 0 adjustment, 2 unpriced resource types, 0 unpriced types, 0 unreadable fields, 0 unregistered projects
    ```
 
    A correction that moved an adjustment as well prints

@@ -73,7 +73,7 @@ reason is read back.
 
 ## The OpenStack adapter
 
-`adapter: openstack` takes four settings, parsed in
+`adapter: openstack` takes five settings, parsed in
 [`internal/reporting/reconciliation/adapters/openstack.go`](https://github.com/B42Labs/tally/blob/main/internal/reporting/reconciliation/adapters/openstack.go).
 
 `os_cloud` is required and is a non-empty string. It is the entry in
@@ -93,6 +93,19 @@ entry that sets it fails the type where the catalog holds no shared file
 system service. A value that is not a boolean is refused with
 `include_manila must be a boolean, got <type>`. The example below sets it,
 because the simulator serves manila.
+
+`include_baremetal` is optional, is a boolean, and is false by default. True has
+a sync observe a server on a bare-metal flavor as `baremetal_server` instead of
+`instance`, and store the names of the cloud's bare-metal flavors, by which the
+Reporting API moves the collector's events of such a server to the same type. A
+flavor is a bare-metal one when its extra spec `resources:VCPU` is `0` and one
+that starts with `resources:CUSTOM_` is a positive integer. The setting needs
+compute microversion 2.61 and a credential nova shows the extra specs of a
+flavor to. Without either, a sync fails `instance` and `baremetal_server` and
+observes no server. A value that is not a boolean is refused with
+`include_baremetal must be a boolean, got <type>`.
+[Meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) has the
+steps.
 
 `application_key` is optional and is a string. It is the metadata key a sync
 reads off every instance and every volume, and the value under it is the

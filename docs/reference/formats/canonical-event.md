@@ -145,15 +145,17 @@ The synthetic events a reconciliation run emits are typed `sync.create`,
 
 `payload.size` is validated against the JSON Schema the resource type registry
 holds for the pair `(platform, resource_type)`, whenever the payload carries a
-size. Eight pairs ride the migration chain, so every database the chain reaches
+size. Nine pairs ride the migration chain, so every database the chain reaches
 knows them without an operator registering anything: four in
 [`migrations/reporting/0002_seed_resource_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0002_seed_resource_types.sql),
 the load balancer in
 [`migrations/reporting/0006_seed_loadbalancer_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0006_seed_loadbalancer_type.sql),
 the snapshots and the backups of a volume in
 [`migrations/reporting/0013_seed_volume_copy_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0013_seed_volume_copy_types.sql),
-and the file share in
-[`migrations/reporting/0019_seed_share_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0019_seed_share_type.sql).
+the file share in
+[`migrations/reporting/0019_seed_share_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0019_seed_share_type.sql),
+and the bare-metal server in
+[`migrations/reporting/0021_seed_baremetal_server_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0021_seed_baremetal_server_type.sql).
 
 | Resource type | Required members | Optional members |
 | --- | --- | --- |
@@ -165,17 +167,22 @@ and the file share in
 | `volume_snapshot` | `size_gb` | none |
 | `volume_backup` | `size_gb`, `type` | none |
 | `share` | `size_gb` | `type` |
+| `baremetal_server` | `type` | `vcpus`, `ram_gb`, `disk_gb`, `flavor`, `image_id` |
 
-All eight are registered under the platform `openstack`, and all eight admit
+All nine are registered under the platform `openstack`, and all nine admit
 further members, so a size that carries more than the schema names is accepted.
 The optional members are the ones the schemas do not require and the OpenStack
-side books when it can read them, each a non-empty string. The share's schema
-names `type` and holds it to a string, and the others name none of theirs. `image_id` is the
-image an instance runs, which the collector reads out of `image_ref_url` and a
-sync reads off the server or off its root volume. `name` is the name of an
-image, and `os_distro` and `os_version` are the glance properties that name its
-release. `type` is the name of a share's share type, which a manila before
-2023.2 does not announce. The [notification mapping](/reference/formats/notification-mapping#size-builders)
+side books when it can read them, each a non-empty string but for the three
+quantities of a bare-metal server. The share's schema names `type` and holds it
+to a string, and the others name none of theirs. `image_id` is the image an
+instance runs, which the collector reads out of `image_ref_url` and a sync reads
+off the server or off its root volume. `name` is the name of an image, and
+`os_distro` and `os_version` are the glance properties that name its release.
+`type` is the name of a share's share type, which a manila before 2023.2 does
+not announce. The size of a bare-metal server is the size of an instance and
+`type`, the name of its flavor. The schema requires `type` alone, because that
+is the member such a server is priced by. The [notification
+mapping](/reference/formats/notification-mapping#size-builders)
 states where the collector reads each of them, and
 [how reconciliation observes a cloud](/explanation/how-reconciliation-observes-a-cloud)
 where a sync does.
@@ -254,6 +261,89 @@ Two limits follow from where the names come from:
 
 Stored events are never rewritten, so an event stored before its names existed
 keeps the id.
+
+## Type rules
+
+A platform can announce two kinds of resource through one event type. Nova
+announces a bare-metal server with the notifications of an instance, and only
+the extra specs of its flavor, which no notification carries, tell the two
+apart. The Reporting API moves such an event to the resource type it belongs to
+before it validates, stores and folds it.
+
+The rules are rows of the `type_rules` table in the reporting database:
+
+| Column | Holds |
+| --- | --- |
+| `cloud` | the cloud the row applies to |
+| `resource_type` | the resource type the event arrives under, `instance` for a bare-metal server |
+| `member` | the size member the row compares, `flavor` for a bare-metal server |
+| `value` | the value the member holds, the name of a bare-metal flavor |
+| `becomes` | the resource type the event is moved to, `baremetal_server` |
+
+The primary key is `(cloud, resource_type, member, value)`. A reconciliation run
+writes the rows: every run of a cloud whose adapter lists rules replaces that
+cloud's rows in one transaction with the rules the adapter lists and the ones
+the live resources it observed carry. A row that leads to a type the run did not
+reach the end of stays. A run that finds no rule deletes the rows after it booked
+its corrections, and keeps those that lead to a type the cloud still holds a live
+resource under. The OpenStack adapter lists one rule per bare-metal
+flavor of a cloud whose entry sets `include_baremetal`, and none for any other
+cloud. A bare-metal server carries the rule of the flavor it was created with,
+as
+[How reconciliation observes a cloud](/explanation/how-reconciliation-observes-a-cloud#how-a-run-tells-a-bare-metal-server-from-an-instance)
+explains. No route of the Reporting API reads or writes the table.
+
+The rules apply to events of the source `collector` alone, because a
+reconciliation run names the type it observed. The pipeline applies them after
+the scope check and before the size names:
+
+- It reads the rows of the event's `(cloud, resource_type)`, once per pair and
+  batch. An event whose pair has no rows stays as it arrived.
+- An event dated inside the last life its resource had under the type it arrives
+  under, before the delete that ended it, stays as it arrived. Such an event
+  happened before a run moved the resource.
+- An event of a resource that is live under the type the event arrives under, and
+  under no type a row leads to, stays as it arrived, whatever its size names,
+  unless it is dated inside a life that ended under such a type. The run that
+  moves the resource ends its row and opens the other one at one instant.
+- An event whose size holds a row's `value` as a string under that row's
+  `member` is moved to the row's `becomes`.
+- An event no row matches so follows its resource. It is moved to the type
+  under which an earlier event of the batch or a live row of the projection
+  holds the resource, if that is one a row leads to, or under which the resource
+  had the life the event is dated inside. This moves a delete or a power-off,
+  which carry no size, a power-off that arrives after the delete, and a sized
+  event that names a flavor nova has since deleted. An earlier event of the batch
+  that is dated before the end of the life its resource had under that type moves
+  no other event with it.
+- The size of a moved event gains the member `type`, with the value of the size
+  member the row names. A size without that member as a string gains none, and
+  the size schema of the new type refuses it.
+- The size names and the size schema of the new type apply after the move. An
+  item they refuse is dead-lettered as it arrived.
+
+A moved event carries `payload.provider.resource_type_as_reported`, the resource
+type it arrived under. The pipeline owns that member the way it owns
+`size_as_reported`. The create of a bare-metal server is stored under
+`baremetal_server` with this payload:
+
+```json
+{
+  "state": "active",
+  "size": {"vcpus": 64, "ram_gb": 512, "disk_gb": 960, "flavor": "bm1.gpu", "type": "bm1.gpu"},
+  "provider": {
+    "oslo_event_type": "compute.instance.create.end",
+    "resource_type_as_reported": "instance"
+  }
+}
+```
+
+An event that arrives before a run stored the rule of its flavor is booked under
+the type it names. The next run observes the server under the other type and
+moves it at its own instant. An event without a size about a resource that has
+no live row stays as it arrived as well, unless it is dated inside a life that
+ended. A run that moves a resource waits for the batches in flight, and a batch
+that arrives meanwhile waits for the move. Stored events are never rewritten.
 
 ## Delivery
 

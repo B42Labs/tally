@@ -40,8 +40,9 @@ the generator built, which is described in
    The [clouds file example](/reference/configuration/clouds-file#example) is the
    entry that directory carries. It sets `include_octavia` and
    `include_manila`, so every sync lists the load balancers and the file shares
-   the fake API serves, and `observe_network`, so every sync also stores the
-   simulated cloud's floating IPs and routers for the network usage report.
+   the fake API serves, `include_baremetal`, so every sync tells the bare-metal
+   servers from the instances, and `observe_network`, so every sync also stores
+   the simulated cloud's floating IPs and routers for the network usage report.
 
 2. Take the three values the overlay sets. It sets
    `TALLY_REPORTING_SYNC_ALLOW_AT` to true, so the `at` member of a sync body is
@@ -118,9 +119,17 @@ the generator built, which is described in
    ([what a run counts as refreshed](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed)).
    A file share needs no such correction: its notifications carry its size and
    its share type, so a sync corrects a share only while the collector has not
-   posted its event yet. Zero in all four is what a sync answers when the
-   outbox was empty at its instant and no balancer changed since the sync
-   before.
+   posted its event yet.
+   A bare-metal server changes its type once at most. The first sync stores a rule
+   for its flavor, `bm1.gpu`, and the Reporting API books every later event of
+   such a server as a `baremetal_server` at once. A server created before that
+   sync was booked as an instance, and the sync moves it with a `sync.create`
+   and a `sync.delete` at its told instant, one count under `created` and one
+   under `deleted`. The first of the six is created on the third day of the
+   month, so a loop started at the first of the month moves none.
+   Zero in all four is what a sync answers when the outbox was empty at its
+   instant, no balancer changed since the sync before, and no bare-metal server
+   was left to move.
 
 2. Read a `409` with `a sync for this cloud is already running` as the previous
    iteration's run still holding the cloud. The next iteration waits it out.

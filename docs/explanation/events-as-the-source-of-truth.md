@@ -125,6 +125,7 @@ listed to show that the shape holds across platforms.
 | `volume_snapshot` | OpenStack | `{"size_gb": 100}` | create and delete only |
 | `volume_backup` | OpenStack | `{"size_gb": 100, "type": "incremental"}` | create and delete only |
 | `share` | OpenStack | `{"size_gb": 100, "type": "default"}` | create, extend, shrink and delete |
+| `baremetal_server` | OpenStack | `{"vcpus": 64, "ram_gb": 512, "disk_gb": 960, "flavor": "bm1.gpu", "type": "bm1.gpu"}` | power on and off; reconciliation tells it from an `instance` |
 | `server` | Hetzner (Phase 4 design) | `{"vcpus": 4, "ram_gb": 16, "disk_gb": 80, "server_type": "cx41"}` | upgrade and downgrade, power on and off |
 | `server` | STACKIT (Phase 4 design) | `{"vcpus": 8, "ram_gb": 32, "disk_gb": 160, "machine_type": "c1.8"}` | resize, power on and off |
 | `server` | IONOS (Phase 4 design) | `{"cores": 4, "ram_gb": 16, "type": "ENTERPRISE"}` | resize, power on and off |
@@ -133,15 +134,17 @@ listed to show that the shape holds across platforms.
 
 ## The tables
 
-The reporting database holds fifteen tables. `events` is the source of truth and
+The reporting database holds sixteen tables. `events` is the source of truth and
 `rejected_events` its dead letter. `current_resources` is the projection folded
 from `events`. `resource_types` holds the size schemas, `projects` and
 `project_relations` the registry and the graph over it. `ingest_credentials` and
 `api_tokens` are the two credential stores, `audit_log` records every write, and
 `sync_runs` records each reconciliation run. `size_names` holds the names a
 reconciliation run read for the ids a size member carries, which the ingest
-pipeline puts in place of those ids. `instance_usage_days` holds what each
-OpenStack instance reserved and used per UTC day, and
+pipeline puts in place of those ids. `type_rules` holds the bare-metal flavors a
+run read from nova, by which the pipeline books an event nova announces as an
+instance's under the type of a bare-metal server. `instance_usage_days` holds
+what each OpenStack instance reserved and used per UTC day, and
 `instance_usage_measured_days` which days of a cloud are measured. Both are
 derived, from `events` and from the samples in VictoriaMetrics, so they can be
 measured again for as long as VictoriaMetrics keeps the samples.
