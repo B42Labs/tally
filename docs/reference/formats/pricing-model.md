@@ -99,7 +99,10 @@ reconciles, because cinder's notifications carry the id and only a run stores
 the names the Reporting API resolves it by
 ([Size names](/reference/formats/canonical-event#size-names)). For an OpenStack
 volume backup the value is `full` or `incremental`, which the collector and a
-reconciliation run both report as it is.
+reconciliation run both report as it is. For an OpenStack share the value is the
+name of its share type, which manila names on the bus from 2023.2 on and in its
+listing on every release; a share an older manila announced is billed
+unmodified until the first sync books its type.
 
 A resource type the model does not price is not billed as free. Its resources
 are skipped and counted per platform and resource type, and the count reaches an
@@ -139,8 +142,8 @@ is the model the repository ships.
 # (docs/explanation/worked-examples.md). A price may be written as a number or as a string: either
 # way it keeps the digits spelled here and is read with decimal.NewFromString,
 # never through a float. `tally-engine pricing import` loads this file.
-# The volume_snapshot and volume_backup entries are not part of the worked
-# examples.
+# The volume_snapshot, volume_backup and share entries are not part of the
+# worked examples.
 version: "2026-03"
 valid_from: "2026-03-01T00:00:00Z"
 currency: "EUR"
@@ -185,6 +188,14 @@ pricing:
       type_modifiers:
         full: "1.0"
         incremental: "0.5"
+    share:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.00012"
+      type_modifiers:
+        default: "1.0"
+        replicated: "2.0"
     floating_ip:
       dimensions:
         - metric: "count"

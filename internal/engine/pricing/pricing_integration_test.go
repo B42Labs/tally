@@ -423,14 +423,15 @@ func TestImport(t *testing.T) {
 	})
 }
 
-// TestImportTheShippedModel covers the upgrade the volume copies bring: the
-// shipped 2026-03 gained two entries in place, so an empty database imports it
-// with both, and a database that holds the 2026-03 without them refuses it as
-// a different model under a version it already stored.
+// TestImportTheShippedModel covers the upgrade the volume copies and the shares
+// bring: the shipped 2026-03 gained three entries in place, so an empty
+// database imports it with all of them, and a database that holds the 2026-03
+// without them refuses it as a different model under a version it already
+// stored.
 func TestImportTheShippedModel(t *testing.T) {
 	shipped := string(readFile(t, examplePath))
 
-	t.Run("an empty database lists the volume copies", func(t *testing.T) {
+	t.Run("an empty database lists the volume copies and the share", func(t *testing.T) {
 		db := storetest.NewDB(t)
 		q := sqlcgen.New(db.Store.Pool())
 
@@ -443,7 +444,7 @@ func TestImportTheShippedModel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ByVersion() error = %v, want nil", err)
 		}
-		for _, resourceType := range []string{"volume_snapshot", "volume_backup"} {
+		for _, resourceType := range []string{"volume_snapshot", "volume_backup", "share"} {
 			if _, ok := stored.Pricing["openstack"][resourceType]; !ok {
 				t.Errorf("the stored 2026-03 prices no openstack/%s, want the shipped entry", resourceType)
 			}
@@ -454,7 +455,7 @@ func TestImportTheShippedModel(t *testing.T) {
 		db := storetest.NewDB(t)
 		q := sqlcgen.New(db.Store.Pool())
 
-		// The earlier file is the shipped one without the two entries, which
+		// The earlier file is the shipped one without the three entries, which
 		// stand between the volume and the floating IP.
 		const first, next = "    volume_snapshot:\n", "    floating_ip:\n"
 		start, end := strings.Index(shipped, first), strings.Index(shipped, next)
@@ -463,8 +464,10 @@ func TestImportTheShippedModel(t *testing.T) {
 				first, start, next, end)
 		}
 		earlier, earlierDoc := parseModel(t, shipped[:start]+shipped[end:])
-		if _, ok := earlier.Pricing["openstack"]["volume_backup"]; ok {
-			t.Fatal("the earlier model prices openstack/volume_backup, want it cut out")
+		for _, resourceType := range []string{"volume_backup", "share"} {
+			if _, ok := earlier.Pricing["openstack"][resourceType]; ok {
+				t.Fatalf("the earlier model prices openstack/%s, want it cut out", resourceType)
+			}
 		}
 		if _, err := pricing.Import(t.Context(), q, earlier, earlierDoc); err != nil {
 			t.Fatalf("Import() of the earlier 2026-03 error = %v, want nil", err)
