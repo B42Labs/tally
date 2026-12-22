@@ -18,6 +18,11 @@
 # bills 0.00. The credential then needs nova's rule for the extra specs of a
 # flavor. Leave the line out otherwise, for the reason include_manila is left
 # out.
+# include_rgw: true belongs to a cloud whose object storage is a Ceph Object
+# Gateway, once the pricing model prices bucket and the entry in
+# secrets/clouds.yaml carries rgw_admin: without that member every sync fails
+# bucket. Leave the line out otherwise, for the reason include_manila is left
+# out.
 # application_key, another setting of adapter_config, belongs to a cloud that
 # sets TALLY_OSC_APPLICATION_KEY, and has to name the same metadata key. Leave
 # the line out rather than empty: an empty key is refused and fails every sync.
