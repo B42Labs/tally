@@ -37,8 +37,9 @@ import (
 // The fixtures every subtest builds its cloud from. The resource types are
 // registered in no size schema, so a size a subtest invents is measured against
 // nothing; the subtest about a refused correction registers a type of its own
-// for exactly that. Migration 0019 seeds openstack/share, so the share of these
-// fixtures is a type of a name no migration seeds.
+// for exactly that. Migration 0019 seeds openstack/share and 0022
+// openstack/bucket, so the share and the bucket of these fixtures are types of
+// names no migration seeds.
 const (
 	platform    = "openstack"
 	adapterName = "fake"
@@ -47,6 +48,7 @@ const (
 	typeShare   = "fake_share"
 	typeRouter  = "router"
 	typeQuota   = "quota"
+	typeBucket  = "fake_bucket"
 )
 
 // The statuses a finished run leaves in sync_runs.
@@ -2136,6 +2138,122 @@ const (
 	ssdTypeID = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f70819203"
 	hddTypeID = "8b9c0d1e-2f3a-4b4c-9d5e-6f7081920314"
 )
+
+// TestSyncBooksADailySizeOncePerUTCDay follows a bucket whose volume moves
+// between any two runs. The runs settle for a minute, the way a deployment's do,
+// and each is told the instant it is at.
+func TestSyncBooksADailySizeOncePerUTCDay(t *testing.T) {
+	db := storetest.NewDB(t)
+	pipeline := ingest.New(registry.New(), false, nil, nil)
+
+	// day is midnight of a day after pollTime, which is past every row.
+	day := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	measured := func(project string, volume float64) reconciliation.ObservedResource {
+		bucket := seen(typeBucket, "tenant/assets", project, "active", map[string]any{"size_gb": volume})
+		bucket.Unannounced = []string{"size_gb"}
+		bucket.DailySize = true
+		return bucket
+	}
+	booked := func(eventType, project string, at time.Time, volume float64) correction {
+		return correction{
+			eventType: eventType, resourceType: typeBucket, resourceID: "tenant/assets",
+			projectID: project, at: rfc(at), state: "active", size: map[string]any{"size_gb": volume},
+		}
+	}
+	// watch hands back a run of cloud: the platform holds bucket at the instant,
+	// and the run is to finish clean with want as its stats.
+	watch := func(t *testing.T, cloud string) func(time.Time, reconciliation.ObservedResource, reconciliation.Stats) {
+		t.Helper()
+
+		fake := &fakeAdapter{types: []string{typeBucket}}
+		syncer, _ := settlingSyncer(t, db, pipeline, cloud, fake, time.Minute)
+		return func(at time.Time, bucket reconciliation.ObservedResource, want reconciliation.Stats) {
+			t.Helper()
+
+			fake.steps = stream(bucket)
+			res := mustSyncAt(t, syncer, cloud, &at)
+			assertStats(t, res.Stats, want)
+			assertRun(t, db, res, statusCompleted)
+		}
+	}
+	refreshed := tally(0, 0, 0)
+	refreshed.Refreshed = 1
+
+	t.Run("books the first volume of a day and leaves the later ones", func(t *testing.T) {
+		const cloud = "os-daily-volume"
+		run := watch(t, cloud)
+
+		run(day.Add(10*time.Hour), measured(projectA, 100), tally(1, 0, 0))
+		run(day.Add(10*time.Hour+10*time.Minute), measured(projectA, 101.25), tally(0, 0, 0))
+		run(day.Add(23*time.Hour+50*time.Minute), measured(projectA, 104.5), tally(0, 0, 0))
+		assertCorrections(t, db, cloud, []correction{booked("sync.create", projectA, day.Add(10*time.Hour), 100)})
+
+		next := day.Add(24*time.Hour + 10*time.Minute)
+		run(next, measured(projectA, 105), refreshed)
+		assertCorrections(t, db, cloud, []correction{
+			booked("sync.create", projectA, day.Add(10*time.Hour), 100),
+			booked("sync.update", projectA, next, 105),
+		})
+
+		// The bucket rests on the third day, so the day books nothing.
+		run(next.Add(24*time.Hour), measured(projectA, 105), tally(0, 0, 0))
+		if got := len(corrections(t, db, cloud)); got != 2 {
+			t.Errorf("stored corrections = %d, want the unchanged bucket to add none to the 2", got)
+		}
+	})
+
+	t.Run("books every owner of a day with the volume of the instant", func(t *testing.T) {
+		const cloud = "os-daily-owner"
+		run := watch(t, cloud)
+		first, second := day.Add(11*time.Hour), day.Add(15*time.Hour)
+
+		run(day.Add(10*time.Hour), measured(projectA, 100), tally(1, 0, 0))
+		run(first, measured(projectB, 101), tally(0, 1, 0))
+		run(second, measured(projectA, 102), tally(0, 1, 0))
+		assertCorrections(t, db, cloud, []correction{
+			booked("sync.create", projectA, day.Add(10*time.Hour), 100),
+			booked("sync.update", projectB, first, 101),
+			booked("sync.update", projectA, second, 102),
+		})
+	})
+
+	t.Run("waits until the day after an event dated ahead of the run", func(t *testing.T) {
+		const cloud = "os-daily-ahead"
+		run := watch(t, cloud)
+
+		// The row is written by a run a day ahead of the ones that follow it.
+		ahead := day.Add(34 * time.Hour)
+		run(ahead, measured(projectA, 100), tally(1, 0, 0))
+		run(day.Add(12*time.Hour), measured(projectA, 101), tally(0, 0, 0))
+		run(day.Add(47*time.Hour), measured(projectA, 102), tally(0, 0, 0))
+		assertCorrections(t, db, cloud, []correction{booked("sync.create", projectA, ahead, 100)})
+
+		run(day.Add(48*time.Hour), measured(projectA, 103), refreshed)
+		assertCorrections(t, db, cloud, []correction{
+			booked("sync.create", projectA, ahead, 100),
+			booked("sync.update", projectA, day.Add(48*time.Hour), 103),
+		})
+	})
+
+	t.Run("books every change of a size that is no daily measurement", func(t *testing.T) {
+		const cloud = "os-daily-off"
+		run := watch(t, cloud)
+		moving := func(volume float64) reconciliation.ObservedResource {
+			bucket := measured(projectA, volume)
+			bucket.DailySize = false
+			return bucket
+		}
+
+		run(day.Add(10*time.Hour), moving(100), tally(1, 0, 0))
+		run(day.Add(11*time.Hour), moving(101), refreshed)
+		run(day.Add(12*time.Hour), moving(102), refreshed)
+		assertCorrections(t, db, cloud, []correction{
+			booked("sync.create", projectA, day.Add(10*time.Hour), 100),
+			booked("sync.update", projectA, day.Add(11*time.Hour), 101),
+			booked("sync.update", projectA, day.Add(12*time.Hour), 102),
+		})
+	})
+}
 
 // TestSyncStoresSizeNames holds the sync to the size names an adapter lists: a
 // run replaces the cloud's rows with what the listing reported, and a listing

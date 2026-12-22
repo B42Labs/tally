@@ -436,3 +436,133 @@ func TestDiffMovesAResourceBetweenTypes(t *testing.T) {
 		})
 	}
 }
+
+// TestDiffBooksADailySizeOncePerUTCDay holds the refresh of a measured size to
+// one per UTC day. Every case runs with the settle window on: a refresh the day
+// has no room for is counted nowhere, the deferred count included, and with the
+// window off the order of the two rules would not show.
+func TestDiffBooksADailySizeOncePerUTCDay(t *testing.T) {
+	const (
+		bucket = "bucket"
+		assets = "tenant-1/assets"
+		owner  = "project-now"
+	)
+	var (
+		midnight = time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)
+		noon     = midnight.Add(-12 * time.Hour)
+		newYork  = time.FixedZone("UTC-5", -5*60*60)
+		tokyo    = time.FixedZone("UTC+9", 9*60*60)
+	)
+	grown := func(edit func(*ObservedResource)) ObservedResource {
+		obs := ObservedResource{
+			ResourceType: bucket, ResourceID: assets, ProjectID: owner, State: "active",
+			Size: map[string]any{"size_gb": 12.5}, Unannounced: []string{"size_gb"}, DailySize: true,
+		}
+		if edit != nil {
+			edit(&obs)
+		}
+		return obs
+	}
+
+	for name, tc := range map[string]struct {
+		lastEvent time.Time
+		at        time.Time
+		observed  ObservedResource
+		// want is the instant the update is dated at, and nil where the run books
+		// none.
+		want    *time.Time
+		refresh bool
+		// deferred is what the settle window holds back, which is never a refresh
+		// the day has no room for.
+		deferred Deferred
+	}{
+		"a day that holds an event gets no refresh": {
+			lastEvent: noon.Add(-2 * time.Hour), at: noon, observed: grown(nil),
+		},
+		"a refresh the day has no room for is not deferred": {
+			lastEvent: noon.Add(-10 * time.Second), at: noon, observed: grown(nil),
+		},
+		"the last instant of the day is still the day": {
+			lastEvent: noon, at: midnight.Add(-time.Microsecond), observed: grown(nil),
+		},
+		"the first instant of the next day is another day": {
+			lastEvent: noon, at: midnight, observed: grown(nil),
+			want: &midnight, refresh: true,
+		},
+		"a new day inside the settle window waits like any correction": {
+			lastEvent: midnight.Add(-10 * time.Second), at: midnight.Add(10 * time.Second), observed: grown(nil),
+			deferred: Deferred{Recent: 1},
+		},
+		"an unchanged size on a new day books nothing": {
+			lastEvent: noon.Add(-24 * time.Hour), at: noon,
+			observed: grown(func(o *ObservedResource) { o.Size = map[string]any{"size_gb": 10} }),
+		},
+		"a row whose instant reads as the day before in its zone is of the UTC day": {
+			lastEvent: midnight.Add(-23 * time.Hour).In(newYork), at: noon, observed: grown(nil),
+		},
+		"a row whose instant reads as the same day in its zone is of the UTC day before": {
+			lastEvent: midnight.Add(-25 * time.Hour).In(tokyo), at: noon, observed: grown(nil),
+			want: &noon, refresh: true,
+		},
+		"a row dated tomorrow leaves today and tomorrow without a refresh": {
+			lastEvent: noon.Add(24 * time.Hour), at: noon, observed: grown(nil),
+		},
+		"a change of the owner is booked on a day that holds an event": {
+			lastEvent: noon.Add(-2 * time.Hour), at: noon,
+			observed: grown(func(o *ObservedResource) { o.ProjectID = "project-next" }),
+			want:     &noon,
+		},
+		"a change of the state is booked on a day that holds an event": {
+			lastEvent: noon.Add(-2 * time.Hour), at: noon,
+			observed: grown(func(o *ObservedResource) { o.State = "suspended" }),
+			want:     &noon,
+		},
+		"a size an event carries is booked on a day that holds an event": {
+			lastEvent: noon.Add(-2 * time.Hour), at: noon,
+			observed: grown(func(o *ObservedResource) { o.Unannounced = nil }),
+			want:     &noon,
+		},
+		"a size that is no daily measurement is refreshed on a day that holds an event": {
+			lastEvent: noon.Add(-2 * time.Hour), at: noon,
+			observed: grown(func(o *ObservedResource) { o.DailySize = false }),
+			want:     &noon, refresh: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := resourceKey{ResourceType: bucket, ResourceID: assets}
+			found, err := diff("run-1", CloudConfig{Cloud: "os-daily", Platform: "openstack"},
+				map[resourceKey]ObservedResource{key: tc.observed},
+				[]sqlcgen.ListCurrentResourcesByCloudRow{{
+					ResourceType: bucket, ResourceID: assets, ProjectID: owner, State: "active",
+					Size: []byte(`{"size_gb": 10}`), LastEventAt: pgtype.Timestamptz{Time: tc.lastEvent, Valid: true},
+				}},
+				map[string]bool{bucket: true}, true, func() time.Time { return tc.at }, tc.at, time.Minute)
+			if err != nil {
+				t.Fatalf("diff() error = %v, want nil", err)
+			}
+
+			if found.deferred != tc.deferred {
+				t.Errorf("diff() deferred %+v, want %+v", found.deferred, tc.deferred)
+			}
+			if tc.want == nil {
+				if len(found.events) != 0 {
+					t.Errorf("diff() booked %+v, want nothing", found.events)
+				}
+				return
+			}
+			if len(found.events) != 1 {
+				t.Fatalf("diff() booked %+v, want one update", found.events)
+			}
+			update := found.events[0]
+			if update.EventType != "sync.update" || !update.Timestamp.Equal(*tc.want) {
+				t.Errorf("diff() booked %s at %s, want sync.update at %s", update.EventType, update.Timestamp, tc.want)
+			}
+			if !reflect.DeepEqual(update.Payload.Size, tc.observed.Size) {
+				t.Errorf("the update carries the size %v, want the observed %v", update.Payload.Size, tc.observed.Size)
+			}
+			if got := found.refreshes[update.EventID]; got != tc.refresh {
+				t.Errorf("diff() counts the update as a refresh = %t, want %t", got, tc.refresh)
+			}
+		})
+	}
+}
