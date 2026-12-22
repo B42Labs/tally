@@ -44,7 +44,7 @@ import (
 // would otherwise report the engine for a month it never billed. A load
 // balancer the model prices is counted on a line of its own for another
 // reason: its size is one the bus never states. So is a bare-metal server, whose
-// type the bus never states.
+// type the bus never states, and so is a bucket, which the bus never names.
 
 // platformOpenStack is the platform a simulated month is booked under. A rated
 // record of another platform belongs to another collector, and one of another
@@ -137,13 +137,15 @@ type Report struct {
 	// Unpriced counts the oracle's resources per type the model does not price,
 	// sorted by type.
 	Unpriced []UnpricedType
-	// Reconciled counts the oracle's load balancers and its bare-metal servers
-	// when the model prices them, sorted by type. They are counted rather than
-	// compared: the oracle states the size a balancer has and the type a server
-	// is of in the cloud, the engine bills what the notifications and the syncs
-	// booked, and the two part ways at instants a drill does not control. An
+	// Reconciled counts the oracle's load balancers, its bare-metal servers and
+	// its buckets when the model prices them, sorted by type. They are counted
+	// rather than compared: the oracle states the size a balancer has and the type
+	// a server is of in the cloud, the engine bills what the notifications and the
+	// syncs booked, and the two part ways at instants a drill does not control. An
 	// export books a bare-metal server as an instance up to the first sync that
-	// moved it, so none of its records counts as one the oracle does not hold.
+	// moved it, so none of its records counts as one the oracle does not hold. Of
+	// a bucket the oracle states every change at its instant, and the engine bills
+	// one reading per day.
 	Reconciled []ReconciledType
 	// Skipped counts the rated records of another cloud or another platform,
 	// which an export of a deployment that bills more than the simulated cloud
@@ -525,7 +527,8 @@ func compare(oracle Oracle, rows []ratedRow, model pricing.Model) (Report, error
 			unpriced[resource.ResourceType]++
 			continue
 		}
-		if sizedByReconciliation(resource.ResourceType) || typedByReconciliation(resource.ResourceType) {
+		if sizedByReconciliation(resource.ResourceType) || typedByReconciliation(resource.ResourceType) ||
+			bookedByReconciliation(resource.ResourceType) {
 			reconciled[resource.ResourceType]++
 			continue
 		}

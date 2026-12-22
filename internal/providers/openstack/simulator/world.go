@@ -158,9 +158,10 @@ const (
 	rootVolumeType   = "ssd"
 )
 
-// quarterGiB is the step image sizes are drawn on. Glance reports bytes and the
-// mapping divides them into gibibytes, so a size that is a whole number of
-// quarter gibibytes turns into an exact decimal instead of a repeating one.
+// quarterGiB is the step image sizes and bucket volumes are drawn on. Glance and
+// the object gateway report bytes, which are divided into gibibytes, so a size
+// that is a whole number of quarter gibibytes turns into an exact decimal
+// instead of a repeating one.
 const quarterGiB = 268435456
 
 // computeHosts are the nova computes the instances of the simulated cloud run

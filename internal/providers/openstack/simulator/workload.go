@@ -219,7 +219,9 @@ const shapeStream = 1
 // and the oracle of what they were meant to mean.
 type Month struct {
 	// Schedule is what the simulated cloud did: every transition once, sorted by
-	// its instant. It is what the oracle and WriteEvents are read from.
+	// its instant. It is what the oracle and WriteEvents are read from. The
+	// buckets alone are not in it, because no transition announces one
+	// (buckets.go): the oracle states them beside it.
 	Schedule Schedule
 	// Stream is the notifications in publication order, which is what
 	// notifications.jsonl holds and what the bus carries. The switches of
@@ -311,9 +313,17 @@ type GardenerProject struct {
 // stream. They joined the month after the shares, and nothing the month booked
 // before them moved.
 //
+// The buckets of the classic tenants (buckets.go) draw from one more stream of
+// their own: the bucket shape stream, seeded by the seed alone, decides when
+// they change and how much they store. They need no identifier stream. A bucket
+// is named after its project and by a fixed name, and no notification announces
+// it, so it leaves facts for the oracle, no transition, and no message id. They
+// joined the month after the bare-metal servers, and nothing the month booked
+// before them moved.
+//
 // The fault switches (faults.go) draw from streams of their own, one per switch
 // and seeded by the seed together with the switch's name. None of them draws
-// from the shape stream, so a month with every switch off consumes the nine
+// from the shape stream, so a month with every switch off consumes the ten
 // streams above exactly as it would without the switches, and missing-create
 // draws from the pre-existing stream, which is what makes the two pick the same
 // instances for one seed.
@@ -393,7 +403,7 @@ func GenerateMonth(seed uint64, from, to time.Time, cloud string, faults Faults)
 }
 
 // seedStreams gives the workloads that draw from streams of their own their
-// shape and identifier streams.
+// shape and identifier streams. The buckets have a shape stream alone.
 func (g *generator) seedStreams(seed uint64, cloud string, month time.Time) {
 	g.copyShape = rand.New(rand.NewPCG(seed, copyShapeStream))
 	g.copyIDs = copyIdentifiers(seed, cloud, month)
@@ -401,6 +411,7 @@ func (g *generator) seedStreams(seed uint64, cloud string, month time.Time) {
 	g.shareIDs = shareIdentifiers(seed, cloud, month)
 	g.bareMetalShape = rand.New(rand.NewPCG(seed, bareMetalShapeStream))
 	g.bareMetalIDs = bareMetalIdentifiers(seed, cloud, month)
+	g.bucketShape = rand.New(rand.NewPCG(seed, bucketShapeStream))
 }
 
 // identifierSalt mixes the cloud and the billing month into the identifier
@@ -482,6 +493,9 @@ type generator struct {
 	// draw from (baremetal.go), split the way the copy streams are.
 	bareMetalShape *rand.Rand
 	bareMetalIDs   idReader
+	// bucketShape is the one stream the buckets draw from (buckets.go): their
+	// instants and their volumes. A bucket needs no drawn id and no message id.
+	bucketShape *rand.Rand
 
 	// networkID is the external network the month's addresses come from. There
 	// is one per month, the way a deployment has one.
@@ -502,7 +516,8 @@ type generator struct {
 	workload string
 	schedule Schedule
 	// facts holds one entry per booked transition: what that transition left
-	// behind on its resource. The oracle of the month is folded from them.
+	// behind on its resource. It holds one per change of a bucket as well, which
+	// no transition announces. The oracle of the month is folded from them.
 	facts []fact
 	// touched holds the resources a switch touched, keyed the way the oracle
 	// keys a resource.
@@ -674,9 +689,9 @@ func (g *generator) tenants() ([]Tenant, []GardenerProject) {
 // The classic tenants come first. Their phases are ordered the way a tenant
 // works: the images come first because an instance boots from one, the volumes
 // and addresses follow the instances they belong to, and the tear-down comes
-// last. The snapshots and the backups of a tenant's volumes, its file shares and
-// then its bare-metal servers close its block, because they are drawn from
-// streams of their own and change nothing the phases before them draw. The
+// last. The snapshots and the backups of a tenant's volumes, its file shares, its
+// bare-metal servers and then its buckets close its block, because they are drawn
+// from streams of their own and change nothing the phases before them draw. The
 // Gardener projects follow, each shoot walking its own days, and the CI tenant
 // comes last, bursting its runners through the working days of the month. The
 // daily existence audits close the month, once every workload has put its
@@ -694,6 +709,7 @@ func (g *generator) run() {
 		g.copies(p, accepting)
 		g.shares(p)
 		g.bareMetal(p)
+		g.buckets(p)
 	}
 
 	g.workload = workloadGardener

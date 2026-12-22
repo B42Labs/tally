@@ -26,10 +26,16 @@ import (
 // ones nova reports as deleted. A sync is then answerable to the same statement
 // the comparison holds an export to.
 //
+// Beside the OpenStack services it serves the admin API of the object gateway
+// that holds the buckets. No keystone catalog publishes that API, and a request
+// to it is signed with a key pair and carries no token.
+//
 // Every document is shaped after the recorded fixtures under
 // internal/reporting/reconciliation/adapters/testdata: the same members, and
 // the same timestamp formats, down to the zone one service writes and the next
-// leaves out. Those are the documents gophercloud provably decodes. Nothing
+// leaves out. Those are the documents gophercloud provably decodes. A bucket is
+// the exception: no gateway was recorded, so its document holds the members a
+// bucket is read from, spelled the way the source of Ceph spells them. Nothing
 // here imports the Reporting API and nothing there imports the simulator: the
 // two meet over the wire, which is what the drill is about.
 
@@ -42,6 +48,20 @@ const (
 	cloudUsername = "tally-sync"
 	cloudPassword = "tally-dev-sync-password"
 )
+
+// The key pair of the gateway user a sync reads the buckets with, fixed for the
+// same reason. A clouds.yaml has to state both, because a client signs with the
+// secret. Nothing here reads it: the gateway of this world does not verify a
+// signature (signed), so the constant is where the clouds.yaml takes it from.
+const (
+	gatewayAccessKey = "tally-sync-gateway"
+	gatewaySecretKey = "tally-dev-sync-gateway-secret"
+)
+
+// gatewayCredential is what the Authorization header of a request signed with
+// that access key starts with, under AWS Signature Version 4. The slash ends the
+// key, so a longer key that starts with this one is another key.
+const gatewayCredential = "AWS4-HMAC-SHA256 Credential=" + gatewayAccessKey + "/"
 
 // cloudRegion is the region the catalog publishes every endpoint in. A
 // clouds.yaml that asks for another one reads exactly like a cloud that does
@@ -72,6 +92,12 @@ const (
 // shape keystone answers one. The status is repeated inside it because that is
 // where a client that logs the body reads it from.
 const unauthorizedBody = `{"error": {"code": 401, "title": "Unauthorized", "message": "%s"}}`
+
+// The error documents of the gateway, which names what went wrong in Code.
+const (
+	accessDeniedBody = `{"Code":"AccessDenied"}`
+	noSuchBucketBody = `{"Code":"NoSuchBucket"}`
+)
 
 // badChangesSince is what a deleted listing is refused with when the window it
 // asks for is not an instant. Nova answers that one in plain text, and so does
@@ -104,6 +130,7 @@ const (
 	typeVolumeSnapshot  = "volume_snapshot"
 	typeVolumeBackup    = "volume_backup"
 	typeShare           = "share"
+	typeBucket          = "bucket"
 )
 
 // serverTypes are the resource types nova's two server listings serve, in the
@@ -215,7 +242,8 @@ type cloudAPI struct {
 //
 // The one token this API accepts is drawn per call: two runs of the simulator
 // never share one, and a client holding the token of a run that has ended is
-// told so rather than served the month that came after it.
+// told so rather than served the month that came after it. The gateway's route
+// asks for its fixed access key instead, and a token is no credential there.
 //
 // The routers and ports, and what each floating IP is bound to, come from the
 // schedule of the same month. A nil schedule serves a cloud without either, and
@@ -271,6 +299,7 @@ func NewCloudAPI(clock *Clock, oracle Oracle, schedule Schedule) (http.Handler, 
 	mux.HandleFunc("GET /load-balancer/v2.0/lbaas/loadbalancers",
 		api.listing(typeLoadBalancer, "loadbalancers", loadBalancerDocument))
 	mux.HandleFunc("GET /share/v2/shares/detail", api.authorized(api.serveShares))
+	mux.HandleFunc("GET /rgw/admin/bucket", signed(api.serveBuckets))
 
 	return mux, nil
 }
@@ -357,13 +386,30 @@ func tokenDocument(host string) map[string]any {
 }
 
 // authorized demands the token this run issued. Every route but the token
-// request carries it, discovery included: a client authenticates once and then
-// sends the token on everything, so a request without it is one that never
-// authenticated here.
+// request and the gateway's carries it, discovery included: a client
+// authenticates once and then sends the token on everything, so a request
+// without it is one that never authenticated here.
 func (a *cloudAPI) authorized(handle http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Auth-Token") != a.token {
 			unauthorized(w, badToken)
+			return
+		}
+		handle(w, r)
+	}
+}
+
+// signed demands an Authorization header that names the gateway's access key
+// under AWS Signature Version 4. The signature itself is not verified, so a
+// request signed with another secret is served as well.
+//
+// A real gateway answers an access key it does not know with InvalidAccessKeyId
+// and a request without a credential with AccessDenied. This one answers both
+// with AccessDenied.
+func signed(handle http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), gatewayCredential) {
+			writeJSONBody(w, http.StatusForbidden, accessDeniedBody)
 			return
 		}
 		handle(w, r)
@@ -439,6 +485,36 @@ func (a *cloudAPI) serveShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeListing(w, "shares", a.documents(typeShare, a.effective(), shareDocument))
+}
+
+// serveBuckets answers both requests the gateway's admin API takes at one path.
+// Without a bucket it is the name listing, a bare array of the names of the
+// buckets the cloud holds, and an empty one where it holds none. With the name of
+// a bucket it is the document of that one. The stats a request asks for are not
+// read: the gateway states the usage of a bucket it is asked for by name either
+// way. A bucket that is not there yet and one that is already deleted are as
+// unknown as one that never was.
+func (a *cloudAPI) serveBuckets(w http.ResponseWriter, r *http.Request) {
+	asked := r.URL.Query().Get("bucket")
+	at := a.effective()
+
+	names := []string{}
+	for _, resource := range a.byType[typeBucket] {
+		interval, ok := liveAt(resource, at, a.periodTo)
+		if !ok {
+			continue
+		}
+		if resource.ResourceID == asked {
+			writeJSON(w, http.StatusOK, bucketDocument(resource, interval))
+			return
+		}
+		names = append(names, resource.ResourceID)
+	}
+	if asked != "" {
+		writeJSONBody(w, http.StatusNotFound, noSuchBucketBody)
+		return
+	}
+	writeJSON(w, http.StatusOK, names)
 }
 
 // serveFlavors answers the flavor catalog of the world: the five flavors every
@@ -819,6 +895,27 @@ func imageDocument(resource OracleResource, interval OracleInterval) map[string]
 		}
 	}
 	return document
+}
+
+// bucketDocument is one bucket as the gateway's admin API reports it. The name it
+// is listed under is its tenant and its own name, and the document states the
+// two apart. The owner is the gateway user of a keystone project on a gateway
+// that gives every project a tenant of its own, and such a user names the
+// project twice. The usage states the bytes stored per category of objects. All
+// a project of this world stored is in rgw.main, which an emptied bucket states
+// at 0. The multiplication is exact for the reason it is in imageDocument.
+func bucketDocument(resource OracleResource, interval OracleInterval) map[string]any {
+	tenant, name, _ := strings.Cut(resource.ResourceID, "/")
+	return map[string]any{
+		"bucket": name,
+		"tenant": tenant,
+		"owner":  interval.ProjectID + "$" + interval.ProjectID,
+		"usage": map[string]any{
+			"rgw.main": map[string]any{
+				"size": sizeDecimal(interval.Size, "size_gb").Mul(bytesPerGibibyte).IntPart(),
+			},
+		},
+	}
 }
 
 // loadBalancerDocument is one load balancer as octavia reports it.

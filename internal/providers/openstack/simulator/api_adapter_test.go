@@ -114,7 +114,7 @@ func observeMonth(t *testing.T, oracle Oracle, at, since time.Time) enumeration 
 	stream := adapters.NewOpenStack(slog.New(slog.DiscardHandler)).ListResources(t.Context(),
 		map[string]any{
 			"os_cloud": testCloud, "include_octavia": true, "include_manila": true,
-			"include_baremetal": true,
+			"include_baremetal": true, "include_rgw": true,
 		},
 		&since, at)
 	for resource, err := range stream {
@@ -129,10 +129,10 @@ func observeMonth(t *testing.T, oracle Oracle, at, since time.Time) enumeration 
 }
 
 // writeSyncCloudsYAML points the process at a clouds.yaml that authenticates
-// against the fake API, with the credentials the simulated keystone accepts.
-// OS_CLIENT_CONFIG_FILE makes the written file the only search location, so the
-// adapter runs its production lookup and still cannot reach a developer's real
-// clouds.yaml.
+// against the fake API, with the credentials the simulated keystone accepts and
+// the key pair of the gateway beside them. OS_CLIENT_CONFIG_FILE makes the
+// written file the only search location, so the adapter runs its production
+// lookup and still cannot reach a developer's real clouds.yaml.
 //
 // The other OS_* variables are emptied for the same reason: they override the
 // file, and a shell that has them set from a real cloud would otherwise decide
@@ -154,7 +154,12 @@ func writeSyncCloudsYAML(t *testing.T, serverURL string) {
       user_domain_name: Default
     region_name: %s
     interface: public
-`, testCloud, serverURL, cloudUsername, cloudPassword, cloudProjectID, cloudRegion)
+    rgw_admin:
+      endpoint: %s/rgw/admin
+      access_key: %s
+      secret_key: %s
+`, testCloud, serverURL, cloudUsername, cloudPassword, cloudProjectID, cloudRegion,
+		serverURL, gatewayAccessKey, gatewaySecretKey)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -267,7 +272,7 @@ func TestFakeAPIObservesThroughTheRealAdapterWhatTheOracleStates(t *testing.T) {
 			continue
 		}
 		alreadyGone++
-		// Of the eight listings a run reads, nova's is the one that names its
+		// Of the nine listings a run reads, nova's is the one that names its
 		// deletions, and it names the ones inside the window the run carries, so
 		// the servers of that window are the whole of what a run observes as
 		// deleted. The entry of a deleted server carries no flavor the adapter
@@ -650,6 +655,77 @@ func TestFakeAPIObservesABareMetalServerThroughTheRealAdapter(t *testing.T) {
 				instantText(*observed.DeletedAt), instantText(end))
 		}
 	})
+}
+
+// TestFakeAPIObservesTheBucketsThroughTheRealAdapter follows the buckets of the
+// month at four instants: before the first is created, both of every project
+// storing something, exports emptied, and exports deleted. Each time the run
+// observes exactly the buckets the oracle states, with their volumes and their
+// projects, and a bucket that is gone is observed not at all: the gateway names
+// no deletion, so what a sync books of one is what it no longer observes.
+func TestFakeAPIObservesTheBucketsThroughTheRealAdapter(t *testing.T) {
+	oracle := syncMonth(t).Oracle
+
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		// How many buckets store something at the instant and how many are
+		// emptied. Without it a case would pass on an oracle that states none.
+		filled, emptied int
+	}{
+		{name: "before the first create", at: oracle.PeriodFrom.AddDate(0, 0, 1).Add(-time.Hour)},
+		{name: "both storing something", at: oracle.PeriodFrom.AddDate(0, 0, 10), filled: 2 * projectCount},
+		{
+			name: "exports emptied", at: oracle.PeriodFrom.AddDate(0, 0, 20),
+			filled: projectCount, emptied: projectCount,
+		},
+		{name: "exports deleted", at: oracle.PeriodFrom.AddDate(0, 0, 24), filled: projectCount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := observeMonth(t, oracle, tc.at, tc.at.Add(-syncWindow))
+			if len(run.errs) != 0 {
+				t.Fatalf("the enumeration reported %v, want no error", run.errs)
+			}
+			live, gone := partition(run.resources)
+
+			stated := make(map[resourceKey]bool)
+			filled, emptied := 0, 0
+			for _, resource := range oracle.Resources {
+				if resource.ResourceType != typeBucket {
+					continue
+				}
+				interval, ok := statedAt(resource, tc.at)
+				if !ok {
+					continue
+				}
+				key := resourceKey{resourceType: typeBucket, resourceID: resource.ResourceID}
+				stated[key] = true
+				if sizeDecimal(interval.Size, "size_gb").IsZero() {
+					emptied++
+				} else {
+					filled++
+				}
+				observedAsStated(t, live, key, interval, tc.at)
+			}
+			if filled != tc.filled || emptied != tc.emptied {
+				t.Errorf("the oracle states %d filled and %d emptied buckets at %s, want %d and %d", filled,
+					emptied, instantText(tc.at), tc.filled, tc.emptied)
+			}
+
+			for key := range live {
+				if key.resourceType == typeBucket && !stated[key] {
+					t.Errorf("%s %s is observed, and the oracle states no interval of it that holds %s",
+						key.resourceType, key.resourceID, instantText(tc.at))
+				}
+			}
+			for key, observed := range gone {
+				if key.resourceType == typeBucket {
+					t.Errorf("%s %s is observed as deleted at %s, want no delete of a bucket from a gateway "+
+						"that names none", key.resourceType, key.resourceID, instantText(*observed.DeletedAt))
+				}
+			}
+		})
+	}
 }
 
 // TestFakeAPINamesTheBareMetalFlavorThroughTheRealAdapter reads the rules a sync

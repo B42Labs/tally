@@ -35,6 +35,10 @@ import (
 //
 // The oslo type of every fact is held against billableTypes as well, so an emit
 // that booked a type the collector records nothing for is caught here too.
+//
+// A bucket is the one resource with facts and no transition, because no
+// notification announces it. Its facts are held to exactly that, and left out of
+// the rest.
 func TestEveryBillableTransitionIsBookedOnce(t *testing.T) {
 	// booking is one transition as the ledger and the schedule both name it: the
 	// instant it happened at and the resource it is about. The instant alone
@@ -49,13 +53,33 @@ func TestEveryBillableTransitionIsBookedOnce(t *testing.T) {
 			g := buildMonth(t, seed)
 			billable := g.schedule.Billable()
 
-			if len(g.facts) != len(billable) {
-				t.Errorf("the month books %d facts over %d billable transitions, want one fact per "+
-					"transition", len(g.facts), len(billable))
+			announced := make(map[string]bool, len(g.schedule))
+			for _, transition := range g.schedule {
+				announced[transition.ResourceID] = true
+			}
+			facts := make([]fact, 0, len(g.facts))
+			for _, f := range g.facts {
+				if !bookedByReconciliation(f.resourceType) {
+					facts = append(facts, f)
+					continue
+				}
+				if f.eventType != "" || announced[f.resourceID] {
+					t.Errorf("%s %s at %s is booked as %q, want no event type on it and no transition of "+
+						"the month about it: nothing announces a %s", f.resourceType, f.resourceID,
+						f.at.Format(time.RFC3339), f.eventType, f.resourceType)
+				}
+			}
+			if len(facts) == len(g.facts) {
+				t.Error("the month books no bucket, want the facts of the two of every classic project")
 			}
 
-			booked := make(map[booking]int, len(g.facts))
-			for _, f := range g.facts {
+			if len(facts) != len(billable) {
+				t.Errorf("the month books %d facts over %d billable transitions, want one fact per "+
+					"transition", len(facts), len(billable))
+			}
+
+			booked := make(map[booking]int, len(facts))
+			for _, f := range facts {
 				booked[booking{at: f.at, id: f.resourceID}]++
 				if f.eventType == imageCreateType {
 					t.Errorf("%s at %s is booked, want the one type the mapping skips to stay out of "+
@@ -267,7 +291,8 @@ func holdMemberAgainst(t *testing.T, eventType, member string, booked, want any,
 // zero counts of a balancer's create over its whole life, because no
 // notification names its listeners and pools, and it books a bare-metal server
 // as an instance, because no notification tells the two apart. Both are held
-// against the engine the way asTheBusBooksIt states them.
+// against the engine the way asTheBusBooksIt states them. A bucket is left out:
+// no notification announces one, so there is nothing for the engine to fold.
 func TestOracleAgreesWithTheEngineFold(t *testing.T) {
 	to := july2026.AddDate(0, 1, 0)
 
@@ -317,8 +342,12 @@ func TestOracleAgreesWithTheEngineFold(t *testing.T) {
 				// The oracle is keyed the way the bus keys a resource, which is what
 				// the history above is keyed by.
 				stated := make(map[resourceKey]OracleResource, len(month.Oracle.Resources))
-				split, retyped := false, false
+				split, retyped, unannounced := false, false, 0
 				for _, resource := range month.Oracle.Resources {
+					if bookedByReconciliation(resource.ResourceType) {
+						unannounced++
+						continue
+					}
 					booked := asTheBusBooksIt(resource)
 					stated[resourceKey{resourceType: booked.ResourceType, resourceID: booked.ResourceID}] = booked
 					if sizedByReconciliation(resource.ResourceType) && len(resource.Intervals) > 1 {
@@ -335,6 +364,11 @@ func TestOracleAgreesWithTheEngineFold(t *testing.T) {
 				if !retyped {
 					t.Fatalf("the oracle states no bare-metal server, want the two of every classic " +
 						"project: asTheBusBooksIt would otherwise pass by re-typing nothing")
+				}
+				if unannounced != 2*projectCount {
+					t.Fatalf("the oracle states %d resources no notification announces, want the two "+
+						"buckets of each of the %d classic projects and nothing else left out",
+						unannounced, projectCount)
 				}
 
 				for key, drafts := range metered {
@@ -855,9 +889,69 @@ func TestBuildOracleKeepsAFactThatRestatesTheOpenInterval(t *testing.T) {
 	}
 }
 
-// TestBuildOracleRefusesTwoFactsAtOneInstant holds the two ledgers the fold
-// refuses rather than guesses at. Both are the generator's own mistakes, and a
-// fold that papered over them would state a month nobody generated.
+// TestBuildOracleFoldsAFactNoNotificationAnnounces folds a bucket, whose facts
+// name their resource type and no event type, beside a volume the bus announced.
+// The bucket is folded into its intervals like any other resource, and the counts
+// state the volume's events alone: the collector records nothing for a change it
+// is never told about, and a count under an empty event type would have a drill
+// wait for one.
+func TestBuildOracleFoldsAFactNoNotificationAnnounces(t *testing.T) {
+	from := july2026
+	to := from.AddDate(0, 1, 0)
+	const (
+		owner = "p1"
+		id    = owner + "/assets"
+	)
+
+	stored, grown := bucketSizeOf(209*quarterGiB), bucketSizeOf(230*quarterGiB)
+	bucketFact := func(at time.Time, e effect) fact {
+		return fact{
+			at: at, resourceType: typeBucket, resourceID: id, projectID: owner,
+			workload: workloadClassic, effect: e,
+		}
+	}
+	facts := []fact{
+		bucketFact(from.Add(24*time.Hour), alive(stateActive, stored)),
+		{
+			at: from.Add(30 * time.Hour), eventType: "volume.create.end", resourceID: "vol-1",
+			projectID: owner, workload: workloadClassic,
+			effect: alive(stateAvailable, volumeSizeOf(&volume{sizeGB: 50, volumeType: "ssd"})),
+		},
+		bucketFact(from.Add(50*time.Hour), alive(stateActive, grown)),
+		bucketFact(from.Add(70*time.Hour), deleted),
+	}
+
+	oracle, err := buildOracle(facts, 1, testCloud, from, to, Faults{}, nil)
+	if err != nil {
+		t.Fatalf("buildOracle() error = %v, want nil", err)
+	}
+
+	want := OracleResource{
+		ResourceType: "bucket", ResourceID: id, Workload: workloadClassic,
+		Intervals: []OracleInterval{
+			{
+				From: from.Add(24 * time.Hour), To: from.Add(50 * time.Hour), State: "active", ProjectID: owner,
+				Size: map[string]any{"size_gb": json.Number("52.25")},
+			},
+			{
+				From: from.Add(50 * time.Hour), To: from.Add(70 * time.Hour), State: "active", ProjectID: owner,
+				Size: map[string]any{"size_gb": json.Number("57.5")},
+			},
+		},
+		Faults: []string{},
+	}
+	if got := resourceNamed(t, oracle, id); !reflect.DeepEqual(got, want) {
+		t.Errorf("the oracle states the bucket as %+v, want %+v", got, want)
+	}
+	if want := []OracleCount{{ProjectID: owner, EventType: "volume.create.end", Count: 1}}; !slices.Equal(
+		oracle.Counts, want) {
+		t.Errorf("the oracle counts %+v, want %+v: nothing announces a bucket", oracle.Counts, want)
+	}
+}
+
+// TestBuildOracleRefusesTwoFactsAtOneInstant holds the ledgers the fold refuses
+// rather than guesses at. Each is the generator's own mistake, and a fold that
+// papered over one would state a month nobody generated.
 func TestBuildOracleRefusesTwoFactsAtOneInstant(t *testing.T) {
 	from := july2026
 	to := from.AddDate(0, 1, 0)
@@ -897,6 +991,35 @@ func TestBuildOracleRefusesTwoFactsAtOneInstant(t *testing.T) {
 			t.Fatalf("buildOracle() error = %v, want %q", err, want)
 		}
 	})
+
+	// A resource type excuses an event type that is absent, and not one the
+	// ledger does not know: the counts would leave its event out.
+	t.Run("a type the ledger does not name, on a fact that states its resource type", func(t *testing.T) {
+		facts := []fact{{
+			at: from.Add(time.Hour), eventType: "bucket.create.end", resourceType: typeBucket,
+			resourceID: "p1/assets", projectID: "p1", workload: workloadClassic,
+			effect: alive(stateActive, bucketSizeOf(quarterGiB)),
+		}}
+
+		_, err := buildOracle(facts, 1, testCloud, from, to, Faults{}, nil)
+		want := "the oracle knows no resource type for bucket.create.end"
+		if err == nil || err.Error() != want {
+			t.Fatalf("buildOracle() error = %v, want %q", err, want)
+		}
+	})
+
+	t.Run("a fact that states neither an event type nor a resource type", func(t *testing.T) {
+		facts := []fact{{
+			at: from.Add(time.Hour), resourceID: "p1/assets", projectID: "p1", workload: workloadClassic,
+			effect: alive(stateActive, bucketSizeOf(quarterGiB)),
+		}}
+
+		_, err := buildOracle(facts, 1, testCloud, from, to, Faults{}, nil)
+		want := "the oracle knows no resource type for "
+		if err == nil || err.Error() != want {
+			t.Fatalf("buildOracle() error = %v, want %q", err, want)
+		}
+	})
 }
 
 // TestOracleFormatCoversTheGeneratorsBookedSurface holds oracleFormat against
@@ -918,7 +1041,7 @@ func TestBuildOracleRefusesTwoFactsAtOneInstant(t *testing.T) {
 func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 	// surface is the format the lists below are stated for. A change to any of
 	// them raises this number and oracleFormat with it.
-	const surface = 9
+	const surface = 10
 
 	if oracleFormat != surface {
 		t.Fatalf("oracleFormat = %d and the surface below is stated for format %d, want the two "+
@@ -972,6 +1095,24 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 		}
 	})
 
+	// The list above is read off the event types, so a type booked without one is
+	// missing from it. This one is read off a month.
+	t.Run("the resource types a month states", func(t *testing.T) {
+		want := []string{
+			"baremetal_server", "bucket", "floating_ip", "image", "instance", "loadbalancer", "share",
+			"volume", "volume_backup", "volume_snapshot",
+		}
+
+		var stated []string
+		for _, resource := range generatedOracle(t, 1).Resources {
+			stated = append(stated, resource.ResourceType)
+		}
+		slices.Sort(stated)
+		if stated = slices.Compact(stated); !slices.Equal(stated, want) {
+			t.Errorf("a month states resources of the types %v, want %v", stated, want)
+		}
+	})
+
 	t.Run("what a size holds", func(t *testing.T) {
 		for _, tc := range []struct {
 			resourceType string
@@ -1000,6 +1141,7 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 			{resourceType: "volume_snapshot", size: snapshotSizeOf(&snapshot{}), want: []string{"size_gb"}},
 			{resourceType: "volume_backup", size: backupSizeOf(&backup{}), want: []string{"size_gb", "type"}},
 			{resourceType: "share", size: shareSizeOf(&share{}), want: []string{"size_gb", "type"}},
+			{resourceType: "bucket", size: bucketSizeOf(quarterGiB), want: []string{"size_gb"}},
 		} {
 			t.Run(tc.resourceType, func(t *testing.T) {
 				if held := slices.Sorted(maps.Keys(tc.size)); !slices.Equal(held, tc.want) {
@@ -1076,7 +1218,7 @@ func TestOracleFormatCoversTheGeneratorsBookedSurface(t *testing.T) {
 // emptyOracleDocument is an oracle of a month that states no resource, written
 // out by hand because buildOracle only folds one from a ledger the generator
 // never produces.
-const emptyOracleDocument = `{"format":9,"cloud":"os-test","seed":1,` +
+const emptyOracleDocument = `{"format":10,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z",` +
 	`"period_to":"2026-08-01T00:00:00Z","resources":[],"counts":[],"faults":[],"traffic":[]}`
 
@@ -1087,7 +1229,7 @@ const emptyOracleDocument = `{"format":9,"cloud":"os-test","seed":1,` +
 const oracleIntervalDocument = `{"from":"2026-07-01T00:00:00Z","to":"2026-07-02T00:00:00Z",` +
 	`"state":"available","project_id":"p1","size":{"size_gb":50}}`
 
-const completeOracleDocument = `{"format":9,"cloud":"os-test","seed":1,` +
+const completeOracleDocument = `{"format":10,"cloud":"os-test","seed":1,` +
 	`"period_from":"2026-07-01T00:00:00Z","period_to":"2026-08-01T00:00:00Z",` +
 	`"resources":[{"resource_type":"volume","resource_id":"v","workload":"classic",` +
 	`"intervals":[` + oracleIntervalDocument + `],"faults":[]}],"counts":[],"faults":[],` +
@@ -1296,11 +1438,11 @@ func TestReadOracleRefusesWhatIsNotAnOracle(t *testing.T) {
 	})
 
 	t.Run("an oracle written to another format", func(t *testing.T) {
-		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":9`, `"format":8`, 1))
+		path := writeOracleFile(t, strings.Replace(completeOracleDocument, `"format":10`, `"format":9`, 1))
 
 		_, err := ReadOracle(path)
 
-		want := fmt.Sprintf("%s states format 8 and this build writes format %d", path, oracleFormat)
+		want := fmt.Sprintf("%s states format 9 and this build writes format %d", path, oracleFormat)
 		if err == nil || err.Error() != want {
 			t.Fatalf("ReadOracle() error = %v, want %q", err, want)
 		}

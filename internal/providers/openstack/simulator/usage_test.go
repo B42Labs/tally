@@ -207,10 +207,12 @@ func TestUsageRefusesAnActiveInstanceWithoutASize(t *testing.T) {
 // samples joined the month. The file shares joined it later and added
 // themselves to the last two, which renumbered the noise after the first
 // share's .start and changed nothing else, so those two were taken again then,
-// and once more when the bare-metal servers joined it the same way.
+// and once more when the bare-metal servers joined it the same way. The buckets
+// are in oracle.json alone, because no notification announces one, so that digest
+// was the only one taken again when they joined.
 const (
 	trafficDigest       = "668c90f8f352a0ea173a67da66d552c284407afd74845bf57c52039cf68eed4f"
-	oracleDigest        = "3341f73893d177745b0af48dccf8e53149a8647c92f970025902c0bc4ff62c33"
+	oracleDigest        = "c583d7cd7a4c883a9bca078e69201b4b21b8c3067d42f61185146e7a426ae6b4"
 	notificationsDigest = "e55cf657f52f81a2d21b0648a26e2345bf917ad5a5461b427573773320c4c112"
 )
 
