@@ -12,7 +12,9 @@
 // the missed-delete pass then runs only over the types that finished without
 // one. A type that legitimately holds nothing is still a type that finished, so
 // the pass needs the positive set of attempted types rather than the set of
-// failures, which is what ResourceTypes reports.
+// failures, which is what ResourceTypes reports. An adapter whose platform can
+// end a listing early without an error implements AbsenceChecker, and a run then
+// books no missed delete of a type whose absences it could not confirm.
 //
 // A run compares the platform at the instant it looks with the events the
 // collector delivered up to then, and the notification of a change the
@@ -197,6 +199,23 @@ type Retyper interface {
 	// its TypeRule. Where none does either, the rules leading to a type stay until
 	// no resource is live under it.
 	TypeRules(ctx context.Context, cfg map[string]any) ([]TypeRule, error)
+}
+
+// AbsenceChecker is the optional part of an adapter, for a platform whose
+// listing can end early and still read as complete. The framework detects it
+// with a type assertion, the way it detects SizeNamer.
+type AbsenceChecker interface {
+	// CheckAbsent asks cfg's cloud for each of ids, the resources of
+	// resourceType the projection holds live and ListResources did not name, in
+	// ascending order. Nil says that the platform holds none of them. An error
+	// says that it still holds one, or that it could not be asked, and the run
+	// then books no missed delete of resourceType and does not finish clean.
+	//
+	// The framework calls it once per type the run reached the end of, after
+	// the listing, and not at all for a type that misses nothing. The
+	// corrections of every type are booked after it, so an implementation leaves
+	// them a part of the time ctx has.
+	CheckAbsent(ctx context.Context, cfg map[string]any, resourceType string, ids []string) error
 }
 
 // ObservedProject is one project as the platform's identity service reports it.

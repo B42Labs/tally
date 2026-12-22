@@ -566,3 +566,35 @@ func TestDiffBooksADailySizeOncePerUTCDay(t *testing.T) {
 		})
 	}
 }
+
+// TestUnobserved holds the ids a run asks its adapter to confirm to the live
+// rows of one type the observation does not name.
+func TestUnobserved(t *testing.T) {
+	const bucket = "bucket"
+	gone := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	row := func(resourceType, id, state string) sqlcgen.ListCurrentResourcesByCloudRow {
+		return sqlcgen.ListCurrentResourcesByCloudRow{ResourceType: resourceType, ResourceID: id, State: state}
+	}
+	rows := []sqlcgen.ListCurrentResourcesByCloudRow{
+		row(bucket, "t/missing-b", "active"),
+		row(bucket, "t/named", "active"),
+		row(bucket, "t/named-as-deleted", "active"),
+		row(bucket, "t/ended", stateDeleted),
+		row("share", "t/missing-of-another-type", "available"),
+		row(bucket, "t/named-under-another-type", "active"),
+		row(bucket, "t/missing-a", "active"),
+	}
+	observed := map[resourceKey]ObservedResource{
+		{ResourceType: bucket, ResourceID: "t/named"}:                     {},
+		{ResourceType: bucket, ResourceID: "t/named-as-deleted"}:          {DeletedAt: &gone},
+		{ResourceType: "share", ResourceID: "t/named-under-another-type"}: {},
+	}
+
+	want := []string{"t/missing-a", "t/missing-b", "t/named-under-another-type"}
+	if got := unobserved(bucket, rows, observed); !reflect.DeepEqual(got, want) {
+		t.Errorf("unobserved() = %v, want %v", got, want)
+	}
+	if got := unobserved("volume", rows, observed); len(got) != 0 {
+		t.Errorf("unobserved() of a type without a row = %v, want none", got)
+	}
+}

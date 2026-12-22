@@ -2255,6 +2255,155 @@ func TestSyncBooksADailySizeOncePerUTCDay(t *testing.T) {
 	})
 }
 
+// TestSyncConfirmsAnAbsenceBeforeItsDelete covers the adapter that checks what
+// its listing left out. TestSync holds the adapters that do not to booking such
+// a delete unasked.
+func TestSyncConfirmsAnAbsenceBeforeItsDelete(t *testing.T) {
+	db := storetest.NewDB(t)
+	pipeline := ingest.New(registry.New(), false, nil, nil)
+	bucket := func(id string) reconciliation.ObservedResource {
+		return seen(typeBucket, id, projectA, "active", map[string]any{"size_gb": 10})
+	}
+	share := seen(typeShare, "share-1", projectA, "available", map[string]any{"size_gb": 10})
+	// seed puts resources into the projection of cloud and hands back the adapter
+	// that checks the absences of the runs after it.
+	seed := func(t *testing.T, cloud string, resources ...reconciliation.ObservedResource,
+	) (*checkingAdapter, *reconciliation.Syncer) {
+		t.Helper()
+
+		fake, _ := seedFleet(t, db, pipeline, cloud, resources...)
+		checker := &checkingAdapter{fakeAdapter: fake}
+		return checker, newSyncer(t, db, pipeline, cloud, checker)
+	}
+
+	t.Run("deletes what the check confirms", func(t *testing.T) {
+		const cloud = "os-absent-confirmed"
+		checker, syncer := seed(t, cloud, bucket("tenant/c"), bucket("tenant/a"), bucket("tenant/b"), share)
+
+		checker.steps = stream(bucket("tenant/b"))
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(0, 0, 3))
+		// One question per type that misses something, its ids in order.
+		want := []absenceCall{
+			{resourceType: typeBucket, ids: []string{"tenant/a", "tenant/c"}},
+			{resourceType: typeShare, ids: []string{"share-1"}},
+		}
+		if !reflect.DeepEqual(checker.calls, want) {
+			t.Errorf("the run asked %+v, want %+v", checker.calls, want)
+		}
+		for id, state := range map[string]string{"tenant/a": "deleted", "tenant/b": "active", "tenant/c": "deleted"} {
+			if row := rowOf(t, db, cloud, typeBucket, id); row.state != state {
+				t.Errorf("%s state = %q, want %q", id, row.state, state)
+			}
+		}
+
+		// Nothing live is missing from the same answer a second time.
+		checker.calls = nil
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(0, 0, 0))
+		if checker.calls != nil {
+			t.Errorf("the run asked %+v about rows that are deleted, want nothing", checker.calls)
+		}
+	})
+
+	t.Run("deletes nothing of a type whose check fails", func(t *testing.T) {
+		const cloud = "os-absent-refused"
+		checker, syncer := seed(t, cloud, bucket("moved"), bucket("tenant/a"), bucket("tenant/b"),
+			bucket("tenant/c"), share)
+
+		// What the listing did name is corrected all the same, and so is the share.
+		// A bucket that is now a share waits: its old row cannot be ended.
+		grown := bucket("tenant/c")
+		grown.Size = map[string]any{"size_gb": 20}
+		checker.steps = stream(grown, bucket("tenant/d"),
+			seen(typeShare, "moved", projectA, "available", share.Size))
+		checker.errs = map[string]error{typeBucket: errors.New("the gateway still holds a bucket")}
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+
+		reason := "confirming the absent fake_bucket resources of os-absent-refused: the gateway still holds a bucket"
+		if err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("Sync() error = %v, want one that holds %q", err, reason)
+		}
+		want := tally(1, 1, 1)
+		want.Deferred.Recent = 1
+		want.Errors, want.ErrorCount = []string{reason}, 1
+		assertStats(t, res.Stats, want)
+		assertRun(t, db, res, statusFailed)
+		// The types after a failed one are asked about all the same.
+		calls := []absenceCall{
+			{resourceType: typeBucket, ids: []string{"moved", "tenant/a", "tenant/b"}},
+			{resourceType: typeShare, ids: []string{"share-1"}},
+		}
+		if !reflect.DeepEqual(checker.calls, calls) {
+			t.Errorf("the run asked %+v, want %+v", checker.calls, calls)
+		}
+		for _, id := range []string{"moved", "tenant/a", "tenant/b"} {
+			if row := rowOf(t, db, cloud, typeBucket, id); row.state != "active" {
+				t.Errorf("%s state = %q, want the bucket left alone", id, row.state)
+			}
+		}
+		if row := rowOf(t, db, cloud, typeShare, "share-1"); row.state != "deleted" {
+			t.Errorf("share state = %q, want %q", row.state, "deleted")
+		}
+	})
+
+	t.Run("defers what changed while the platform was asked", func(t *testing.T) {
+		const cloud = "os-absent-slow"
+		checker, _ := seed(t, cloud, bucket("tenant/a"), share)
+		syncer, _ := settlingSyncer(t, db, pipeline, cloud, checker, time.Minute)
+
+		// The listing names the share with another size, and the collector reports
+		// its end while the check of the bucket runs.
+		grown := share
+		grown.Size = map[string]any{"size_gb": 20}
+		checker.steps = stream(grown)
+		checker.meanwhile = func() {
+			ingestCollected(t, db, pipeline, collected(cloud, typeShare, "share-1", "share.delete.end",
+				toldTime.Add(8*time.Second), "deleted", nil))
+		}
+		told := toldTime
+		res := mustSyncAt(t, syncer, cloud, &told)
+
+		want := tally(0, 0, 1)
+		want.Deferred.Recent = 1
+		assertStats(t, res.Stats, want)
+		if row := rowOf(t, db, cloud, typeShare, "share-1"); row.state != "deleted" {
+			t.Errorf("share state = %q, want the end the collector reported to stand", row.state)
+		}
+	})
+
+	t.Run("asks nothing about what the listing named", func(t *testing.T) {
+		const cloud = "os-absent-none"
+		checker, syncer := seed(t, cloud, bucket("tenant/a"), bucket("tenant/b"), share)
+
+		// A resource the platform reports as deleted is named as well.
+		checker.steps = stream(share, bucket("tenant/a"), vanished(typeBucket, "tenant/b", pollTime))
+		res := mustSync(t, syncer, cloud)
+
+		assertStats(t, res.Stats, tally(0, 0, 1))
+		if checker.calls != nil {
+			t.Errorf("the run asked %+v, want nothing of a run that misses nothing", checker.calls)
+		}
+	})
+
+	t.Run("asks nothing about a type the run did not reach the end of", func(t *testing.T) {
+		const cloud = "os-absent-incomplete"
+		checker, syncer := seed(t, cloud, bucket("tenant/a"), share)
+
+		checker.steps = append(stream(share), step{
+			err: &reconciliation.EnumerationError{ResourceType: typeBucket, Err: errManilaDown},
+		})
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the type the run could not enumerate")
+		}
+
+		if res.Stats.Deleted != 0 || checker.calls != nil {
+			t.Errorf("the run deleted %d and asked %+v, want neither", res.Stats.Deleted, checker.calls)
+		}
+	})
+}
+
 // TestSyncStoresSizeNames holds the sync to the size names an adapter lists: a
 // run replaces the cloud's rows with what the listing reported, and a listing
 // that failed or that it cannot store leaves them as they were, without
@@ -3533,6 +3682,35 @@ func (a *namingAdapter) SizeNames(context.Context, map[string]any,
 	return a.names, a.namesErr
 }
 
+// checkingAdapter is a fake that also confirms absences, the way the adapter of
+// a platform whose listing can end early does. It records what it is asked and
+// refuses the types errs names.
+type checkingAdapter struct {
+	*fakeAdapter
+	errs  map[string]error
+	calls []absenceCall
+	// meanwhile is what happens while a question is out, and nil for nothing.
+	meanwhile func()
+}
+
+// absenceCall is one question a run asked of a checkingAdapter.
+type absenceCall struct {
+	resourceType string
+	ids          []string
+}
+
+var _ reconciliation.AbsenceChecker = (*checkingAdapter)(nil)
+
+func (a *checkingAdapter) CheckAbsent(_ context.Context, _ map[string]any, resourceType string,
+	ids []string,
+) error {
+	a.calls = append(a.calls, absenceCall{resourceType: resourceType, ids: ids})
+	if a.meanwhile != nil {
+		a.meanwhile()
+	}
+	return a.errs[resourceType]
+}
+
 // hookFunc is an ingest hook that is a function.
 type hookFunc func(context.Context, event.Stored) error
 
@@ -3894,7 +4072,7 @@ func meteredSyncer(t *testing.T, db storetest.DB, pipeline *ingest.Pipeline, clo
 // settlingSyncer builds a metered Syncer that leaves a change inside the settle
 // window before a run to the collector.
 func settlingSyncer(t *testing.T, db storetest.DB, pipeline *ingest.Pipeline, cloud string,
-	fake *fakeAdapter, settle time.Duration,
+	fake reconciliation.Adapter, settle time.Duration,
 ) (*reconciliation.Syncer, *prometheus.Registry) {
 	t.Helper()
 
