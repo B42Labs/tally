@@ -894,6 +894,35 @@ func TestResourceLifecycleOverHTTP(t *testing.T) {
 		}
 	})
 
+	t.Run("serves a bucket whose id holds a slash", func(t *testing.T) {
+		// A bucket is named <tenant>/<name>, and the slash is part of its id. The
+		// path is spelled out here, so that what the route has to read as one
+		// segment is what a client sends.
+		const cloud = "os-lifecycle-bucket"
+		res := fixture{cloud: cloud, resourceType: "bucket", id: fixtureProject + "/assets"}
+		first, second := map[string]any{"size_gb": 100}, map[string]any{"size_gb": 150.25}
+		nextDay := fleetCreated.Add(24 * time.Hour)
+		ingestEvents(t, a, fixturePlatform, cloud,
+			res.event("bucket-assets-create", "sync.create", fleetCreated, payloadOf("active", first)),
+			res.event("bucket-assets-update", "sync.update", nextDay, payloadOf("active", second)))
+
+		got := lifecycleOf(t, a.call(t, http.MethodGet,
+			resourcesRoute+"/"+cloud+"/bucket/"+fixtureProject+"%2Fassets/lifecycle", adminToken, nil))
+
+		if got.Resource.ResourceId != res.id {
+			t.Errorf("the resource's id = %q, want %q", got.Resource.ResourceId, res.id)
+		}
+		want := []string{"bucket-assets-create", "bucket-assets-update"}
+		if got := ids(got.Events); !slices.Equal(got, want) {
+			t.Errorf("served events = %v, want %v", got, want)
+		}
+		if len(got.Intervals) != 2 {
+			t.Fatalf("intervals = %+v, want one per volume a sync booked", got.Intervals)
+		}
+		assertInterval(t, got.Intervals[0], fleetCreated, &nextDay, "active", asDocument(t, first), application.Untagged)
+		assertInterval(t, got.Intervals[1], nextDay, nil, "active", asDocument(t, second), application.Untagged)
+	})
+
 	t.Run("serves an interval no event reported a size for as an empty object", func(t *testing.T) {
 		// A history whose only event reports a state and no size. Ingestion holds
 		// every create to a size, so the case arises on a history that starts

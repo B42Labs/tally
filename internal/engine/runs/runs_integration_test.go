@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +21,7 @@ import (
 
 	"github.com/b42labs/tally/internal/core/application"
 	"github.com/b42labs/tally/internal/engine/counters"
+	"github.com/b42labs/tally/internal/engine/export"
 	"github.com/b42labs/tally/internal/engine/metering"
 	"github.com/b42labs/tally/internal/engine/pricing"
 	"github.com/b42labs/tally/internal/engine/runs"
@@ -80,6 +84,15 @@ pricing:
         - metric: "egress_gb"
           type: "counter"
           price_per_unit: "0.5"
+`
+
+// bucketPricingDocument is pricingDocument with the price the shipped model
+// gives a bucket, whose volume a sync books.
+const bucketPricingDocument = pricingDocument + `    bucket:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.0001"
 `
 
 // correctionPricingDocument is the model the correction cases are rated with:
@@ -201,8 +214,8 @@ func importPricing(t *testing.T, engineDB enginetest.DB, document string) {
 
 // withOwnEngine is the fixture over an engine database of its own on the server
 // of the shared one, migrated and with the model of document imported. It is
-// for a case that does something to the schema. The reporting database stays the
-// shared one.
+// for a case that does something to the schema, and for one that rates with a
+// model of its own. The reporting database stays the shared one.
 func (f fixture) withOwnEngine(t *testing.T, name, document string) fixture {
 	t.Helper()
 
@@ -800,6 +813,38 @@ func list(t *testing.T, object map[string]any, key string) []map[string]any {
 		objects = append(objects, object)
 	}
 	return objects
+}
+
+// csvColumns reads the named columns of an exported table, one entry per row
+// under the header.
+func csvColumns(t *testing.T, path string, columns ...string) [][]string {
+	t.Helper()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the exported table: %v", err)
+	}
+	table, err := csv.NewReader(bytes.NewReader(raw)).ReadAll()
+	if err != nil {
+		t.Fatalf("parsing %s: %v", path, err)
+	}
+	if len(table) == 0 {
+		t.Fatalf("%s is empty, want at least its header", path)
+	}
+
+	rows := make([][]string, 0, len(table)-1)
+	for _, record := range table[1:] {
+		row := make([]string, 0, len(columns))
+		for _, column := range columns {
+			at := slices.Index(table[0], column)
+			if at < 0 {
+				t.Fatalf("%s holds the columns %v, want one named %s", path, table[0], column)
+			}
+			row = append(row, record[at])
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // assertAbsent fails when the stats hold any of the keys, which is how a case
@@ -1857,6 +1902,142 @@ func TestExecute(t *testing.T) {
 		}
 		if got := len(f.readAdjustments(t, second.RunID)); got != 2 {
 			t.Errorf("the second run holds %d adjustment records, want the two it applied", got)
+		}
+	})
+
+	buckets := f.withOwnEngine(t, "run_bucket", bucketPricingDocument)
+
+	t.Run("bills a bucket for every volume a sync booked", func(t *testing.T) {
+		from, to := month(-29)
+		const cloud = "os-run-bucket"
+		const key = cloud + "/proj-bucket"
+		day := func(n int) time.Time { return from.Add(time.Duration(n) * 24 * time.Hour) }
+		// The gateway names a bucket <tenant>/<name>, so the id holds a slash.
+		bucket := resource{
+			cloud: cloud, resourceType: "bucket", id: "proj-bucket/assets", project: "proj-bucket",
+			created: day(1), deleted: day(5), size: `{"size_gb":212.5}`,
+		}
+		buckets.seedProject(t, cloud, bucket.project)
+		buckets.seedCandidate(t, bucket)
+		buckets.seedEvent(t, bucket, "ev-bucket-create", "sync.create", day(1),
+			`{"state":"active","size":{"size_gb":100}}`)
+		buckets.seedEvent(t, bucket, "ev-bucket-update-1", "sync.update", day(2),
+			`{"state":"active","size":{"size_gb":150.25}}`)
+		buckets.seedEvent(t, bucket, "ev-bucket-update-2", "sync.update", day(3),
+			`{"state":"active","size":{"size_gb":212.5}}`)
+		buckets.seedEvent(t, bucket, "ev-bucket-delete", "sync.delete", day(5), "")
+
+		result, err := buckets.execute(t, runs.Options{
+			PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud},
+		})
+		if err != nil {
+			t.Fatalf("Execute() error = %v, want nil", err)
+		}
+		stats := buckets.readStats(t, result.RunID)
+		assertCounts(t, stats, "1", "3", "3", "1")
+		assertAbsent(t, stats, "metering_warnings", "unpriced", "unreadable")
+
+		// One usage record per volume, each rounded on its own: 0.2400, 0.3606
+		// and 1.0200 before the rounding.
+		want := []struct {
+			from, to         time.Time
+			quantity, amount string
+		}{
+			{day(1), day(2), "100.0000", "0.24"},
+			{day(2), day(3), "150.2500", "0.36"},
+			{day(3), day(5), "212.5000", "1.02"},
+		}
+		usage := buckets.readUsage(t, result.RunID)
+		if len(usage) != len(want) {
+			t.Fatalf("usage records = %d, want one per volume", len(usage))
+		}
+		// Every rated record of the bucket has the one dimension, which says
+		// nothing about their order, so each is found by the usage it rates.
+		rated := make(map[uuid.UUID]ratedRow)
+		for _, row := range buckets.readRated(t, result.RunID) {
+			rated[row.usageRecordID] = row
+		}
+		for i, w := range want {
+			if !usage[i].fromTS.Equal(w.from) || !usage[i].toTS.Equal(w.to) {
+				t.Errorf("usage record %d covers [%s, %s), want [%s, %s)",
+					i, usage[i].fromTS, usage[i].toTS, w.from, w.to)
+			}
+			wantRated := ratedRow{
+				dimension: "size_gb", amount: w.amount, currency: "EUR", usageRecordID: usage[i].id,
+			}
+			if got := rated[usage[i].id]; got != wantRated {
+				t.Errorf("the rated record of usage record %d = %+v, want %+v", i, got, wantRated)
+			}
+		}
+
+		lines := list(t, buckets.readStatementDocument(t, result.RunID, key), "line_items")
+		if len(lines) != 1 {
+			t.Fatalf("line items = %v, want the bucket alone", lines)
+		}
+		if got := text(t, lines[0], "description"); got != "bucket proj-bucket/assets" {
+			t.Errorf("description = %q, want the resource type and the id of the bucket", got)
+		}
+		if got := number(t, lines[0], "total"); got != "1.62" {
+			t.Errorf("total = %s, want 1.62, the sum of the rounded amounts", got)
+		}
+
+		loaded, err := export.Load(t.Context(), buckets.engine.Store.Pool(), result.RunID)
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil", err)
+		}
+		dir := t.TempDir()
+		if err := (export.CSVFiles{Dir: dir}).Export(t.Context(), loaded); err != nil {
+			t.Fatalf("Export() error = %v, want nil", err)
+		}
+		var wantRows [][]string
+		for _, w := range want {
+			wantRows = append(wantRows, []string{
+				"bucket", bucket.id, bucket.project,
+				w.from.Format(time.RFC3339), w.to.Format(time.RFC3339), "size_gb", w.quantity, w.amount,
+			})
+		}
+		rows := csvColumns(t, filepath.Join(dir, "rated.csv"),
+			"resource_type", "resource_id", "project_id", "from_ts", "to_ts", "dimension", "quantity", "amount")
+		if !slices.EqualFunc(rows, wantRows, slices.Equal[[]string]) {
+			t.Errorf("rated.csv holds %q, want %q", rows, wantRows)
+		}
+	})
+
+	t.Run("bills nothing before the sync that first saw a bucket", func(t *testing.T) {
+		from, to := month(-30)
+		const cloud = "os-run-bucket-late"
+		// The gateway reports no volume of the past, so what a bucket held before
+		// the sync that found it on the 10th is not billed.
+		bucket := resource{
+			cloud: cloud, resourceType: "bucket", id: "proj-bucket-late/assets", project: "proj-bucket-late",
+			created: from.Add(9*24*time.Hour + 10*time.Minute), deleted: from.Add(19*24*time.Hour + 10*time.Minute),
+			size: `{"size_gb":100}`,
+		}
+		buckets.seedProject(t, cloud, bucket.project)
+		buckets.seedCandidate(t, bucket)
+		buckets.seedEvent(t, bucket, "ev-bucket-late-create", "sync.create", bucket.created,
+			`{"state":"active","size":`+bucket.size+`}`)
+		buckets.seedEvent(t, bucket, "ev-bucket-late-delete", "sync.delete", bucket.deleted, "")
+
+		result, err := buckets.execute(t, runs.Options{
+			PeriodFrom: from, PeriodTo: to, Clouds: []string{cloud},
+		})
+		if err != nil {
+			t.Fatalf("Execute() error = %v, want nil", err)
+		}
+
+		usage := buckets.readUsage(t, result.RunID)
+		if len(usage) != 1 {
+			t.Fatalf("usage records = %d, want the one that starts at the sync", len(usage))
+		}
+		if !usage[0].fromTS.Equal(bucket.created) || !usage[0].toTS.Equal(bucket.deleted) {
+			t.Errorf("the usage record covers [%s, %s), want [%s, %s)",
+				usage[0].fromTS, usage[0].toTS, bucket.created, bucket.deleted)
+		}
+		// 240 hours of 100 GiB, and not the 456 from the start of the month on.
+		rated := buckets.readRated(t, result.RunID)
+		if len(rated) != 1 || rated[0].amount != "2.40" {
+			t.Errorf("rated records = %+v, want one of 2.40", rated)
 		}
 	})
 }
