@@ -1033,6 +1033,13 @@ func TestRunExportsTheInstanceLoadGauges(t *testing.T) {
 	env["TALLY_REPORTING_INSTANCE_USAGE_REFRESH_S"] = "1"
 	setEnv(t, env)
 
+	// A pass leaves a day alone until two hours after its end, so before 02:00
+	// UTC the last of the three days is not measured yet.
+	countedDays := 3
+	if time.Now().UTC().Hour() < 2 {
+		countedDays = 2
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -1043,7 +1050,7 @@ func TestRunExportsTheInstanceLoadGauges(t *testing.T) {
 		`tally_instance_load_threshold{name="cpu_percent"} 40`,
 		`tally_instance_load_threshold{name="memory_percent"} 90`,
 		`tally_instance_load_threshold{name="min_seconds"} 0`,
-		`tally_instance_load_counted_days{cloud="os-a",platform="openstack"} 3`,
+		fmt.Sprintf(`tally_instance_load_counted_days{cloud="os-a",platform="openstack"} %d`, countedDays),
 		`tally_instance_load_instances{cloud="os-a",platform="openstack",project_id="p-1",reason="cpu"} 1`,
 		`tally_instance_load_instances{cloud="os-a",platform="openstack",project_id="p-1",reason="memory"} 0`,
 		`tally_instance_load_instances{cloud="os-a",platform="openstack",project_id="p-1",reason="both"} 0`,
