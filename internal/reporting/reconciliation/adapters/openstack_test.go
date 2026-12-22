@@ -63,6 +63,9 @@ const (
 	loadBalancersPath  = "/load-balancer/v2.0/lbaas/loadbalancers"
 	sharesPath         = "/share/v2/shares/detail"
 	projectsPath       = "/identity/v3/projects"
+	// gatewayPath is the bucket resource of the gateway's admin API, which no
+	// catalog names. The rgw_admin of the written clouds.yaml does.
+	gatewayPath = "/rgw/admin/bucket"
 )
 
 // keystoneToken renders the recorded token document for a running server:
@@ -143,10 +146,15 @@ func keystoneToken(t *testing.T, serverURL string, missing, roles []string) []by
 // request is one call the cloud answered, as much of it as a test holds the
 // adapter to: which listing was asked for, what was asked of it, and the
 // compute, the block storage and the shared file system microversion it was
-// asked at.
+// asked at. The method, the host, the query as it was sent and the headers are
+// what a request to the gateway is signed over.
 type request struct {
+	method              string
+	host                string
 	path                string
+	rawQuery            string
 	query               url.Values
+	header              http.Header
 	computeMicroversion string
 	volumeMicroversion  string
 	shareMicroversion   string
@@ -213,8 +221,12 @@ func newCloud(t *testing.T, missing ...string) *cloud {
 	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.mu.Lock()
 		seen := request{
+			method:              r.Method,
+			host:                r.Host,
 			path:                r.URL.Path,
+			rawQuery:            r.URL.RawQuery,
 			query:               r.URL.Query(),
+			header:              r.Header.Clone(),
 			computeMicroversion: r.Header.Get("X-OpenStack-Nova-API-Version"),
 			volumeMicroversion:  r.Header.Get("X-OpenStack-Volume-API-Version"),
 			shareMicroversion:   r.Header.Get("X-OpenStack-Manila-API-Version"),
@@ -538,8 +550,8 @@ func (c *cloud) scopeProbes() []request {
 }
 
 // writeCloudsYAML points the process at a clouds.yaml that authenticates
-// against serverURL.
-func writeCloudsYAML(t *testing.T, serverURL string) {
+// against serverURL. members are further lines of the entry, indented as such.
+func writeCloudsYAML(t *testing.T, serverURL string, members ...string) {
 	t.Helper()
 
 	path := filepath.Join(t.TempDir(), "clouds.yaml")
@@ -553,7 +565,7 @@ func writeCloudsYAML(t *testing.T, serverURL string) {
       user_domain_name: Default
     region_name: %s
     interface: public
-`, testCloud, serverURL, testRegion)
+`, testCloud, serverURL, testRegion) + strings.Join(members, "")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -748,6 +760,11 @@ func TestOpenStackRefusesAnUnusableConfig(t *testing.T) {
 			want: "include_baremetal must be a boolean, got string",
 		},
 		{
+			name: "include_rgw is not a boolean",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_rgw": "yes"},
+			want: "include_rgw must be a boolean, got string",
+		},
+		{
 			name: "application_key is not a string",
 			cfg:  map[string]any{"os_cloud": testCloud, "application_key": 42},
 			want: "application_key must be a string, got int",
@@ -873,6 +890,24 @@ func TestOpenStackReportsTheResourceTypesItEnumerates(t *testing.T) {
 		{
 			name: "manila is left out where the setting is false",
 			cfg:  map[string]any{"os_cloud": testCloud, "include_manila": false},
+			want: []string{
+				"baremetal_server", "floating_ip", "image", "instance", "volume", "volume_backup",
+				"volume_snapshot",
+			},
+		},
+		{
+			name: "the buckets are enumerated on request",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_rgw": true},
+			want: []string{
+				"baremetal_server", "bucket", "floating_ip", "image", "instance", "volume",
+				"volume_backup", "volume_snapshot",
+			},
+		},
+		{
+			// The rows a cloud that switched the buckets off again still holds are
+			// then no concern of the absence pass.
+			name: "the buckets are left out where the setting is false",
+			cfg:  map[string]any{"os_cloud": testCloud, "include_rgw": false},
 			want: []string{
 				"baremetal_server", "floating_ip", "image", "instance", "volume", "volume_backup",
 				"volume_snapshot",
@@ -1083,10 +1118,12 @@ func TestOpenStackRefusesAnAccountThatCannotSeeEveryProject(t *testing.T) {
 	// carries every role the fixture assigns it, because a role name was never
 	// what the reach depended on.
 	cloud.refuseCrossProjectListings()
-	writeCloudsYAML(t, cloud.URL)
+	writeGatewayCloudsYAML(t, cloud.URL)
 
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		map[string]any{
+			"os_cloud": testCloud, "include_octavia": true, "include_manila": true, "include_rgw": true,
+		},
 		nil, time.Now().UTC()))
 
 	// cinder, neutron, glance, octavia and manila would each have answered 200
@@ -1121,7 +1158,7 @@ func TestOpenStackRefusesAnAccountThatCannotSeeEveryProject(t *testing.T) {
 	// not observe at all, not even through the one listing that would have
 	// refused it loudly.
 	for _, path := range []string{
-		serversPath, volumesPath, floatingIPsPath, imagesPath, loadBalancersPath, sharesPath,
+		serversPath, volumesPath, floatingIPsPath, imagesPath, loadBalancersPath, sharesPath, gatewayPath,
 	} {
 		if requests := cloud.requestsTo(path); len(requests) != 0 {
 			t.Errorf("the cloud answered %d requests for %s, want none", len(requests), path)
@@ -1345,10 +1382,14 @@ func TestOpenStackHoldsBackOnlyTheServiceTheCloudDoesNotPublish(t *testing.T) {
 }
 
 func TestOpenStackReachesEveryServiceItEnumerates(t *testing.T) {
-	writeCloudsYAML(t, newCloud(t).URL)
+	cloud := newCloud(t)
+	cloud.serveGateway(nil)
+	writeGatewayCloudsYAML(t, cloud.URL)
 
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		map[string]any{
+			"os_cloud": testCloud, "include_octavia": true, "include_manila": true, "include_rgw": true,
+		},
 		nil, time.Now().UTC()))
 
 	if len(errs) != 0 {
@@ -3015,8 +3056,8 @@ func TestOpenStackObservesLoadBalancersOnlyOnRequest(t *testing.T) {
 // observations name size members no notification carries. Octavia's
 // notifications name neither the listeners nor the pools of a load balancer, so
 // a sync is their only source, and no mapped notification announces a change to
-// the name or the OS release of an image. Every other member is what the
-// collector's events report.
+// the name or the OS release of an image. The gateway sends no notification at
+// all. Every other member is what the collector's events report.
 func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) {
 	cloud := newCloud(t)
 	cloud.serve(t, serversPath, "servers_page1.json", "servers_page2.json")
@@ -3026,10 +3067,12 @@ func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) 
 	cloud.serve(t, snapshotsPath, "snapshots.json")
 	cloud.serve(t, backupsPath, "backups.json")
 	cloud.serve(t, loadBalancersPath, "loadbalancers.json")
-	writeCloudsYAML(t, cloud.URL)
+	cloud.serveGateway(map[string]reply{projectAlpha + "/assets": stored(projectAlpha, 1<<30)})
+	writeGatewayCloudsYAML(t, cloud.URL)
 
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true}, nil, time.Now().UTC()))
+		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_rgw": true},
+		nil, time.Now().UTC()))
 	if len(errs) != 0 {
 		t.Fatalf("ListResources() errors = %v, want none", errs)
 	}
@@ -3045,6 +3088,8 @@ func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) 
 			want = []string{"listeners", "pools"}
 		case "image":
 			want = []string{"name", "os_distro", "os_version"}
+		case "bucket":
+			want = []string{"size_gb"}
 		}
 		if !slices.Equal(resource.Unannounced, want) || (want == nil) != (resource.Unannounced == nil) {
 			t.Errorf("%s %s is observed with unannounced members %#v, want %#v",
@@ -3055,6 +3100,7 @@ func TestOpenStackMarksTheMembersNoNotificationCarriesUnannounced(t *testing.T) 
 	// being held to anything.
 	for _, resourceType := range []string{
 		"instance", "volume", "floating_ip", "image", "volume_snapshot", "volume_backup", "loadbalancer",
+		"bucket",
 	} {
 		if seenTypes[resourceType] == 0 {
 			t.Errorf("ListResources() observed no %s, want the recorded ones", resourceType)
@@ -3204,10 +3250,13 @@ func TestOpenStackObservesNothingOfAnEmptyCloud(t *testing.T) {
 	}
 	cloud.serveHidden(t, "images_empty.json")
 	cloud.serveSoftDeleted(t, "shares_empty.json")
-	writeCloudsYAML(t, cloud.URL)
+	cloud.serveGateway(nil)
+	writeGatewayCloudsYAML(t, cloud.URL)
 
 	observed, errs := drain(t, adapters.NewOpenStack(discardLogs).ListResources(t.Context(),
-		map[string]any{"os_cloud": testCloud, "include_octavia": true, "include_manila": true},
+		map[string]any{
+			"os_cloud": testCloud, "include_octavia": true, "include_manila": true, "include_rgw": true,
+		},
 		nil, time.Now().UTC()))
 
 	// A cloud that holds nothing is not a cloud that failed. Every type has to
@@ -3229,6 +3278,10 @@ func TestOpenStackObservesNothingOfAnEmptyCloud(t *testing.T) {
 		if requests := cloud.requestsTo(path); len(requests) != want {
 			t.Errorf("the cloud answered %d requests for %s, want %d", len(requests), path, want)
 		}
+	}
+	// A gateway without a bucket is asked for the names and for nothing else.
+	if requests := cloud.requestsTo(gatewayPath); len(requests) != 1 {
+		t.Errorf("the gateway answered %d requests, want 1", len(requests))
 	}
 }
 

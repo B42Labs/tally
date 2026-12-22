@@ -16,6 +16,7 @@ package adapters
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,6 +85,10 @@ var _ reconciliation.SizeNamer = (*openStack)(nil)
 // The adapter lists the flavors whose servers are bare-metal servers.
 var _ reconciliation.Retyper = (*openStack)(nil)
 
+// The adapter confirms that the gateway no longer holds a bucket its listing
+// left out.
+var _ reconciliation.AbsenceChecker = (*openStack)(nil)
+
 // The adapter reads the cloud's projects from keystone.
 var _ reconciliation.ProjectLister = (*openStack)(nil)
 
@@ -116,6 +121,11 @@ type openStackConfig struct {
 	// and a credential its policy shows flavor extra specs to, and the instances
 	// of a cloud that lacks either would fail to enumerate on every sync.
 	includeBaremetal bool
+	// includeRGW reports whether the buckets of a Ceph Object Gateway belong to
+	// the inventory. It is off by default: the gateway is no service of the
+	// catalog, and a cloud whose clouds.yaml entry holds no rgw_admin would fail
+	// to enumerate them on every sync.
+	includeRGW bool
 	// applicationKey is the metadata key whose value an instance or a volume is
 	// observed under as its application. Empty observes none.
 	applicationKey string
@@ -130,7 +140,8 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 	// every run rather than whichever the map iteration reached first.
 	for _, key := range slices.Sorted(maps.Keys(cfg)) {
 		switch key {
-		case "os_cloud", "include_octavia", "include_manila", "include_baremetal", "application_key":
+		case "os_cloud", "include_octavia", "include_manila", "include_baremetal", "include_rgw",
+			"application_key":
 		default:
 			return openStackConfig{}, fmt.Errorf("unknown setting %q", key)
 		}
@@ -157,6 +168,9 @@ func parseConfig(cfg map[string]any) (openStackConfig, error) {
 		return openStackConfig{}, err
 	}
 	if parsed.includeBaremetal, err = boolSetting(cfg, "include_baremetal"); err != nil {
+		return openStackConfig{}, err
+	}
+	if parsed.includeRGW, err = boolSetting(cfg, "include_rgw"); err != nil {
 		return openStackConfig{}, err
 	}
 	if raw, ok := cfg["application_key"]; ok {
@@ -197,7 +211,9 @@ type service struct {
 	// also names the further resource types the same listing observes. They fail
 	// with resourceType, because what one listing did not read is unknown for
 	// every type it speaks for.
-	also      []string
+	also []string
+	// newClient is nil for a listing that reads no service of the catalog. Its
+	// list is then handed no client.
 	newClient func(*gophercloud.ProviderClient, gophercloud.EndpointOpts) (*gophercloud.ServiceClient, error)
 	// list observes what the service holds. It returns false once the consumer
 	// has stopped reading the stream, which ends the run.
@@ -205,7 +221,8 @@ type service struct {
 }
 
 // typeInstance and typeBareMetalServer are the two resource types the server
-// listing observes. The others are written once, in services.
+// listing observes. The others are written once, in services, apart from
+// typeBucket.
 const (
 	typeInstance        = "instance"
 	typeBareMetalServer = "baremetal_server"
@@ -255,6 +272,16 @@ func (a *openStack) services(cfg openStackConfig, since *time.Time, at time.Time
 	}
 	if cfg.includeManila {
 		list = append(list, service{resourceType: "share", newClient: newShareClient, list: listShares})
+	}
+	if cfg.includeRGW {
+		// The buckets come last. Their listing asks once per bucket and takes up to
+		// half of the time the run has left when it starts.
+		list = append(list, service{
+			resourceType: typeBucket,
+			list: func(ctx context.Context, _ *gophercloud.ServiceClient, out *observer) bool {
+				return a.listBuckets(ctx, cfg.osCloud, out)
+			},
+		})
 	}
 	return list
 }
@@ -340,12 +367,14 @@ func (a *openStack) ListResources(ctx context.Context, cfg map[string]any, since
 			// Building the client is what looks the service up in the catalog, so
 			// a cloud that publishes no endpoint for it fails here, and fails for
 			// the resource types of this listing alone.
-			client, err := svc.newClient(provider, endpointOptions)
-			if err != nil {
-				if !out.fail(ctx, fmt.Errorf("building the service client: %w", err)) {
-					return
+			var client *gophercloud.ServiceClient
+			if svc.newClient != nil {
+				if client, err = svc.newClient(provider, endpointOptions); err != nil {
+					if !out.fail(ctx, fmt.Errorf("building the service client: %w", err)) {
+						return
+					}
+					continue
 				}
-				continue
 			}
 
 			if !svc.list(ctx, client, &out) {
@@ -738,24 +767,11 @@ func observedProject(p keystoneprojects.Project) reconciliation.ObservedProject 
 // authenticate resolves the clouds.yaml entry parsed names and signs in with
 // it. Both calls a run makes go through here, so an entry that is missing or
 // refused reads the same whichever of them met it.
-//
-// The file OS_CLIENT_CONFIG_FILE names is passed on as the one location to
-// read. gophercloud takes the variable for clouds.yaml on its own, but only a
-// location passed in makes it look for secure.yaml beside that file; left to
-// itself it searches the working directory, the user's config directory and
-// /etc/openstack for one. A secure.yaml dropped into the working directory
-// would then be merged over the mounted Secret's entry, auth_url included.
 func authenticate(ctx context.Context, parsed openStackConfig,
 ) (*gophercloud.ProviderClient, gophercloud.EndpointOpts, error) {
-	options := []clouds.ParseOption{clouds.WithCloudName(parsed.osCloud)}
-	if location := os.Getenv("OS_CLIENT_CONFIG_FILE"); location != "" {
-		options = append(options, clouds.WithLocations(location))
-	}
-
-	authOptions, endpointOptions, tlsConfig, err := clouds.Parse(options...)
+	authOptions, endpointOptions, tlsConfig, err := cloudEntry(parsed.osCloud)
 	if err != nil {
-		return nil, gophercloud.EndpointOpts{},
-			fmt.Errorf("reading the clouds.yaml entry %q: %w", parsed.osCloud, err)
+		return nil, gophercloud.EndpointOpts{}, err
 	}
 
 	provider, err := config.NewProviderClient(ctx, authOptions, config.WithTLSConfig(tlsConfig))
@@ -766,13 +782,43 @@ func authenticate(ctx context.Context, parsed openStackConfig,
 	return provider, endpointOptions, nil
 }
 
+// cloudEntry reads the clouds.yaml entry osCloud names: the credentials, the
+// choice of endpoints, and the TLS settings, which serve the gateway client as
+// well.
+//
+// The file OS_CLIENT_CONFIG_FILE names is passed on as the one location to
+// read. gophercloud takes the variable for clouds.yaml on its own, but only a
+// location passed in makes it look for secure.yaml beside that file; left to
+// itself it searches the working directory, the user's config directory and
+// /etc/openstack for one. A secure.yaml dropped into the working directory
+// would then be merged over the mounted Secret's entry, auth_url included.
+func cloudEntry(osCloud string,
+) (gophercloud.AuthOptions, gophercloud.EndpointOpts, *tls.Config, error) {
+	options := []clouds.ParseOption{clouds.WithCloudName(osCloud)}
+	if location := os.Getenv("OS_CLIENT_CONFIG_FILE"); location != "" {
+		options = append(options, clouds.WithLocations(location))
+	}
+
+	authOptions, endpointOptions, tlsConfig, err := clouds.Parse(options...)
+	if err != nil {
+		// The one error of the parser that quotes a value of the entry, which is a
+		// password or a key that starts with an asterisk.
+		if strings.Contains(err.Error(), "unknown anchor") {
+			err = errors.New("a value that starts with * has to be quoted")
+		}
+		return gophercloud.AuthOptions{}, gophercloud.EndpointOpts{}, nil,
+			fmt.Errorf("reading the clouds.yaml entry %q: %w", osCloud, err)
+	}
+	return authOptions, endpointOptions, tlsConfig, nil
+}
+
 // probeAdminScope sends the one listing a cloud refuses a lesser account
 // outright, before any of the seven that would narrow silently.
 //
-// Only one of the eight listings says so itself: nova answers an account
-// without the reach with a 403 on all_tenants. Cinder takes the flag and ignores
-// it for an account that is not admin, on its volume listing and on its
-// snapshot and backup listings alike
+// Only one of the eight listings that authenticate with keystone says so itself:
+// nova answers an account without the reach with a 403 on all_tenants. Cinder
+// takes the flag and ignores it for an account that is not admin, on its volume
+// listing and on its snapshot and backup listings alike
 // (https://github.com/openstack/cinder/blob/b5de51c977077ee767cb4937f7b2d256382f7ed3/cinder/backup/api.py#L135),
 // manila takes it and ignores it for an account its list_all_projects policy
 // does not admit
@@ -794,6 +840,10 @@ func authenticate(ctx context.Context, parsed openStackConfig,
 // happens to be in the token would pass the check while the seven silent
 // listings still narrowed, and the run would wipe every other project's rows
 // with nothing to say it had.
+//
+// The bucket listing is none of the eight. It signs in to the gateway with a key
+// pair of its own, whose capability covers every bucket or is refused, and the
+// probe says nothing about it.
 func probeAdminScope(ctx context.Context, provider *gophercloud.ProviderClient,
 	endpoint gophercloud.EndpointOpts,
 ) error {
@@ -1157,8 +1207,8 @@ func (a *openStack) listDeletedInstances(ctx context.Context, client *gopherclou
 	floor := at.Add(-maxDeletedWindow)
 
 	// A cloud that has not completed a run in a week would otherwise ask nova
-	// for a week of churn, inside the same budget the eight live listings share,
-	// and time out before it can complete and move the bound. The window would
+	// for a week of churn, inside the same budget the live listings share, and
+	// time out before it can complete and move the bound. The window would
 	// then be longer on every following run: a ratchet with no way back, and one
 	// nothing but a hand-written sync_runs row recovers from.
 	if since.Before(floor) {

@@ -1,6 +1,7 @@
 package adapters_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -1072,6 +1073,172 @@ func TestOpenStackSync(t *testing.T) {
 			projectID: projectA, at: rfc(pollTime), state: "active",
 			size: map[string]any{"listeners": 3.0, "pools": 1.0},
 		}})
+	})
+
+	t.Run("books a bucket once a day and its delete once the gateway confirms it", func(t *testing.T) {
+		const cloud = "os-openstack-buckets"
+		assets, exports := projectA+"/assets", projectA+"/exports"
+		openstack := newCloud(t)
+		gateway := openstack.serveGateway(map[string]reply{
+			assets: stored(projectA+"$"+projectA, 100<<30), exports: stats(projectA+"$"+projectA, `{}`),
+		})
+		writeGatewayCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud, withRGW)
+		booked := func(id string, at time.Time, volume float64) correction {
+			return correction{
+				resourceType: "bucket", resourceID: id, projectID: projectA, at: rfc(at), state: "active",
+				size: map[string]any{"size_gb": volume},
+			}
+		}
+
+		// The strict pipeline measures the empty bucket against the seeded schema,
+		// which takes a volume of 0.
+		first, err := syncer.Sync(t.Context(), cloud, &pollTime)
+		if err != nil {
+			t.Fatalf("Sync() error = %v, want nil", err)
+		}
+		assertStats(t, first.Stats, tally(2, 0, 0))
+		assertRun(t, db, first, statusCompleted)
+		assertCorrections(t, db, cloud, "sync.create", []correction{
+			booked(assets, pollTime, 100), booked(exports, pollTime, 0),
+		})
+
+		// Ten minutes later the bucket has grown, and the day already has a volume.
+		gateway.hold(map[string]reply{
+			assets: stored(projectA+"$"+projectA, 101<<30), exports: stats(projectA+"$"+projectA, `{}`),
+		})
+		later := pollTime.Add(10 * time.Minute)
+		second, err := syncer.Sync(t.Context(), cloud, &later)
+		if err != nil {
+			t.Fatalf("Sync() error = %v, want nil", err)
+		}
+		assertStats(t, second.Stats, tally(0, 0, 0))
+
+		nextDay := pollTime.Add(24 * time.Hour)
+		third, err := syncer.Sync(t.Context(), cloud, &nextDay)
+		if err != nil {
+			t.Fatalf("Sync() error = %v, want nil", err)
+		}
+		refreshed := tally(0, 0, 0)
+		refreshed.Refreshed = 1
+		assertStats(t, third.Stats, refreshed)
+		assertRun(t, db, third, statusCompleted)
+		assertCorrections(t, db, cloud, "sync.update", []correction{booked(assets, nextDay, 101)})
+
+		// The listing ends early and leaves out a bucket the gateway still holds.
+		gateway.list(assets)
+		thirdDay := nextDay.Add(24 * time.Hour)
+		cutOff, err := syncer.Sync(t.Context(), cloud, &thirdDay)
+		reason := "confirming the absent bucket resources of " + cloud +
+			`: the gateway still holds bucket "` + exports + `", which its listing left out`
+		if err == nil || !slices.Equal(cutOff.Stats.Errors, []string{reason}) {
+			t.Fatalf("Sync() error = %v with the reasons %q, want %q", err, cutOff.Stats.Errors, reason)
+		}
+		assertRun(t, db, cutOff, statusFailed)
+		assertCorrections(t, db, cloud, "sync.delete", nil)
+
+		// Now the bucket is gone, and the gateway says so when it is asked.
+		gateway.hold(map[string]reply{assets: stored(projectA+"$"+projectA, 101<<30)})
+		gone, err := syncer.Sync(t.Context(), cloud, &thirdDay)
+		if err != nil {
+			t.Fatalf("Sync() error = %v, want nil", err)
+		}
+		assertStats(t, gone.Stats, tally(0, 0, 1))
+		assertCorrections(t, db, cloud, "sync.delete", []correction{{
+			resourceType: "bucket", resourceID: exports, projectID: projectA, at: rfc(thirdDay),
+		}})
+		assertRows(t, db, cloud, []projectionRow{
+			{
+				resourceType: "bucket", resourceID: assets, projectID: projectA, state: "active",
+				size: map[string]any{"size_gb": 101.0}, createdAt: rfc(pollTime),
+			},
+			{
+				resourceType: "bucket", resourceID: exports, projectID: projectA, state: "deleted",
+				size: map[string]any{"size_gb": 0.0}, createdAt: rfc(pollTime), deletedAt: rfc(thirdDay),
+			},
+		})
+	})
+
+	t.Run("deletes no bucket in a run that could not read one of them", func(t *testing.T) {
+		const cloud = "os-openstack-bucket-unread"
+		openstack := newCloud(t)
+		gateway := openstack.serveGateway(map[string]reply{
+			"t/a": stored(projectA, 1<<30), "t/b": stored(projectA, 2<<30), "t/c": stored(projectA, 3<<30),
+		})
+		writeGatewayCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud, withRGW)
+		assertStats(t, mustSync(t, syncer, cloud).Stats, tally(3, 0, 0))
+
+		// One bucket cannot be read, one is deleted, and one is new.
+		gateway.hold(map[string]reply{
+			"t/a": stored(projectA, 1<<30), "t/b": refusal(http.StatusInternalServerError, "UnknownError"),
+			"t/d": stored(projectA, 4<<30),
+		})
+		res, err := syncer.Sync(t.Context(), cloud, nil)
+		if err == nil {
+			t.Fatal("Sync() error = nil, want the bucket it could not read")
+		}
+		if res.Stats.Created != 1 || res.Stats.Deleted != 0 || len(res.Stats.Errors) != 1 ||
+			!strings.Contains(res.Stats.Errors[0], `reading 1 of 3 buckets failed, the first: bucket "t/b"`) {
+			t.Errorf("stats = %+v, want the new bucket created, none deleted and the unread one named", res.Stats)
+		}
+		assertRun(t, db, res, statusFailed)
+		assertCorrections(t, db, cloud, "sync.delete", nil)
+		// The gateway was not asked about the deleted one: a type the run did not
+		// reach the end of has no absence to confirm.
+		asked := 0
+		for _, seen := range openstack.requestsTo(gatewayPath) {
+			if seen.query.Get("bucket") == "t/c" {
+				asked++
+			}
+		}
+		if asked != 1 {
+			t.Errorf("the gateway was asked for t/c %d times, want once, by the run that booked it", asked)
+		}
+	})
+
+	t.Run("leaves the buckets of a cloud that switched them off", func(t *testing.T) {
+		const cloud = "os-openstack-buckets-off"
+		openstack := newCloud(t)
+		openstack.serveGateway(map[string]reply{"t/a": stored(projectA, 1<<30)})
+		writeGatewayCloudsYAML(t, openstack.URL)
+		assertStats(t, mustSync(t, newSyncer(t, db, pipeline, cloud, withRGW), cloud).Stats, tally(1, 0, 0))
+		asked := len(openstack.requestsTo(gatewayPath))
+
+		off := newSyncer(t, db, pipeline, cloud, map[string]any{"os_cloud": testCloud, "include_rgw": false})
+		res := mustSync(t, off, cloud)
+
+		assertStats(t, res.Stats, tally(0, 0, 0))
+		assertRun(t, db, res, statusCompleted)
+		assertRows(t, db, cloud, []projectionRow{{
+			resourceType: "bucket", resourceID: "t/a", projectID: projectA, state: "active",
+			size: map[string]any{"size_gb": 1.0}, createdAt: rfc(pollTime),
+		}})
+		if got := len(openstack.requestsTo(gatewayPath)); got != asked {
+			t.Errorf("the gateway answered %d more requests, want none", got-asked)
+		}
+	})
+
+	t.Run("books the other types beside a gateway that does not answer", func(t *testing.T) {
+		const cloud = "os-openstack-gateway-hangs"
+		openstack := newCloud(t)
+		openstack.serve(t, volumesPath, "volumes.json")
+		gateway := openstack.serveGateway(nil)
+		gateway.names = reply{hangs: true}
+		writeGatewayCloudsYAML(t, openstack.URL)
+		syncer := newSyncer(t, db, pipeline, cloud, withRGW)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		res, err := syncer.Sync(ctx, cloud, nil)
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("Sync() error = %v with the caller at %v, want the buckets failed within its time", err, ctx.Err())
+		}
+		if res.Stats.Created != 2 || len(res.Stats.Errors) != 1 ||
+			!strings.HasPrefix(res.Stats.Errors[0], "enumerating bucket: listing the bucket names: ") {
+			t.Errorf("stats = %+v, want the two volumes created and the buckets failed", res.Stats)
+		}
+		assertRun(t, db, res, statusFailed)
 	})
 
 	t.Run("stores the network of a cloud that observes it", func(t *testing.T) {
