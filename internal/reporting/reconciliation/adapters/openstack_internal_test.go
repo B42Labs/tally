@@ -50,6 +50,29 @@ func TestIsBareMetal(t *testing.T) {
 	}
 }
 
+// TestParseConfigReadsIncludeRGW pins that the buckets are off unless a cloud
+// asks for them. TestOpenStackRefusesAnUnusableConfig holds the refusals.
+func TestParseConfigReadsIncludeRGW(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  map[string]any
+		want bool
+	}{
+		"absent": {cfg: map[string]any{"os_cloud": "test"}},
+		"false":  {cfg: map[string]any{"os_cloud": "test", "include_rgw": false}},
+		"true":   {cfg: map[string]any{"os_cloud": "test", "include_rgw": true}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parsed, err := parseConfig(tc.cfg)
+			if err != nil {
+				t.Fatalf("parseConfig() error = %v, want nil", err)
+			}
+			if parsed.includeRGW != tc.want {
+				t.Errorf("includeRGW = %t, want %t", parsed.includeRGW, tc.want)
+			}
+		})
+	}
+}
+
 // TestParseConfigReadsIncludeBaremetal pins that the detection is off unless a
 // cloud asks for it. TestOpenStackRefusesAnUnusableConfig holds the refusals.
 func TestParseConfigReadsIncludeBaremetal(t *testing.T) {
