@@ -1100,6 +1100,10 @@ type corrections struct {
 // the delete of that row are a pair. The run books both at one instant, the
 // create first, or neither. A row of a type the adapter does not list belongs to
 // another resource that shares the id, and moves nothing.
+//
+// A resource whose size is a daily measurement is refreshed at most once per UTC
+// day. A refresh that would be the second event of a day is left out before the
+// settle window is asked, and the deferred count does not hold it.
 func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedResource,
 	rows []sqlcgen.ListCurrentResourcesByCloudRow, enumerated map[string]bool, ruled bool,
 	now func() time.Time, at time.Time, settle time.Duration,
@@ -1233,10 +1237,6 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 			sameApplication(obs.Application, row.Application) {
 			continue
 		}
-		if deferred.inTransition(obs.Transitional) ||
-			deferred.changedRecently(windowStart, obs.ChangedAt, lastEvent) {
-			continue
-		}
 		// An update whose whole difference lies in members no platform event
 		// carries, or in members an older collector did not book that the row
 		// does not hold yet, is a refresh: the sync delivers them rather than
@@ -1252,10 +1252,22 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 					key.ResourceType, key.ResourceID, err)
 			}
 		}
+		// A measured size is not refreshed on a UTC day that already holds an event
+		// of the resource. The day is the one the correction would be dated on, which
+		// a row dated ahead of this run moves. This comes before the settle window: a
+		// refresh the day has no room for is not deferred, the next day measures
+		// again.
+		ts := correctedAt(now().UTC(), row)
+		if refresh && obs.DailySize && sameUTCDay(ts, row.LastEventAt.Time) {
+			continue
+		}
+		if deferred.inTransition(obs.Transitional) ||
+			deferred.changedRecently(windowStart, obs.ChangedAt, lastEvent) {
+			continue
+		}
 		// A resource that changed hands drifted like one that changed size, so
 		// the correction names the owner the platform reports.
-		update := syntheticEvent(runID, entry, key, kindUpdate,
-			correctedAt(now().UTC(), row), obs.ProjectID)
+		update := syntheticEvent(runID, entry, key, kindUpdate, ts, obs.ProjectID)
 		// A size or an application the adapter did not report is one that did not
 		// change, and an event without it leaves the projection what it holds.
 		update.Payload = event.PayloadEnvelope{State: &state, Size: obs.Size, Application: obs.Application}
@@ -1353,6 +1365,12 @@ func correctedAt(ts time.Time, row sqlcgen.ListCurrentResourcesByCloudRow) time.
 		return row.LastEventAt.Time.Add(time.Microsecond).UTC()
 	}
 	return ts
+}
+
+// sameUTCDay reports whether a and b fall on one calendar day in UTC, whatever
+// zone either is in: Truncate rounds the instant and not the clock a zone shows.
+func sameUTCDay(a, b time.Time) bool {
+	return a.Truncate(24 * time.Hour).Equal(b.Truncate(24 * time.Hour))
 }
 
 // syntheticEvent is the shell every correction shares: the id the run derives

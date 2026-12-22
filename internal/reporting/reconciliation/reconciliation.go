@@ -115,6 +115,14 @@ type ObservedResource struct {
 	// still differs. It is nil on a resource whose collector always booked every
 	// member.
 	Introduced []string
+	// DailySize reports that the size is a measurement that moves by itself, such
+	// as the volume stored in a bucket. The framework books no refresh of such a
+	// resource on a UTC day that already holds an event of it, and counts one it
+	// leaves out nowhere, so a day has at most one refresh: the first a run sees.
+	// Only a refresh is left out, so an adapter that sets DailySize names the
+	// measured members in Unannounced. A state or an owner that differs is booked
+	// at once, with the size of that instant.
+	DailySize bool
 	// TypeRule is the rule that moves the platform's events of this resource to
 	// its type. It is nil on a resource the events name under the type it is
 	// observed as. The run stores it beside the rules the adapter lists, so a
