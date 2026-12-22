@@ -113,6 +113,11 @@ Every classic project gets:
   into the month, powered off 12 to 13 days in and on again 13 to 14 days in,
   and outlives the month. `gpu-02` is created five to six days in and deleted 22
   to 23 days in.
+- two buckets in the object gateway, which no notification announces. `assets` is
+  created at 50 to 100 GiB one to two days into the month, grows by 0.25 to 5 GiB
+  at one instant of every following day, and outlives the month. `exports` is
+  created at 20 to 40 GiB three to four days in, emptied 15 to 16 days in and
+  deleted 22 to 23 days in.
 
 ### The Gardener projects
 
@@ -593,10 +598,10 @@ describes.
 Billable here means the collector books the notification as an event, not that
 the engine prices it. `pricing/2026-03.yaml`, the model `tally-engine pricing
 import` loads, prices `instance`, `volume`, `volume_snapshot`, `volume_backup`,
-`share`, `baremetal_server`, and `floating_ip` and no `loadbalancer`, so a rated
-month counts every balancer of it under `runs.stats.unpriced` instead of billing
-it. Pricing the resource type is a change to that model and not to this
-simulator.
+`share`, `baremetal_server`, `bucket`, and `floating_ip` and no `loadbalancer`,
+so a rated month counts every balancer of it under `runs.stats.unpriced` instead
+of billing it. Pricing the resource type is a change to that model and not to
+this simulator.
 
 The forced steps of the classic tenants and of the shoots (the resize on the
 first instance with its revert in the first project and its confirm in the
@@ -614,14 +619,15 @@ balancer down and every shoot updates the balancers it creates.
 ## Determinism
 
 The shape of the classic tenants (what happens, when, and with which sizes) is
-a function of `--seed` alone. The shape of the Gardener and the CI workload is a
-function of the seed and the period's calendar, because their steps fall on the
-working days of the month. The identifiers (the project and user ids, the
-resource ids, the floating addresses, the message ids) are a function of the
-seed together with the period and the cloud. The identifiers of the resources a
-month churns (the workers, their root volumes, the claims, the load balancers
-with their ports, listeners, pools, and addresses, and the CI runners) come from
-that same salted stream at the moment the resource is created.
+a function of `--seed` alone, except for their buckets. The shape of the
+Gardener and the CI workload is a function of the seed and the period's
+calendar, because their steps fall on the working days of the month. The
+identifiers (the project and user ids, the resource ids, the floating addresses,
+the message ids) are a function of the seed together with the period and the
+cloud. The identifiers of the resources a month churns (the workers, their root
+volumes, the claims, the load balancers with their ports, listeners, pools, and
+addresses, and the CI runners) come from that same salted stream at the moment
+the resource is created.
 
 A third generator names the resources that exist to be announced and never
 billed: the tenants' networks, the zones, the ports, the attachments, the
@@ -662,24 +668,31 @@ moved nothing the month booked before them. Their `.start` halves and their
 audits take their message ids from the third stream, as every noise
 notification does.
 
+The buckets of the classic tenants draw from one more generator, a bucket shape
+stream seeded by the seed alone. `assets` draws for every day it grows, so the
+draws after it start at another place of the stream in a month of another length.
+The buckets need no identifier stream, because a bucket is named after its
+project and has no message id. They joined the month
+after the bare-metal servers and moved nothing the month booked before them.
+
 The fault switches draw from streams of their own, one per switch, seeded by the
 seed together with the switch's name. A fault stream carries neither the cloud
 nor the month: what it hands out is which resource or notification the switch
 reaches, and the message id of a refused twin, which no collector stores. None
 of them draws from the stream the month's shape comes from, so a run with every
-switch off consumes the nine streams above the way a run without the switches
+switch off consumes the ten streams above the way a run without the switches
 consumes them.
 
-The traffic jitter is drawn from a fourth stream, seeded by the seed together
+The traffic jitter is drawn from a stream of its own, seeded by the seed together
 with a salt of its own, `metrics\x00traffic`. It never touches the shape stream,
 the identifier stream, the noise stream, the two copy streams, the two share
-streams, or the two bare-metal streams, so a month whose traffic was placed
-consumes those nine exactly as one whose traffic was not, and the notifications
-of a month are the same bytes whatever its metrics say. The metrics interval
-joins the seed, the period, and the cloud among the inputs the oracle depends
-on: a coarser grid rounds each step's integer division differently, so two runs
-of one seed under two intervals state traffic figures that differ by a few bytes
-per interval.
+streams, the two bare-metal streams, or the bucket stream, so a month whose
+traffic was placed consumes those ten exactly as one whose traffic was not, and
+the notifications of a month are the same bytes whatever its metrics say. The
+metrics interval joins the seed, the period, and the cloud among the inputs the
+oracle depends on: a coarser grid rounds each step's integer division
+differently, so two runs of one seed under two intervals state traffic figures
+that differ by a few bytes per interval.
 
 The same seed, period, and cloud therefore publish byte-identical
 notifications, and a rerun of the same build costs nothing at the far end: the
@@ -739,8 +752,8 @@ volume books `available` on its create, which is the state the mapping fixes on
 `volume.create.end`, `in-use` on a `volume.attach.end`, two seconds later for a
 volume attached at its create, and `available` on a `volume.detach.end`. On a
 resize, a retype, and a transfer it books `in-use` when the world holds it
-attached and `available` otherwise. A floating IP, an image, and a load balancer
-are `active` from their create to their delete, and a volume snapshot, a
+attached and `available` otherwise. A floating IP, an image, a load balancer, and
+a bucket are `active` from their create to their delete, and a volume snapshot, a
 volume backup and a file share `available`.
 
 The size is the simulator's own view of the resource, written as JSON numbers
@@ -754,15 +767,18 @@ volume snapshot `size_gb`, the size of the volume it was taken of; a volume
 backup `size_gb` the same way and `type`, `incremental` for a backup that names
 a parent and `full` otherwise; a file share `size_gb` and `type`, the name of
 its share type, so the `data` share of a project holds three intervals, at 100,
-200 and 150 GB; a floating IP `ip_version` 4. A load balancer
+200 and 150 GB; a bucket `size_gb`, a whole number of quarter gibibytes, so
+`assets` holds one interval per day from its create on; a floating IP
+`ip_version` 4. A load balancer
 holds `listeners` and `pools`: 0 and 0 from its create and, from its update on,
 the counts the cloud holds, which no notification states. A bare-metal server is
 stated as a `baremetal_server` with the size of an instance and `type`, the name
 of its flavor, while every notification about it says it is an instance. These
-are the two resource types whose oracle says more than the bus does.
-`TestOracleAgreesWithTheEngineFold` holds a load balancer to the zero counts of
-its create and a bare-metal server to the instance the bus books, and `compare`
-leaves both uncompared where a model prices them.
+two and the bucket, which no notification names, are the resource types whose
+oracle says more than the bus does. `TestOracleAgreesWithTheEngineFold` holds a
+load balancer to the zero counts of its create and a bare-metal server to the
+instance the bus books, and leaves the buckets out. `compare` leaves all three
+uncompared where a model prices them.
 
 The fold splits an interval where the state, the size, or the project changes,
 closes it on a delete, keeps two consecutive facts of equal state, size, and
@@ -781,8 +797,8 @@ The counts are one entry per project and Tally event type, one count per
 billable notification the collector records. The event types are the mapping's:
 an `image.upload` counts as `image.create`, a `compute.instance.power_off.end`
 as `compute.instance.power_off`, and the transfer of a spare volume counts under
-the accepting project. They are what `GET /api/v1/stats/events` of the Reporting
-API holds for the month.
+the accepting project. No count holds a bucket. They are what
+`GET /api/v1/stats/events` of the Reporting API holds for the month.
 
 The traffic is one row per instance and per interval of that instance: the
 `resource_id`, the interval's `from` and `to`, and the `egress_bytes` and
@@ -811,9 +827,10 @@ that fold.
 
 The oracle is folded by the simulator's own code out of what the generator knows
 while it emits a billable transition, not out of the rendered notification and
-not out of what the engine made of it. A payload that lost a member renders a
-notification the collector maps to a size nobody meant, and an oracle read back
-from that notification would agree with it. The fold imports neither
+not out of what the engine made of it. The changes of a bucket have no transition,
+and the generator states them for the oracle alone. A payload that lost a member
+renders a notification the collector maps to a size nobody meant, and an oracle
+read back from that notification would agree with it. The fold imports neither
 `internal/core/timeline` nor `internal/engine/metering`, which
 `TestOracleUsesNoEngineFold` holds it to. `TestOracleAgreesWithTheMapping` holds
 its vocabulary against the collector's, and `TestOracleAgreesWithTheEngineFold`
@@ -834,9 +851,8 @@ not read, and one that leaves a member it does read unstated. The last of the
 three is the one nothing else would catch, because JSON leaves an absent member
 at its zero value: an oracle without its sizes would be compared, and every
 `time_gauge` dimension of every priced resource would come out as a difference
-the engine did not cause. This build is at format 9, which books bare-metal
-servers, so a file an earlier build wrote at format 8 is refused rather than
-compared.
+the engine did not cause. This build is at format 10, which books buckets, so a
+file an earlier build wrote at format 9 is refused rather than compared.
 
 ## The fault switches
 
@@ -872,10 +888,10 @@ about the engine.
 
 The two pre-existing switches work on the classic tenants' instances alone, with
 the volumes and the floating address of a picked instance. They pick no
-bare-metal server. The shoots and the CI runners are left out of them by
-decision: their servers are created and deleted inside the month, and a classic
-instance is the one whose life a lead of up to 30 days moves behind the period
-start without changing anything else about it.
+bare-metal server and no bucket. The shoots and the CI runners are left out of
+them by decision: their servers are created and deleted inside the month, and a
+classic instance is the one whose life a lead of up to 30 days moves behind the
+period start without changing anything else about it.
 
 ## The metric series
 
@@ -1000,8 +1016,8 @@ The inventory is the world of the month as it stands at one instant: one gauge
 per live resource, the limits of every project, and the counts the cloud reports
 about itself. The series it holds are on
 [the simulator reference page](/reference/command-line/tally-openstack-simulator#the-inventory-endpoint).
-A volume snapshot, a volume backup, a file share or a bare-metal server has no
-gauge, because Tally meters them from events and reconciliation alone.
+A volume snapshot, a volume backup, a file share, a bare-metal server or a bucket
+has no gauge, because Tally meters them from events and reconciliation alone.
 
 The names and the label spellings are the exporter's own. A name this endpoint
 spelled its own way is a panel that stays empty against a simulated cloud and
@@ -1061,11 +1077,11 @@ Seed 1 over `2026-07` renders 15975 notifications, 2249 of them billable. Nine
 of the other 13726 are the unsized `image.create`, one per image: two per
 classic project, one per Gardener tenant, and one for the CI tenant. The
 remaining 13717 are the noise catalogue. The month carries 103 distinct
-`event_type` values. The fleet holds six file shares and six bare-metal servers,
-and three of each are live at the end of the month. The shape of a month is the
-seed's alone, so the counts below hold on every cloud. They are those of a run
-with every fault switch off.
-What each switch changes about them is on
+`event_type` values. The fleet holds six file shares, six bare-metal servers and
+six buckets, and three of each are live at the end of the month. The shape of a
+month is the seed's alone, so the counts below hold on every cloud. They are
+those of a run with every fault switch off. What each switch changes about them
+is on
 [the simulator reference page](/reference/command-line/tally-openstack-simulator#the-fault-switches).
 
 `tally_collector_skipped_total` ends the month at these values. Of the 1891

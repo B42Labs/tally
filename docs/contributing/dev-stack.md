@@ -204,8 +204,9 @@ machine:
 - `tally-grafana`, the Grafana admin password.
 - `tally-vm-admin`, what VictoriaMetrics takes as `-deleteAuthKey`.
 - `tally-reconciliation-auth`, the `clouds.yaml` the Reporting API
-  authenticates the reconciled cloud with. It carries a cloud password, which
-  is why it is a Secret rather than part of the ConfigMap below.
+  authenticates the reconciled cloud with. It carries a cloud password and the
+  key pair of the cloud's object gateway, which is why it is a Secret rather than
+  part of the ConfigMap below.
 - `tally-console-auth`, the console's operator: the bcrypt line of user
   `tally` with the password `tally-dev-console-password`.
 - `tally-console-db`, the console's connection to the engine database as

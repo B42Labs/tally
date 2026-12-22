@@ -73,7 +73,7 @@ reason is read back.
 
 ## The OpenStack adapter
 
-`adapter: openstack` takes five settings, parsed in
+`adapter: openstack` takes six settings, parsed in
 [`internal/reporting/reconciliation/adapters/openstack.go`](https://github.com/B42Labs/tally/blob/main/internal/reporting/reconciliation/adapters/openstack.go).
 
 `os_cloud` is required and is a non-empty string. It is the entry in
@@ -107,6 +107,15 @@ observes no server. A value that is not a boolean is refused with
 [Meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) has the
 steps.
 
+`include_rgw` is optional, is a boolean, and is false by default. True adds
+`bucket` to the resource types the adapter enumerates: a sync lists every bucket
+of the cloud's Ceph Object Gateway through its admin API, with the volume each
+one stores. The gateway is in no Keystone catalog, so its address and its key
+pair are in the `clouds.yaml` entry, as
+[the gateway credential](#the-gateway-credential) describes. A value that is not
+a boolean is refused with `include_rgw must be a boolean, got <type>`.
+[Meter object storage](/how-to/openstack/meter-object-storage) has the steps.
+
 `application_key` is optional and is a string. It is the metadata key a sync
 reads off every instance and every volume, and the value under it is the
 `application` the resource is reported and billed under. The key is matched
@@ -120,7 +129,8 @@ setting a sync observes no application and corrects none.
 have to name the same key. Nothing compares the two. With two different keys,
 the events and the syncs of the cloud overwrite each other's value, and every
 overwrite splits the usage of the resource. The symptom is a steady `refreshed`
-count: sync after sync corrects the application of resources nobody retagged. A
+count: sync after sync corrects the application of resources nobody retagged. The
+volume of a bucket counts there as well, at most once per bucket and UTC day. A
 key set on the collector alone shows no such count, because the sync then
 corrects no application.
 
@@ -155,6 +165,45 @@ stored rows as they were.
 Tally variable; the
 [Reporting API settings](/reference/configuration/tally-reporting) page states
 what leaving it unset costs.
+
+### The gateway credential
+
+A cloud that sets `include_rgw` has one more member in its `clouds.yaml` entry,
+beside `auth`:
+
+```yaml
+clouds:
+  os-prod-eu1:
+    # auth, region_name and interface stay as they are
+    rgw_admin:
+      endpoint: https://rgw.example.com/admin
+      access_key: EXAMPLEACCESSKEY
+      secret_key: example-secret-key
+```
+
+| Member | Value |
+| --- | --- |
+| `endpoint` | The http or https URL of the gateway's admin API. It includes the admin path, `rgw_admin_entry` in the gateway's configuration and `admin` by default. |
+| `access_key` | The access key of a gateway user with the capability `buckets=read`. |
+| `secret_key` | The secret key that belongs to it. |
+
+All three are required. Only Tally reads `rgw_admin`, and every other client of
+the file ignores it, an earlier release of the Reporting API included. It is
+read from the file `OS_CLIENT_CONFIG_FILE` names and never from the search path,
+so a cloud that sets `include_rgw` needs the variable set. A `secure.yaml` beside
+that file overrides each member it gives a value. The `cacert` and `verify` of
+the entry apply to the gateway as well.
+
+A credential that cannot be used costs a run its buckets and no other type. The
+`stats.errors` of the run then hold one of these, behind `enumerating bucket: `:
+
+- `include_rgw needs OS_CLIENT_CONFIG_FILE to name the clouds.yaml that holds rgw_admin`
+- `the rgw_admin of the clouds.yaml entry "<name>" lacks <member>`
+- `the rgw_admin endpoint of the clouds.yaml entry "<name>" is no http or https URL with a host`
+- `listing the bucket names: GET <path> answered 403 <code>`, where the gateway
+  refuses the key pair: `InvalidAccessKeyId` for an access key it does not know,
+  `SignatureDoesNotMatch` for a wrong secret key, and `AccessDenied` for a user
+  without `buckets=read`
 
 ## Example
 

@@ -82,11 +82,12 @@ an operator runs by hand for a rollback or a repair.
    applied migration 19
    applied migration 20
    applied migration 21
+   applied migration 22
    ```
 
    A chain already at its head answers `nothing to apply`.
 
-   The chain goes before the image that expects it. Reporting migration 21
+   The chain goes before the image that expects it. Reporting migration 22
    takes the reporting database to the version a Reporting API built from this
    tree requires, and that build's readiness check refuses a database below it,
    so rolling the image first leaves the new pods out of rotation until this
@@ -131,6 +132,12 @@ an operator runs by hand for a rollback or a repair.
    registered the pair before.
    [Meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) shows
    what they are for.
+
+   Reporting migration 22 registers the size schema of `openstack/bucket`, the
+   buckets of a Ceph Object Gateway, unless an operator registered the pair
+   before. The reconciliation sync of a cloud books them once its entry sets
+   `include_rgw`, as
+   [meter object storage](/how-to/openstack/meter-object-storage) shows.
 
 2. Point the engine at its own database and apply the engine chain:
 
@@ -496,6 +503,7 @@ says the rows are gone. The dump taken first is what they come back from.
    cronjob.batch/tally-engine patched
    deployment.apps/reporting-api scaled
    pod/reporting-api-7d9f4c8b5c-2xk9v condition met
+   rolled back migration 22
    rolled back migration 21
    rolled back migration 20
    rolled back migration 19
@@ -520,6 +528,7 @@ says the rows are gone. The dump taken first is what they come back from.
    applied migration 19
    applied migration 20
    applied migration 21
+   applied migration 22
    deployment.apps/reporting-api scaled
    cronjob.batch/tally-engine patched
    ```
@@ -579,8 +588,9 @@ says the rows are gone. The dump taken first is what they come back from.
    `migrations/reporting/0019_seed_share_type.sql` does the same for the size
    schema of `openstack/share`: it deletes the seeded document, keeps one an
    operator registered or edited, and the `migrate` after it seeds it again. So
-   does the down of `migrations/reporting/0021_seed_baremetal_server_type.sql`
-   for `openstack/baremetal_server`.
+   do the downs of `migrations/reporting/0021_seed_baremetal_server_type.sql`
+   for `openstack/baremetal_server` and of
+   `migrations/reporting/0022_seed_bucket_type.sql` for `openstack/bucket`.
 
    The down of `migrations/reporting/0014_current_resources_state_since.sql`
    drops `state_since` and the trigger that keeps it from going stale. The
@@ -625,7 +635,7 @@ says the rows are gone. The dump taken first is what they come back from.
 
    The `migrate-status` check refuses a chain that is not at its head, because
    a rerun of a block that stopped would lose the names and the rules. Each down
-   commits on its own, so a down of reporting migration 10 that aborts leaves 21
+   commits on its own, so a down of reporting migration 10 that aborts leaves 22
    to 11 rolled back, and `migrate-down-to` reports a `partial migration error`
    without a `rolled back migration` line. `names-and-rules.dump` is then the
    only copy of the names and the rules, and a rerun would write both dumps over
@@ -726,8 +736,8 @@ depend on it: the engine reads the events.
    ```
 
    ```text
-   migration 20 applied
    migration 21 applied
+   migration 22 applied
    migration 1 applied
    migration 2 applied
    migration 3 applied

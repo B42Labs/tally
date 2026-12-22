@@ -63,10 +63,10 @@ secretGenerator:
     literals:
       - delete-auth-key=tally-dev-vm-delete-key
   # How the Reporting API authenticates against the cloud it reconciles. The file
-  # carries a cloud password, so it is generated here rather than into the
-  # ConfigMap the rest of the reconciliation config goes to: a ConfigMap is
-  # readable by everything the built-in view role is bound to, and the drill of
-  # another cloud edits this file in place.
+  # carries a cloud password and the key pair of its object gateway, so it is
+  # generated here rather than into the ConfigMap the rest of the reconciliation
+  # config goes to: a ConfigMap is readable by everything the built-in view role
+  # is bound to, and the drill of another cloud edits this file in place.
   - name: tally-reconciliation-auth
     files:
       - reconciliation/clouds.yaml

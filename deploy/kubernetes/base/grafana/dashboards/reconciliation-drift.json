@@ -1,7 +1,7 @@
 {
   "uid": "tally-reconciliation-drift",
   "title": "Tally / Reconciliation Drift",
-  "description": "What reconciliation changed against the cloud's own inventory. Anything but an updated or refreshed resource means the event stream and the cloud had drifted apart.",
+  "description": "What reconciliation changed against the cloud's own inventory. Anything but an updated or refreshed resource means the event stream and the cloud had drifted apart, unless it is a bucket, which no event announces.",
   "tags": ["tally"],
   "editable": true,
   "schemaVersion": 39,
@@ -223,7 +223,7 @@
           "showLineNumbers": false,
           "showMiniMap": false
         },
-        "content": "Non-zero `created`/`deleted` here = collectors missed events → investigate before period finalization\n\nA `refreshed` count is a change no notification announces, such as the listener and pool counts of load balancers or a changed application tag; it is no missed event, and `TallyReconciliationDriftHigh` leaves it out. A count that stays steady can mean that the collector and the clouds file name two different application keys.\n"
+        "content": "Non-zero `created`/`deleted` here = collectors missed events → investigate before period finalization\n\nBuckets are the exception: no notification announces one, so every bucket that is created or deleted counts here.\n\nA `refreshed` count is a change no notification announces, such as the listener and pool counts of load balancers, the volume of a bucket or a changed application tag; it is no missed event, and `TallyReconciliationDriftHigh` leaves it out. A count that stays steady can mean that the collector and the clouds file name two different application keys.\n"
       }
     }
   ]

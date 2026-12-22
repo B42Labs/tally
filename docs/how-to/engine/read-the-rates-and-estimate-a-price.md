@@ -61,7 +61,7 @@ over the same month.
    ```
 
    ```json
-   {"pricing_version":"2026-03","currency":"EUR","period_from":"2026-03-01T00:00:00Z","period_to":"2026-04-01T00:00:00Z","resource_types":12}
+   {"pricing_version":"2026-03","currency":"EUR","period_from":"2026-03-01T00:00:00Z","period_to":"2026-04-01T00:00:00Z","resource_types":13}
    ```
 
    `at` names an instant, and the answer is the model of the UTC calendar month

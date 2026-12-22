@@ -213,6 +213,10 @@ replaces the add-on and the deploy steps.
    servers through ironic, once the pricing model prices the names of their
    flavors and nova shows the extra specs of a flavor to the credential, as
    [meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) shows.
+   Add `include_rgw: true` when the object storage of the cloud is a Ceph Object
+   Gateway, once the pricing model prices `bucket` and the entry in
+   `secrets/clouds.yaml` carries `rgw_admin`, as
+   [meter object storage](/how-to/openstack/meter-object-storage) shows.
    Another setting, `application_key`, belongs to a deployment that sets
    `TALLY_OSC_APPLICATION_KEY` and has to name the same metadata key. Leave the
    line out otherwise: an empty value fails every sync.
@@ -397,6 +401,7 @@ replaces the add-on and the deploy steps.
    [pod/tally-migrate-twtkd/reporting] applied migration 19
    [pod/tally-migrate-twtkd/reporting] applied migration 20
    [pod/tally-migrate-twtkd/reporting] applied migration 21
+   [pod/tally-migrate-twtkd/reporting] applied migration 22
    [pod/tally-migrate-twtkd/engine] applied migration 1
    [pod/tally-migrate-twtkd/engine] applied migration 2
    [pod/tally-migrate-twtkd/engine] applied migration 3

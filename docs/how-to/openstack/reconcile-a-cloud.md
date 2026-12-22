@@ -132,6 +132,9 @@ password, called `os-prod-eu1-password` in the steps.
    decides, and the stock policy shows them to the `admin` role. Without them, a
    run ends `failed` and observes no server
    ([meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers#let-the-sync-read-the-extra-specs)).
+   A cloud whose entry sets `include_rgw` needs no rule for it either, because a
+   run reads the object gateway with a key pair of its own
+   ([meter object storage](/how-to/openstack/meter-object-storage)).
 
    Keystone cannot change the rules of an existing credential. A credential
    created without the `types` rule ends every run `failed` on the volume type
@@ -168,8 +171,9 @@ password, called `os-prod-eu1-password` in the steps.
    ```
 
    The entry names no user, no password and no project, because the credential
-   carries its project. The `os-prod-eu1-password` entry stays on your machine
-   and never reaches the Secret.
+   carries its project. Keep the `rgw_admin` of an entry that has one: a cloud
+   that sets `include_rgw` reads its buckets with it. The `os-prod-eu1-password`
+   entry stays on your machine and never reaches the Secret.
 
 Continue with the sections below, using the new `os-prod-eu1` entry.
 
@@ -270,13 +274,16 @@ shows.
 
    [`cloud`, `platform`, `adapter` and `adapter_config`](/reference/configuration/clouds-file#entries)
    are the members of an entry, and
-   [`os_cloud`, `include_octavia`, `include_manila`, `include_baremetal` and `application_key`](/reference/configuration/clouds-file#the-openstack-adapter)
-   are the five settings this adapter takes. `include_manila` belongs to a
+   [`os_cloud`, `include_octavia`, `include_manila`, `include_baremetal`, `include_rgw` and `application_key`](/reference/configuration/clouds-file#the-openstack-adapter)
+   are the six settings this adapter takes. `include_manila` belongs to a
    cloud that runs manila, and has a run list its file shares.
    `include_baremetal` belongs to a cloud that runs bare-metal servers through
    ironic, and has a run observe them as `baremetal_server`, as
    [meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers)
-   shows. Parsing is strict: a key the adapter does not know is refused with
+   shows. `include_rgw` belongs to a cloud whose object storage is a Ceph Object
+   Gateway, and has a run list its buckets, as
+   [meter object storage](/how-to/openstack/meter-object-storage) shows. Parsing
+   is strict: a key the adapter does not know is refused with
    the key named. `application_key` names the metadata key whose value an
    instance or a volume is billed under, and has to be the one the collector is
    set to, as
@@ -440,10 +447,10 @@ instant its caller picked.
    above zero for the same cloud points at a resource stuck in transition.
 
    `refreshed` counts the updates that changed only what no notification
-   carries, the listener and pool counts of a load balancer or the name of an
-   image for example, that added the image of an instance an older collector
-   did not book, or that changed only the application of an instance or a
-   volume. `updated` counts every other update
+   carries, the listener and pool counts of a load balancer, the name of an image
+   or the volume of a bucket for example, that added the image of an instance an
+   older collector did not book, or that changed only the application of an
+   instance or a volume. `updated` counts every other update
    ([what a run counts as refreshed](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed)).
    A row an earlier release wrote carries no `refreshed`.
 
@@ -599,7 +606,10 @@ raise it.
    ```
 
    A run that ended on the budget is `failed`, took about the budget, and
-   carries `context deadline exceeded` in its errors.
+   carries `context deadline exceeded` in its errors. The bucket listing sends one
+   request per bucket and ends after half of the time the run has left, so it
+   carries the same words behind `enumerating bucket: ` in a run that took less
+   than the budget. A longer budget helps there as well.
 
 2. Set the budget and restart:
 

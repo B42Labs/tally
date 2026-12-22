@@ -80,7 +80,9 @@ was never missed.
 | The application differs, alone or beside such members, because a user changed the tag it is read from | The same, counted as `refreshed` too |
 
 A correction of the last two kinds delivers a value rather than making up for a
-lost event. Only a sync sees the size members no event carries. A member an older
+lost event. Only a sync sees the size members no event carries. The bucket of an
+object gateway reaches Tally through the sync alone, so its create and its delete
+make up for no lost event either. A member an older
 collector did not book is missing from the sizes its events carry, and the first
 sync after an upgrade books it. The application is in the events of an instance or
 a volume, but no notification the collector books announces a changed tag, so the
@@ -117,6 +119,9 @@ only over the types that finished. A type that legitimately holds nothing is
 still a type that finished, so the pass works from the positive set of types
 that enumerated rather than from the set of failures
 ([`internal/reporting/reconciliation`](https://github.com/B42Labs/tally/blob/main/internal/reporting/reconciliation/reconciliation.go)).
+An adapter whose platform can end a listing early without an error asks it for
+each resource the listing left out first, and the pass books no delete of a type
+where one of them is not confirmed as gone.
 
 Where a platform can tell the sync when something was deleted, the adapter asks.
 The OpenStack adapter lists nova's deleted servers for the window a run is

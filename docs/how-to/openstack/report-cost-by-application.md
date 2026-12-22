@@ -240,7 +240,9 @@ configuration, and the two have to name the same one.
   `untagged`.
 - Two different keys in the two places make events and syncs overwrite each
   other, and every overwrite splits the usage. It shows as a `refreshed` count
-  that stays above zero from run to run on a cloud whose tags nobody changes.
+  that stays above zero from run to run on a cloud whose tags nobody changes. On
+  a cloud that sets `include_rgw`, the volumes of the buckets
+  [count there too](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed).
   Set the same key in both places to end it.
 - An event that arrives after the month was finalized can move usage from one
   application to another, which
