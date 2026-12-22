@@ -395,6 +395,30 @@ func (s *Syncer) Sync(ctx context.Context, cloud string, at *time.Time) (Result,
 		return abort(fmt.Errorf("loading the projection of %s: %w", cloud, err))
 	}
 
+	if checker, ok := adapter.(AbsenceChecker); ok {
+		asked := false
+		for _, resourceType := range types {
+			ids := unobserved(resourceType, rows, observed)
+			if !enumerated[resourceType] || len(ids) == 0 {
+				continue
+			}
+			asked = true
+			if err := checker.CheckAbsent(ctx, entry.AdapterConfig, resourceType, ids); err != nil {
+				recordError(&stats,
+					fmt.Sprintf("confirming the absent %s resources of %s: %v", resourceType, cloud, err))
+				// False rather than taken out: the adapter still lists the type.
+				enumerated[resourceType] = false
+			}
+		}
+		// The platform may have taken its time to answer, and the settle window can
+		// only defer a resource whose event diff sees.
+		if asked {
+			if rows, err = q.ListCurrentResourcesByCloud(ctx, cloud); err != nil {
+				return abort(fmt.Errorf("loading the projection of %s: %w", cloud, err))
+			}
+		}
+	}
+
 	corrected, err := diff(runID, entry, observed, rows, enumerated, ruled, now, runAt, s.settle)
 	if err != nil {
 		return abort(err)
@@ -1072,8 +1096,9 @@ type corrections struct {
 // what it no longer holds.
 //
 // enumerated names the resource types the adapter lists, and holds true for the
-// ones the run reached the end of. A row of any other type is left alone, however
-// absent it was from the observation.
+// ones the run reached the end of and whose absences, where the adapter checks
+// them, it confirmed. A row of any other type is left alone, however absent it
+// was from the observation.
 //
 // ruled says that the type rules of the cloud are the ones of this run. Without
 // them the pipeline cannot send a collector's event after a resource that changed
@@ -1298,6 +1323,25 @@ func diff(runID string, entry CloudConfig, observed map[resourceKey]ObservedReso
 			syntheticEvent(runID, entry, key, kindDelete, correctedAt(now().UTC(), row), row.ProjectID))
 	}
 	return corrections{events: events, leaving: leaving, refreshes: refreshes, deferred: deferred}, nil
+}
+
+// unobserved names the resources of resourceType that rows holds live and the
+// observation does not name, in ascending order. A resource the adapter reported
+// as deleted is named.
+func unobserved(resourceType string, rows []sqlcgen.ListCurrentResourcesByCloudRow,
+	observed map[resourceKey]ObservedResource,
+) []string {
+	var ids []string
+	for _, row := range rows {
+		if row.ResourceType != resourceType || row.State == stateDeleted {
+			continue
+		}
+		if _, seen := observed[resourceKey{ResourceType: resourceType, ResourceID: row.ResourceID}]; !seen {
+			ids = append(ids, row.ResourceID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // leaves is the live row a resource observed under key moves away from: one of
