@@ -168,9 +168,10 @@ func TestResourceTypesOverHTTP(t *testing.T) {
 			pairs = append(pairs, entry.Platform+":"+entry.ResourceType)
 		}
 		want := []string{
-			"openstack:baremetal_server", "openstack:floating_ip", "openstack:image",
-			"openstack:instance", "openstack:loadbalancer", "openstack:share",
-			"openstack:volume", "openstack:volume_backup", "openstack:volume_snapshot",
+			"openstack:baremetal_server", "openstack:bucket", "openstack:floating_ip",
+			"openstack:image", "openstack:instance", "openstack:loadbalancer",
+			"openstack:share", "openstack:volume", "openstack:volume_backup",
+			"openstack:volume_snapshot",
 		}
 		if !slices.Equal(pairs, want) {
 			t.Errorf("listed openstack pairs = %v, want the seeded %v", pairs, want)

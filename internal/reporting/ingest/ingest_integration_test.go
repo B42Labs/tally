@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1710,6 +1711,55 @@ func TestIngestHoldsBareMetalSizesToTheSeededSchema(t *testing.T) {
 			t.Errorf("rejected reason = %q, want it to name type", got.Reason)
 		}
 		assertDeadLettered(t, db, got.Reason, items[i+1])
+	}
+}
+
+// TestIngestHoldsBucketSizesToTheSeededSchema holds the strict pipeline to the
+// size schema migration 0022 seeds. A bucket has to say how much it stores, and
+// an empty one stores 0. A size the schema accepts is stored and folded as it
+// was sent, under the id the gateway names the bucket by, <tenant>/<bucket>.
+func TestIngestHoldsBucketSizesToTheSeededSchema(t *testing.T) {
+	db := storetest.NewDB(t)
+	strict := ingest.New(registry.New(), true, nil, nil)
+	const cloud = "os-ingest-buckets"
+
+	create := func(id string, size map[string]any) event.Event {
+		res := resource{cloud: cloud, resourceType: "bucket", id: id}
+		return res.event(id+"-create", "sync.create", createTime, payloadOf("active", size))
+	}
+	accepted := []event.Event{
+		create(projectA+"/empty", map[string]any{"size_gb": 0.0}),
+		create(projectA+"/assets", map[string]any{"size_gb": 12.25}),
+	}
+	refused := []event.Event{
+		create(projectA+"/sizeless", map[string]any{}),
+		create(projectA+"/negative", map[string]any{"size_gb": -1.0}),
+		create(projectA+"/quoted", map[string]any{"size_gb": "1"}),
+	}
+
+	var items []json.RawMessage
+	for _, sent := range slices.Concat(accepted, refused) {
+		items = append(items, item(t, sent))
+	}
+	out := batch(t, db, strict, items, event.SourceReconciliation, nil)
+
+	if out.Accepted != len(accepted) || len(out.Rejected) != len(refused) {
+		t.Fatalf("Ingest() = %+v, want %d accepted and %d refused", out, len(accepted), len(refused))
+	}
+	for _, sent := range accepted {
+		assertStoredAsSent(t, db, sent)
+		key := projection.Key{Cloud: cloud, ResourceType: sent.ResourceType, ResourceID: sent.ResourceID}
+		if got := projectedSize(t, db, key); !reflect.DeepEqual(got, sent.Payload.Size) {
+			t.Errorf("projection size of %s = %v, want %v as it was sent", sent.ResourceID, got, sent.Payload.Size)
+		}
+	}
+	for i, sent := range refused {
+		got, index := out.Rejected[i], len(accepted)+i
+		assertRejected(t, got, index, sent.EventID, "size_schema: ")
+		if !strings.Contains(got.Reason, "size_gb") {
+			t.Errorf("rejected reason = %q, want it to name size_gb", got.Reason)
+		}
+		assertDeadLettered(t, db, got.Reason, items[index])
 	}
 }
 
