@@ -2,7 +2,8 @@
 #
 # The credentials are the simulator's fixed dev pair: it accepts exactly this
 # user and password, and a drawn password would be one nobody could write into
-# a clouds.yaml either.
+# a clouds.yaml either. The key pair under rgw_admin is fixed for the same
+# reason. The sync signs its requests to the simulated object gateway with it.
 #
 # A pod in the kind node reaches the simulator of the compose stack as
 # tally-openstack-simulator, its alias on the kind network, on its container
@@ -17,3 +18,7 @@ clouds:
       user_domain_name: Default
     region_name: RegionOne
     interface: public
+    rgw_admin:
+      endpoint: http://tally-openstack-simulator:8080/rgw/admin
+      access_key: tally-sync-gateway
+      secret_key: tally-dev-sync-gateway-secret

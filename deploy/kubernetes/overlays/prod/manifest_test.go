@@ -750,8 +750,14 @@ func checkCloudsExample(t *testing.T, example string) {
 	if len(clouds.Clouds) != 1 {
 		t.Errorf("%s carries %d entries under clouds, want one, the entry os_cloud in %s names", example, len(clouds.Clouds), cloudsConfigFile)
 	}
-	if !regexp.MustCompile(`<[a-z-]+>`).Match(raw) {
+	placeholder := regexp.MustCompile(`<[a-z-]+>`)
+	if !placeholder.Match(raw) {
 		t.Errorf("%s carries no <...> placeholder, so make prod-up cannot tell a copy that was never filled in", example)
+	}
+	for line := range strings.Lines(string(raw)) {
+		if strings.HasPrefix(line, "#") && placeholder.MatchString(line) {
+			t.Errorf("%s carries a placeholder in the comment %q, which make prod-up refuses in a copy whose values are all filled in", example, line)
+		}
 	}
 }
 
@@ -860,6 +866,14 @@ func TestTheCloudsConfigShipsEmptyAndAsTheMakefileReadsIt(t *testing.T) {
 	for _, want := range []string{"  - cloud:", "      os_cloud:"} {
 		if !slices.Contains(lines, want) {
 			t.Errorf("%s carries no line %q, which is the line make prod-up reads once the operator has filled it", cloudsConfigFile, want)
+		}
+	}
+
+	// A Reporting API of an earlier release refuses include_rgw and fails every
+	// sync, so a file that sets it would break a rollback.
+	for _, line := range lines {
+		if strings.Contains(line, "include_rgw") && !strings.HasPrefix(line, "#") {
+			t.Errorf("%s ships the line %q, want include_rgw in its comments alone", cloudsConfigFile, line)
 		}
 	}
 }

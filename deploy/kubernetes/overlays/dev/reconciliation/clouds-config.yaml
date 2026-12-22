@@ -17,6 +17,10 @@ clouds:
       # The simulator serves the extra specs of its flavors, so a sync tells the
       # bare-metal servers of the month from its instances.
       include_baremetal: true
+      # The simulator serves the admin API of an object gateway, so a sync books
+      # the buckets of the month, which no notification announces. The gateway
+      # and its keys are the rgw_admin of the entry in clouds.yaml.
+      include_rgw: true
     # The simulator serves the routers and ports of the month, so every sync
     # stores the addresses and routers the network usage report reads.
     observe_network: true

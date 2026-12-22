@@ -85,12 +85,14 @@ const (
 	simulatedCloud  = "os-sim"
 
 	// The compose stack that gives the simulator its alias, the network and the
-	// service that carry it, and the clouds.yaml the Reporting API authenticates
-	// against the simulated cloud with.
+	// service that carry it, the clouds.yaml the Reporting API authenticates
+	// against the simulated cloud with, and the file that says what a sync of
+	// that cloud lists.
 	composeFile      = "../../../compose/compose.yaml"
 	kindNetwork      = "kind"
 	simulatorService = "simulator"
 	cloudsFile       = "reconciliation/clouds.yaml"
+	cloudsConfigFile = "reconciliation/clouds-config.yaml"
 
 	// The generated ConfigMaps, by their unsuffixed names, and the CronJob the
 	// last one is mounted into, which carries a container of the same name.
@@ -405,6 +407,8 @@ func TestSimulatorAddressIsTheComposeAlias(t *testing.T) {
 	// its container. Any other name is one no pod resolves, and any other port
 	// is one nothing listens on: the job stays down and every sync fails to
 	// authenticate, which is what a dev cluster shows between two drills too.
+	// The object gateway is the simulator as well, and no catalog corrects its
+	// endpoint: a wrong one fails the buckets of every sync.
 	var stack struct {
 		Services map[string]struct {
 			Environment map[string]string `yaml:"environment"`
@@ -433,12 +437,38 @@ func TestSimulatorAddressIsTheComposeAlias(t *testing.T) {
 			Auth struct {
 				AuthURL string `yaml:"auth_url"`
 			} `yaml:"auth"`
+			RGWAdmin struct {
+				Endpoint string `yaml:"endpoint"`
+			} `yaml:"rgw_admin"`
 		} `yaml:"clouds"`
 	}
 	decodeFile(t, cloudsFile, &clouds)
 	if got, want := clouds.Clouds[simulatedCloud].Auth.AuthURL, "http://"+simulatorTarget+"/v3"; got != want {
 		t.Errorf("%s authenticates %s at %q, want %q, the simulator's identity endpoint at the address the job scrapes",
 			cloudsFile, simulatedCloud, got, want)
+	}
+	if got, want := clouds.Clouds[simulatedCloud].RGWAdmin.Endpoint, "http://"+simulatorTarget+"/rgw/admin"; got != want {
+		t.Errorf("%s reads the buckets of %s at %q, want %q, the simulator's object gateway at the address the job scrapes",
+			cloudsFile, simulatedCloud, got, want)
+	}
+}
+
+func TestTheSimulatedCloudReconcilesItsBuckets(t *testing.T) {
+	// No notification announces a bucket, so the setting is all that brings the
+	// buckets of the simulated month into the dev cluster.
+	var config struct {
+		Clouds []struct {
+			Cloud         string         `yaml:"cloud"`
+			AdapterConfig map[string]any `yaml:"adapter_config"`
+		} `yaml:"clouds"`
+	}
+	decodeFile(t, cloudsConfigFile, &config)
+
+	if len(config.Clouds) != 1 || config.Clouds[0].Cloud != simulatedCloud {
+		t.Fatalf("%s names the clouds %+v, want %s alone", cloudsConfigFile, config.Clouds, simulatedCloud)
+	}
+	if got := config.Clouds[0].AdapterConfig["include_rgw"]; got != true {
+		t.Errorf("%s sets include_rgw of %s to %v, want true", cloudsConfigFile, simulatedCloud, got)
 	}
 }
 
