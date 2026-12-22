@@ -111,9 +111,10 @@ new one, which is what
 [metering separated from rating](/explanation/metering-separated-from-rating)
 calls a split.
 
-The OpenStack rows below are what a collector produces today. The rows marked
-"(Phase 4 design)" are designs: no collector produces those events, and they are
-listed to show that the shape holds across platforms.
+The OpenStack rows below are what Tally books today: a `bucket` from a
+reconciliation sync alone, and every other type from the events of a collector.
+The rows marked "(Phase 4 design)" are designs: no collector produces those
+events, and they are listed to show that the shape holds across platforms.
 
 | Resource type | Platform | `size` example | Billable change events |
 | --- | --- | --- | --- |
@@ -126,6 +127,7 @@ listed to show that the shape holds across platforms.
 | `volume_backup` | OpenStack | `{"size_gb": 100, "type": "incremental"}` | create and delete only |
 | `share` | OpenStack | `{"size_gb": 100, "type": "default"}` | create, extend, shrink and delete |
 | `baremetal_server` | OpenStack | `{"vcpus": 64, "ram_gb": 512, "disk_gb": 960, "flavor": "bm1.gpu", "type": "bm1.gpu"}` | power on and off; reconciliation tells it from an `instance` |
+| `bucket` | OpenStack | `{"size_gb": 100}` | the volume it stores; a change of it alone is booked at most once per UTC day |
 | `server` | Hetzner (Phase 4 design) | `{"vcpus": 4, "ram_gb": 16, "disk_gb": 80, "server_type": "cx41"}` | upgrade and downgrade, power on and off |
 | `server` | STACKIT (Phase 4 design) | `{"vcpus": 8, "ram_gb": 32, "disk_gb": 160, "machine_type": "c1.8"}` | resize, power on and off |
 | `server` | IONOS (Phase 4 design) | `{"cores": 4, "ram_gb": 16, "type": "ENTERPRISE"}` | resize, power on and off |

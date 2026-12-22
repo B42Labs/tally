@@ -65,6 +65,7 @@
             { "text": "Meter volume backups and snapshots", "link": "/how-to/openstack/meter-volume-backups-and-snapshots" },
             { "text": "Meter file shares", "link": "/how-to/openstack/meter-file-shares" },
             { "text": "Meter bare-metal servers", "link": "/how-to/openstack/meter-bare-metal-servers" },
+            { "text": "Meter object storage", "link": "/how-to/openstack/meter-object-storage" },
             { "text": "Report cost by application", "link": "/how-to/openstack/report-cost-by-application" }
           ]
         },

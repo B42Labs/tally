@@ -62,6 +62,9 @@ Tally sit together.
 - [Meter bare-metal servers](/how-to/openstack/meter-bare-metal-servers) prices
   the servers ironic runs by the name of their flavor, and has a sync move them
   from the resource type `instance` to `baremetal_server`.
+- [Meter object storage](/how-to/openstack/meter-object-storage) gives the sync a
+  read-only user of the Ceph Object Gateway, has it book every bucket under the
+  project that owns it, and prices the stored volume.
 - [Report cost by application](/how-to/openstack/report-cost-by-application)
   names the metadata key that carries the application of an instance or a
   volume, and reads the cost of every project per application.

@@ -145,7 +145,7 @@ The synthetic events a reconciliation run emits are typed `sync.create`,
 
 `payload.size` is validated against the JSON Schema the resource type registry
 holds for the pair `(platform, resource_type)`, whenever the payload carries a
-size. Nine pairs ride the migration chain, so every database the chain reaches
+size. Ten pairs ride the migration chain, so every database the chain reaches
 knows them without an operator registering anything: four in
 [`migrations/reporting/0002_seed_resource_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0002_seed_resource_types.sql),
 the load balancer in
@@ -154,8 +154,10 @@ the snapshots and the backups of a volume in
 [`migrations/reporting/0013_seed_volume_copy_types.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0013_seed_volume_copy_types.sql),
 the file share in
 [`migrations/reporting/0019_seed_share_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0019_seed_share_type.sql),
-and the bare-metal server in
-[`migrations/reporting/0021_seed_baremetal_server_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0021_seed_baremetal_server_type.sql).
+the bare-metal server in
+[`migrations/reporting/0021_seed_baremetal_server_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0021_seed_baremetal_server_type.sql),
+and the bucket in
+[`migrations/reporting/0022_seed_bucket_type.sql`](https://github.com/B42Labs/tally/blob/main/migrations/reporting/0022_seed_bucket_type.sql).
 
 | Resource type | Required members | Optional members |
 | --- | --- | --- |
@@ -168,8 +170,9 @@ and the bare-metal server in
 | `volume_backup` | `size_gb`, `type` | none |
 | `share` | `size_gb` | `type` |
 | `baremetal_server` | `type` | `vcpus`, `ram_gb`, `disk_gb`, `flavor`, `image_id` |
+| `bucket` | `size_gb` | none |
 
-All nine are registered under the platform `openstack`, and all nine admit
+All ten are registered under the platform `openstack`, and all ten admit
 further members, so a size that carries more than the schema names is accepted.
 The optional members are the ones the schemas do not require and the OpenStack
 side books when it can read them, each a non-empty string but for the three
@@ -181,9 +184,11 @@ off the server or off its root volume. `name` is the name of an image, and
 `type` is the name of a share's share type, which a manila before 2023.2 does
 not announce. The size of a bare-metal server is the size of an instance and
 `type`, the name of its flavor. The schema requires `type` alone, because that
-is the member such a server is priced by. The [notification
+is the member such a server is priced by. The `size_gb` of a bucket is the volume
+it stores, and 0 for an empty one. The [notification
 mapping](/reference/formats/notification-mapping#size-builders)
-states where the collector reads each of them, and
+states where the collector reads each of them, apart from the bucket, which no
+notification names, and
 [how reconciliation observes a cloud](/explanation/how-reconciliation-observes-a-cloud)
 where a sync does.
 

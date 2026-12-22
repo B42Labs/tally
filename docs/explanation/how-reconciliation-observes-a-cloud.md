@@ -25,8 +25,9 @@ recorded in `sync_runs`.
 
 Every run enumerates the instances, the volumes, the volume snapshots, the
 volume backups, the floating IP addresses, and the images of all projects of the
-cloud, its load balancers where `include_octavia` is set, and its file shares
-where `include_manila` is set. Where `include_baremetal` is set, it observes the
+cloud, its load balancers where `include_octavia` is set, its file shares where
+`include_manila` is set, and the buckets of its object storage where
+`include_rgw` is set. Where `include_baremetal` is set, it observes the
 bare-metal servers among nova's servers under a type of their own. It also asks
 nova for the servers it destroyed since the last completed run, which is the one
 listing that dates a missed delete at the instant the platform performed it. The
@@ -73,6 +74,31 @@ answers an unlimited listing whole, and paging by offset would let a share
 deleted between two pages shift the next one and leave a share out of a
 listing the missed-delete pass takes for complete.
 
+A bucket is read from the admin API of the Ceph Object Gateway. The gateway is
+in no Keystone catalog and publishes nothing on the bus, so a sync is the only
+source of a bucket. One request answers the names of all buckets. One more per
+bucket, eight at a time, answers its owner and its `usage`. The bucket is
+observed as `active`, with a `size_gb` that adds up the `size` of every category
+of the usage, noncurrent versions included, in GiB at four decimal places. That
+`size` is the logical one. The gateway also reports what the objects take after
+rounding to the allocation unit and after compression, but both depend on how
+the cluster is set up and not on what the project stored.
+
+The id of a bucket is the name the gateway lists it under, `<tenant>/<bucket>`,
+or `<bucket>` for one without a tenant. The gateway writes the owner as
+`<project>$<project>` where `rgw_keystone_implicit_tenants` is on and as
+`<project>` where it is off
+([multitenancy](https://github.com/ceph/ceph/blob/e00766e80daaed3bf8722531dad198cf400a8b36/doc/radosgw/multitenancy.rst)),
+and a run reads the project out of both. Any other owner, such as a gateway user
+Keystone does not know, stays as it is, and the usage is billed under that name.
+
+The gateway can also answer all buckets with their stats in one request. A run
+does not send it, because that answer drops a bucket whose stats the gateway
+cannot read and is a 200 all the same
+([the loop](https://github.com/ceph/ceph/blob/e00766e80daaed3bf8722531dad198cf400a8b36/src/rgw/driver/rados/rgw_bucket.cc#L1896-L1918)).
+A bucket no run has booked yet would go unnoticed, and the run would still
+complete.
+
 After the listings, a run reads cinder's volume types, the private ones
 included, and stores each type's id with its name in the `size_names` table.
 Cinder's notifications carry a volume's type by id while its volume listing
@@ -85,9 +111,10 @@ sends no probe of its own: the listings before it already proved the scope.
 The adapter is compiled into `tally-reporting` and runs inside it. It has no
 process, image, or port of its own. What a deployment provides is a clouds.yaml
 the Reporting API pod can read, an account in it that may list every project's
-resources, and something that calls the sync endpoint on a schedule. That the
-reconciliation credentials sit next to the deployment configuration rather than
-in the API's database is decision D6 of
+resources, the key pair of a gateway user in it where `include_rgw` is set, and
+something that calls the sync endpoint on a schedule. That the reconciliation
+credentials sit next to the deployment configuration rather than in the API's
+database is decision D6 of
 [the Phase 1 roadmap](https://github.com/B42Labs/tally/blob/main/roadmap/01-phase-1-core-platform-openstack.md).
 
 ## How a run tells a bare-metal server from an instance
@@ -164,6 +191,13 @@ for a `secure.yaml` on its own, so the working directory outranks the Secret
 there as well. `/etc/openstack/` is the directory a Kubernetes Secret volume
 mounts at. A deployment with the file in none of those places fails every sync
 of every OpenStack cloud, with the locations it searched named in the error.
+
+The entry of a cloud that sets `include_rgw` has one member that only Tally
+reads, `rgw_admin`, with the address and the key pair of the gateway. gophercloud
+ignores a member it does not know. The adapter reads this one from the file
+`OS_CLIENT_CONFIG_FILE` names and from the `secure.yaml` beside it, value by
+value, and searches no other location. Without the variable, the buckets fail on
+every run.
 
 Two OpenStack variables of the pod's environment still reach the parse:
 `OS_REGION_NAME` overrides the entry's `region_name`, and `OS_INTERFACE`
@@ -321,9 +355,9 @@ goes to keystone with the credential's secret, before a token exists that a rule
 could apply to.
 
 The role behind the credential is still `admin`, which is why the probe passes
-and all eight listings are complete. The restriction is on the credential: it
-cannot write, and keystone does not let it create further credentials unless it
-was created `--unrestricted`
+and all eight listings it is used for are complete. The restriction is on the
+credential: it cannot write, and keystone does not let it create further
+credentials unless it was created `--unrestricted`
 ([restricted credentials](https://github.com/openstack/keystone/blob/537e65b2b1d4b8e0fe1faa09c8f882a6b2899b21/doc/source/user/application_credentials.rst?plain=1#L144-L153)).
 The account's password is not restricted by any of it, so it stays out of the
 Secret.
@@ -373,6 +407,18 @@ every share's export locations
 which a run never reads, because it asks for 2.69. A credential of a cloud
 whose entry sets `include_manila` therefore tells whoever holds it where every
 project's shares are exported.
+
+The buckets take a credential of their own, and the access rules above do not
+reach it. A run signs each request to the gateway with the key pair of a gateway
+user, by AWS Signature Version 4, and never sends the gateway its Keystone
+token. What the key pair can do is decided by the capabilities of that user.
+`buckets=read` admits both requests of a run and no write. `metadata=read` and
+`users=read` would let whoever holds the key pair read the secret keys of other
+gateway users
+([the metadata operations](https://github.com/ceph/ceph/blob/e00766e80daaed3bf8722531dad198cf400a8b36/src/rgw/rgw_rest_metadata.h#L33-L43)),
+and a run needs neither. The gateway answers a user without the capability 403,
+which costs the run its buckets. It never narrows the listing to what the user
+owns.
 
 The steps are in
 [restrict the account to read requests](/how-to/openstack/reconcile-a-cloud#restrict-the-account-to-read-requests).
@@ -432,6 +478,15 @@ the type, and only a run that enumerates the type can end them. Migration
 `type` alone, and leaves a row an operator registered alone, the way migration 6
 does for the load balancer.
 
+`include_rgw` adds `bucket` to the enumerated types. It is off by default,
+because a cloud without a Ceph Object Gateway has nothing to answer the listing,
+and because the listing needs `rgw_admin` in the clouds.yaml entry. A cloud that
+switches it off again no longer enumerates the type. No run then ends a bucket
+the projection holds, and each of them is billed at its last volume. Migration
+`0022_seed_bucket_type.sql` registers the size schema, a `size_gb` of 0 or more,
+and leaves a row an operator registered alone, the way migration 6 does for the
+load balancer.
+
 Parsing is strict. A setting the adapter does not know is refused with the key
 named rather than ignored, so an operator who misspells `include_octavia` learns
 that instead of getting exactly the sync they did not ask for. A blank
@@ -447,7 +502,8 @@ mistake in one surfaces on the first sync run of that cloud. That run aborts
 before it observes anything: it leaves a `sync_runs` row at status `failed`
 whose `stats.errors` names the setting, and the endpoint answers 500. The reason
 is not in the response, because these errors carry platform detail. It is read
-back from the row instead.
+back from the row instead. The `rgw_admin` of a clouds.yaml entry is no adapter
+setting. One that is missing or incomplete costs the run its buckets alone.
 
 ## A synchronous, bounded run
 
@@ -473,6 +529,11 @@ The work that budget has to cover does not grow with the outage: the
 deleted-servers listing is the one part of a run bounded by how long the cloud
 has gone without a completed one, and it is clamped at 24 hours.
 
+The buckets are the one listing that sends a request per resource, so it takes
+longer the more of them a cloud holds. It runs last and ends after half of the
+time the run has left. An overrun costs the run its buckets, and the other half
+is left to book the corrections of the other types.
+
 ## A told instant
 
 A told instant is the run's one clock. It is read once and answered for the rest
@@ -483,7 +544,9 @@ are measured back from it rather than from the wall clock. The run's
 of this cloud opens its window: a told run whose row said `now()` would send the
 next one back to the wall clock. `completed_at` is not told. The row of a told
 run therefore carries a virtual `started_at` beside the wall instant the run
-finished at.
+finished at. The date a request to the object gateway is signed with is not told
+either, because the gateway refuses a request dated more than 15 minutes from
+its own clock.
 
 The instants told to the runs of one cloud must not go backwards, and nothing
 refuses one that does. The bound a run starts from is the newest `started_at` of
@@ -524,6 +587,17 @@ The reason lands in the run's `stats.errors`, naming the type it concerns
 The missed-delete pass leaves that type alone. Only a type the run reached the
 end of may conclude that a row it did not name is gone, so the volume rows of
 the projection keep the state they hold rather than being booked as deleted.
+
+Reaching the end is not enough for a bucket. The gateway answers its names page
+by page out of its own store, and when it cannot read the next page it ends the
+listing there and still answers 200
+([the loop](https://github.com/ceph/ceph/blob/e00766e80daaed3bf8722531dad198cf400a8b36/src/rgw/driver/rados/rgw_bucket.cc#L1900-L1922)).
+Before a run books a delete, it therefore asks the gateway for every bucket the
+projection holds live and the listing left out. One the gateway does not hold,
+or knows no usage of, is gone. One it still holds, or a request that fails, keeps
+the run from booking a delete of any bucket. The reason lands in `stats.errors`
+as `confirming the absent bucket resources of os-prod-eu1: ...`. This check takes
+at most half of the time the run has left, as the listing does.
 
 The run ends `failed`, whatever it corrected for the types that finished. Those
 corrections are kept: an enumeration failure is missing information, and the
@@ -605,6 +679,21 @@ failed. A manila that cannot speak microversion 2.69 refuses both listings,
 and a 401 refuses both too, which is two reasons in `stats.errors` for the one
 type, and costs the run its shares and nothing else.
 
+A gateway that refuses the listing of the names costs the run its buckets, and
+none is observed. A single bucket it cannot answer costs the type its
+completeness, once however many there are, as
+`enumerating bucket: reading 1 of 3 buckets failed, the first: ...`, and every
+bucket that was read is still observed. A 200 with an empty body is such a
+failure: the gateway sends the status before it reads the stats, so a bucket
+whose index it cannot read answers that way. A bucket deleted since the names
+were listed is answered `NoSuchBucket` and is left out.
+
+A bucket without `usage` has no index or belongs to another zonegroup, and the
+gateway knows no size of it. It is not observed, costs the run nothing else, and
+the run logs how many there were with the name of the first. A Ceph before
+19.2.5, 20.2.2 or 21.1.0 answers such a bucket with an empty body instead, which
+fails the type on every run.
+
 A volume type listing that fails costs no resource type its completeness,
 because the names describe no resource. The reason lands in `stats.errors` as
 `listing the size names of os-prod-eu1: listing the volume types: ...`. The run
@@ -660,6 +749,7 @@ these fields:
 | `image` | never | `updated_at`, else `created_at` |
 | `loadbalancer` | a `provisioning_status` that starts with `PENDING_` | `updated_at`, else `created_at` |
 | `share` | one of the eighteen share statuses below | `created_at`, because manila lists no `updated_at` |
+| `bucket` | never | not reported |
 
 Nova sets a task state for every operation in flight and clears it when the
 operation ends
@@ -739,14 +829,19 @@ deferred is in `stats.deferred` of its `sync_runs` row and in
 `tally_sync_resources_deferred_total{cloud, reason}`. Both count corrections a
 run did not book rather than distinct resources, so a resource deferred in five
 runs counts five times, and a count that stays above zero for one cloud points
-at a resource stuck in transition.
+at a resource stuck in transition. The volume of a bucket that a run leaves to
+the next day counts nowhere either
+([the daily volume of a bucket](#the-daily-volume-of-a-bucket)).
 
 A correction a later run books is dated the way any correction is: a create at
 the platform's creation instant, a reported delete at `terminated_at`, an update
 and a delete by absence at the poll of the run that books them. Cinder dates a
 backup at the instant it accepted the request, so a backup a sync finds is
 booked from its `created_at`, while the collector books one from its
-`backup.create.end`, the instant cinder finished it.
+`backup.create.end`, the instant cinder finished it. The create of a bucket is
+dated at the poll. The gateway reports when a bucket was created, but not what
+it stored since, so an earlier date would bill the volume of today into months
+that are closed.
 
 ## How a resource moves between two types
 
@@ -799,6 +894,22 @@ would open an `instance` row beside that one. The run that moves the last server
 deletes them. A moved server counts once under `created` and once under `deleted`
 of its run.
 
+## The daily volume of a bucket
+
+Nobody sets the size of a bucket. It moves with every upload and every delete,
+and at one sync every ten minutes a busy bucket would get up to 144 updates a
+day. Each of them would split its usage and be rounded on its own
+([what a split does to a total](/explanation/money-and-rounding#what-a-split-does-to-a-total)).
+A run therefore books a changed volume only on a UTC day that holds no event of
+the bucket yet. The first run that sees a change on a day books it, and that
+volume stands until a later day brings another one. A run that finds the volume
+unchanged books nothing, and leaves the day open for the next run.
+
+The rule covers the volume alone. A bucket that changed its owner is corrected
+at once, with the volume of that instant, however many corrections the day
+already holds. A volume a run leaves out is not wrong, only measured again on the
+next day, so it counts neither as a correction nor under `stats.deferred`.
+
 ## What a run counts as refreshed
 
 Some size members reach Tally through a sync alone. Octavia notifies on a load
@@ -809,8 +920,9 @@ booked, so a renamed image, or one whose `os_distro` or `os_version` changed,
 reaches Tally through a sync alone, and the adapter reports `name`, `os_distro`
 and `os_version` of every image the same way. No notification names the image
 of a server booted from a volume, so the adapter reports `image_id` of every
-such server the same way too. The volumes and the floating IP addresses report
-none.
+such server the same way too. No notification names a bucket at all, which makes
+its `size_gb` another such member. The volumes and the floating IP addresses
+report none.
 
 Other members reach Tally through the collector's events, but not through the
 events of an older collector. A collector up to v0.9.0 did not book `image_id`
@@ -858,7 +970,11 @@ A `refreshed` count that stays steady, sync after sync, is the sign of two
 different keys. The collector reads its key from `TALLY_OSC_APPLICATION_KEY` and
 the sync reads its own from the clouds file. Where the two differ, every event
 books the value under the one and the next sync puts back the value under the
-other, and the usage splits each time.
+other, and the usage splits each time. The volume of a bucket counts as
+`refreshed` too, at most once per UTC day, at the first sync that sees it
+changed. On a cloud with many buckets these syncs spread over the day, so there
+the count alone does not tell two keys apart. The `sync.update` events of an
+instance or a volume do, because its application changes back with each of them.
 
 The correction itself is the same `sync.update` either way, with the same id
 and the same payload. The difference lives in the run's tally alone: `refreshed`
@@ -869,9 +985,11 @@ balancer is in `pending_*` and as `recent` inside the settle window, and a
 deferred one is not counted as refreshed.
 
 `TallyReconciliationDriftHigh` sums every action but `refreshed`. A cloud whose
-load balancers gain and lose listeners, whose images are renamed, or whose users
-change the tags of their instances would otherwise fire it on routine work, and
-an alert that fires on routine work hides the drift it is there for.
+load balancers gain and lose listeners, whose images are renamed, whose buckets
+grow, or whose users change the tags of their instances would otherwise fire it
+on routine work, and an alert that fires on routine work hides the drift it is
+there for. The creates and the deletes of buckets are summed, although no
+notification announces them either.
 The Reconciliation Drift dashboard still draws `refreshed` as a series of its
 own.
 
@@ -976,8 +1094,8 @@ poll time, the instant the sync ran.
 
 That window is clamped at 24 hours. A failed run does not move the bound, so a
 cloud that has not completed one in a week would otherwise ask nova for a week
-of its churn, inside the same budget the seven live listings share, and time
-out before it can complete and move the bound, every following run asking for
+of its churn, inside the same budget the live listings share, and time out
+before it can complete and move the bound, every following run asking for
 more and getting through less. What the clamp leaves out is not lost: those
 deletes are booked by the absence pass at poll time, which is the approximation
 every other resource type lives with anyway.
@@ -1001,6 +1119,6 @@ and the run books it for the one the projection holds a live row of.
 
 Nova's servers are the only resources a listing of deletions exists for. A
 missed delete of a volume, a volume snapshot, a volume backup, a floating IP, an
-image, or a load balancer is found by absence alone and dated at the poll that
-found it, so the interval between two syncs of a cloud bounds how far such a
-correction can sit past the deletion it records.
+image, a load balancer, a file share, or a bucket is found by absence alone and
+dated at the poll that found it, so the interval between two syncs of a cloud
+bounds how far such a correction can sit past the deletion it records.

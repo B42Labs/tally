@@ -148,6 +148,9 @@ adapter authenticates from, the way it does for every other OpenStack client on
 a host. Setting it makes the named file the only location searched. Left unset,
 the search starts at the process working directory and reaches
 `/etc/openstack/clouds.yaml` last, so anything that can write a `clouds.yaml`
-into the working directory outranks the mounted Secret. The
+into the working directory outranks the mounted Secret. A cloud whose entry sets
+`include_rgw` needs it set, because the credential of the object gateway is read
+from the named file and a `secure.yaml` beside it, and never from the search path.
+The
 [clouds file](/reference/configuration/clouds-file) page states which entry of
 that file a cloud authenticates with.

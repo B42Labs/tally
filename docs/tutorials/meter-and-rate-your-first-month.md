@@ -100,11 +100,11 @@ both. Lesson 4 needs the first and exports it again for a new shell.
    covers writing another. It is valid from March 2026, so it prices July.
 
    It prices an instance by `vcpus`, `ram_gb`, `disk_gb` and `egress_gb`, a
-   volume, a volume snapshot, a volume backup and a share by `size_gb`, a
-   floating IP by `count`, and a bare-metal server by `count` as well, at one
-   price per `type`. It prices neither `image` nor `loadbalancer`, the two
-   resource types the run below records as unpriced. What a model file may
-   declare is in the [pricing model file](/reference/formats/pricing-model)
+   volume, a volume snapshot, a volume backup, a share and a bucket by
+   `size_gb`, a floating IP by `count`, and a bare-metal server by `count` as
+   well, at one price per `type`. It prices neither `image` nor `loadbalancer`,
+   the two resource types the run below records as unpriced. What a model file
+   may declare is in the [pricing model file](/reference/formats/pricing-model)
    reference.
 
 2. List what the engine database holds:

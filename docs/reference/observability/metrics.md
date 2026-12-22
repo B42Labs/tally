@@ -109,15 +109,16 @@ which is the text of the pipeline's reason before its first colon: `schema`,
 platform event carries, in members an older collector did not book that the
 stored size did not hold, or in the application, so the correction is no sign of
 a lost event. The members no event carries are the listener and pool counts of a
-load balancer, the name and the release of an image, and the image of an
-instance booted from a volume, and a sync is their only source. The member an
+load balancer, the name and the release of an image, the image of an instance
+booted from a volume, and the volume of a bucket, and a sync is their only
+source. The member an
 older collector did not book is the image of an instance, which the first sync
 after the upgrade books. The application is the tag of an instance or a volume,
 whose change no notification the collector books announces. The first sync after
 an `application_key` is set counts the tagged resources here, and a count that
 stays steady from then on is the symptom of a collector and a
 [clouds file](/reference/configuration/clouds-file#the-openstack-adapter) that
-name two different keys.
+name two different keys. The volume of a bucket counts at most once per UTC day.
 `updated` counts every other update. `TallyReconciliationDriftHigh` sums every
 action but `refreshed`.
 

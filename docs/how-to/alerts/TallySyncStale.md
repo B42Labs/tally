@@ -20,7 +20,9 @@ them and a single missed run does not fire the alert.
 Drift stops being corrected: a resource the projection holds and the cloud no
 longer has keeps accruing charges, and one the cloud holds and the projection
 never learned of stays unbilled. Every event the collector lost stays lost for
-as long as this holds, because a completed run is what books it.
+as long as this holds, because a sync is what books it. Where the runs start and
+fail for one resource type alone, this holds for that type only, and the others
+are still corrected.
 
 ## First checks
 
@@ -33,10 +35,14 @@ as long as this holds, because a completed run is what books it.
    answers of its recent Jobs.
 2. `tally_sync_errors_total` for the cloud and the `sync_runs` row of the last
    run. A run that recorded any error at all ends `failed`, is answered 500,
-   and holds the reasons in that row.
+   and holds the reasons in that row. One resource type that fails on every run
+   is enough for this alert, although the corrections of the others are booked.
+   A cloud that sets `include_rgw` fails that way while a single bucket cannot be
+   read, and the reason names the bucket behind `enumerating bucket: `.
 3. The cloud's `adapter_config` entry, the clouds.yaml the pod reads, and
-   whether Keystone and the service APIs answer. A failure that names no single
-   resource type ends the whole run before a type is observed.
+   whether Keystone and the service APIs answer, and the object gateway where the
+   entry sets `include_rgw`. A failure that names no single resource type ends the
+   whole run before a type is observed.
 4. The budget a run is bounded at, `TALLY_REPORTING_SYNC_BUDGET_S`, 45 seconds
    by default. A cloud whose enumeration outgrows it never completes a run:
    every call is answered 500 and leaves `context deadline exceeded` in the

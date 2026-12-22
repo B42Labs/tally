@@ -36,12 +36,14 @@ the generator built, which is described in
    `deploy/kubernetes/overlays/dev/reconciliation/` holds the clouds config and
    the clouds.yaml the pod reads. The clouds config is generated into a
    ConfigMap and the clouds.yaml into a Secret, because that one carries the
-   cloud's password, and the two are projected together at `/etc/tally/clouds`.
+   cloud's password and the key pair of its object gateway, and the two are
+   projected together at `/etc/tally/clouds`.
    The [clouds file example](/reference/configuration/clouds-file#example) is the
    entry that directory carries. It sets `include_octavia` and
    `include_manila`, so every sync lists the load balancers and the file shares
    the fake API serves, `include_baremetal`, so every sync tells the bare-metal
-   servers from the instances, and `observe_network`, so every sync also stores
+   servers from the instances, `include_rgw`, so every sync lists the buckets of
+   the simulated object gateway, and `observe_network`, so every sync also stores
    the simulated cloud's floating IPs and routers for the network usage report.
 
 2. Take the three values the overlay sets. It sets
@@ -50,7 +52,8 @@ the generator built, which is described in
    off there and a run defers nothing for a recent change: the window would be
    measured against the told instant of a month that runs faster than the wall
    clock. The cloud is `os-sim`, the `SIM_CLOUD` default, reached from the pod
-   in the kind node at `http://tally-openstack-simulator:8080/v3`.
+   in the kind node at `http://tally-openstack-simulator:8080/v3`, and its object
+   gateway at `http://tally-openstack-simulator:8080/rgw/admin`.
 
 3. Edit both files of that directory for a drill under another cloud name. What
    an entry holds, and what the adapter needs of the account behind it, is in
@@ -127,9 +130,15 @@ the generator built, which is described in
    and a `sync.delete` at its told instant, one count under `created` and one
    under `deleted`. The first of the six is created on the third day of the
    month, so a loop started at the first of the month moves none.
+   A bucket reaches Tally through these syncs alone, because no notification names
+   one. The first sync after its create books a `sync.create` at the told instant.
+   From then on the three `assets` buckets grow every day, and the first sync that
+   sees the volume of a new virtual day books it, one count per bucket under
+   `refreshed`. The later syncs of that day leave the volume alone. The three
+   `exports` buckets are booked as empty once and end with a `sync.delete`.
    Zero in all four is what a sync answers when the outbox was empty at its
-   instant, no balancer changed since the sync before, and no bare-metal server
-   was left to move.
+   instant, no balancer changed since the sync before, no bucket had a volume to
+   book, and no bare-metal server was left to move.
 
 2. Read a `409` with `a sync for this cloud is already running` as the previous
    iteration's run still holding the cloud. The next iteration waits it out.

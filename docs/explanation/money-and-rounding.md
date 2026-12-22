@@ -58,6 +58,16 @@ billed at 0.01 EUR each and come to 0.02 EUR, where the unsplit record comes to
 0.01 EUR. Every split rounds on its own, so a tag that changes often can shift a
 total, the way a state that changes often does.
 
+The volume of a bucket is split by design. A sync books a change of the volume
+alone at most once per UTC day, so a bucket whose volume changes every day has
+one usage record per day, and each is rounded on its own. At the 0.0001 EUR per
+GiB and hour of the shipped model, a day at 1 GiB is worth 0.0024 EUR and is
+billed at 0.00 EUR. Below about 2.08 GiB such a bucket is billed nothing.
+Between about 2.08 and 4.17 GiB a day is worth between half a cent and a cent,
+and is billed at 0.01 EUR.
+[Meter object storage](/how-to/openstack/meter-object-storage) says what else to
+expect of the daily volume.
+
 A split can cost time as well. A record bills the whole seconds of its interval
 and drops the fraction. Where an interval is split at a fraction of a second, both
 parts drop what they have left over, and the two together can bill up to a second

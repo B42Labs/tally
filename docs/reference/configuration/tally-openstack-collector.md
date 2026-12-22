@@ -64,7 +64,9 @@ sync reads it off the platform's API, and nothing compares the two settings.
 With two different keys, the events and the syncs overwrite each other's value,
 and every overwrite splits the usage of the resource. The symptom is a steady
 `refreshed` count in the runs of that cloud, which
-`tally_sync_resources_reconciled_total{action="refreshed"}` shows as well.
+`tally_sync_resources_reconciled_total{action="refreshed"}` shows as well. On a
+cloud that sets `include_rgw`, the volumes of the buckets
+[count there too](/explanation/how-reconciliation-observes-a-cloud#what-a-run-counts-as-refreshed).
 
 A new key applies from the moment it is configured, and usage recorded before
 keeps its value. An empty one turns the feature off and clears nothing.
