@@ -12,6 +12,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
+	"github.com/b42labs/tally/internal/core/event"
 	"github.com/b42labs/tally/internal/core/money"
 	"github.com/b42labs/tally/internal/engine/metering"
 	"github.com/b42labs/tally/internal/engine/pricing"
@@ -972,6 +973,75 @@ func TestRatePeriod(t *testing.T) {
 			t.Errorf("RatePeriod() = %+v, want an error", got)
 		}
 	})
+}
+
+// TestRateASmallBucketThatChangesDaily rates April 2026, a month of 30 days, for
+// a bucket whose volume differs on every one of them. Each day is a usage record
+// of its own and rounds to cents on its own, so at the price the repository
+// ships a bucket of about 1 GiB is billed 0.00, where 1 GiB that stays the same
+// all month is billed 0.07. A day costs its first cent from 2.0834 GiB on. The
+// two cases on either side of that volume fail for a price that is lower or
+// higher, and the first case alone would pass for every lower one.
+func TestRateASmallBucketThatChangesDaily(t *testing.T) {
+	document, err := os.ReadFile("../../../pricing/2026-03.yaml")
+	if err != nil {
+		t.Fatalf("reading the shipped pricing model: %v", err)
+	}
+	model := mustParse(t, string(document))
+	april := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	may := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name string
+		// first is the volume of the first day in GiB, and step is what every
+		// later day adds to it.
+		first, step string
+		daily, sum  string
+	}{
+		{name: "about 1 GiB", first: "1", step: "0.01", daily: "0.00", sum: "0.00"},
+		{name: "2.0833 GiB and less", first: "2.0833", step: "-0.0001", daily: "0.00", sum: "0.00"},
+		{name: "2.0834 GiB and more", first: "2.0834", step: "0.0001", daily: "0.01", sum: "0.30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := "active"
+			volume, step := decimal.RequireFromString(tc.first), decimal.RequireFromString(tc.step)
+			var volumes []string
+			var history []event.Stored
+			for day := april; day.Before(may); day = day.AddDate(0, 0, 1) {
+				eventType := "sync.update"
+				if day.Equal(april) {
+					eventType = "sync.create"
+				}
+				volumes = append(volumes, volume.String())
+				history = append(history, event.Stored{Event: event.Event{
+					EventID: "ev-" + day.Format(time.DateOnly), Timestamp: day, EventType: eventType,
+					ProjectID: "proj-456",
+					Payload: event.PayloadEnvelope{
+						State: &state, Size: map[string]any{"size_gb": json.Number(volume.String())},
+					},
+				}})
+				volume = volume.Add(step)
+			}
+
+			drafts, err := metering.MeterResource(history, april, may)
+			if err != nil {
+				t.Fatalf("MeterResource() error = %v, want nil", err)
+			}
+			if len(drafts) != 30 {
+				t.Fatalf("drafts = %d, want one per day of April", len(drafts))
+			}
+
+			var sum decimal.Decimal
+			for i, record := range rateOne(t, model, bucket, drafts...) {
+				assertAmounts(t, record.Amounts, []wantAmount{{"size_gb", tc.daily}})
+				assertQuantities(t, record.Amounts, []string{volumes[i]})
+				sum = sum.Add(record.Amounts[0].Amount)
+			}
+			if want := decimal.RequireFromString(tc.sum); !sum.Equal(want) {
+				t.Errorf("the month is billed %s, want %s", sum, want)
+			}
+		})
+	}
 }
 
 // FuzzRatePeriod drives the usage of a price estimate, which a client writes

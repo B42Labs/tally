@@ -423,11 +423,11 @@ func TestImport(t *testing.T) {
 	})
 }
 
-// TestImportTheShippedModel covers the upgrade the volume copies, the shares and
-// the bare-metal servers bring: the shipped 2026-03 gained four entries in
-// place, so an empty database imports it with all of them, and a database that
-// holds the 2026-03 without one of them refuses it as a different model under a
-// version it already stored.
+// TestImportTheShippedModel covers the upgrade the volume copies, the shares, the
+// bare-metal servers and the buckets bring: the shipped 2026-03 gained five
+// entries in place, so an empty database imports it with all of them, and a
+// database that holds the 2026-03 without one of them refuses it as a different
+// model under a version it already stored.
 func TestImportTheShippedModel(t *testing.T) {
 	shipped := string(readFile(t, examplePath))
 
@@ -444,7 +444,9 @@ func TestImportTheShippedModel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ByVersion() error = %v, want nil", err)
 		}
-		for _, resourceType := range []string{"volume_snapshot", "volume_backup", "share", "baremetal_server"} {
+		for _, resourceType := range []string{
+			"volume_snapshot", "volume_backup", "share", "baremetal_server", "bucket",
+		} {
 			if _, ok := stored.Pricing["openstack"][resourceType]; !ok {
 				t.Errorf("the stored 2026-03 prices no openstack/%s, want the shipped entry", resourceType)
 			}
@@ -462,8 +464,12 @@ func TestImportTheShippedModel(t *testing.T) {
 		first string
 		cut   []string
 	}{
-		{"before the volume copies", "volume_snapshot", []string{"volume_backup", "share", "baremetal_server"}},
-		{"before the bare-metal servers", "baremetal_server", []string{"baremetal_server"}},
+		{
+			"before the volume copies", "volume_snapshot",
+			[]string{"volume_backup", "share", "baremetal_server", "bucket"},
+		},
+		{"before the bare-metal servers", "baremetal_server", []string{"baremetal_server", "bucket"}},
+		{"before the buckets", "bucket", []string{"bucket"}},
 	} {
 		t.Run("a database that holds the 2026-03 from "+tc.name+" refuses it", func(t *testing.T) {
 			db := storetest.NewDB(t)
