@@ -25,14 +25,14 @@ import (
 	"github.com/b42labs/tally/internal/providers/openstack"
 )
 
-// testModel prices six of the nine resource types of a month and leaves the
-// other three unpriced: an image and a load balancer, which
-// pricing/2026-03.yaml leaves out as well, and a bare-metal server, which that
-// file prices and bareMetalModel does here. The prices are the ones of that file, which keeps
-// the fixture a model an operator could have written. The backup and the share
-// prices are the ones an amount is read against: an incremental backup is
-// billed at half the price of a full one, and a replicated share at twice the
-// price of a default one.
+// testModel prices six of the ten resource types of a month and leaves the
+// other four unpriced: an image and a load balancer, which
+// pricing/2026-03.yaml leaves out as well, and a bare-metal server and a bucket,
+// which that file prices and bareMetalModel and bucketModel do here. The prices
+// are the ones of that file, which keeps the fixture a model an operator could
+// have written. The backup and the share prices are the ones an amount is read
+// against: an incremental backup is billed at half the price of a full one, and
+// a replicated share at twice the price of a default one.
 const testModel = `
 version: "test"
 valid_from: "2026-01-01T00:00:00Z"
@@ -91,7 +91,7 @@ pricing:
 `
 
 // volumeModel prices the volumes of a month and nothing else, for the report a
-// model that prices little produces: eight of the nine resource types of a
+// model that prices little produces: nine of the ten resource types of a
 // month are then counted rather than compared.
 const volumeModel = `
 version: "volumes"
@@ -150,6 +150,28 @@ pricing:
           type: "time_gauge"
           price_per_unit_hour_by_type:
             bm1.gpu: "12.50"
+`
+
+// bucketModel prices the volumes and the buckets of a month. An export bills a
+// bucket by the readings a sync took of it, so a comparison under this model
+// counts the buckets instead of comparing them.
+const bucketModel = `
+version: "buckets"
+valid_from: "2026-01-01T00:00:00Z"
+currency: "EUR"
+
+pricing:
+  openstack:
+    volume:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.0001"
+    bucket:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.0001"
 `
 
 // wideVolumeModel prices a volume by a dimension beside the one volumeModel
@@ -626,6 +648,7 @@ func TestCompareAcceptsWhatTheEngineRates(t *testing.T) {
 	}
 	want := []UnpricedType{
 		{ResourceType: "baremetal_server", Resources: unpriced["baremetal_server"]},
+		{ResourceType: "bucket", Resources: unpriced["bucket"]},
 		{ResourceType: "image", Resources: unpriced["image"]},
 		{ResourceType: "loadbalancer", Resources: unpriced["loadbalancer"]},
 	}
@@ -1077,7 +1100,7 @@ func TestCompareLeavesCounterDimensionsOut(t *testing.T) {
 }
 
 // TestCompareReportsWhatIsNotPriced runs a model that prices the volumes of a
-// month and nothing else. The eight other types reach no rated record at all,
+// month and nothing else. The nine other types reach no rated record at all,
 // because the rating pass skips them, so a comparison counts them per type
 // instead of reporting every one of them missing.
 func TestCompareReportsWhatIsNotPriced(t *testing.T) {
@@ -1096,6 +1119,7 @@ func TestCompareReportsWhatIsNotPriced(t *testing.T) {
 	}
 	want := []UnpricedType{
 		{ResourceType: "baremetal_server", Resources: unpriced["baremetal_server"]},
+		{ResourceType: "bucket", Resources: unpriced["bucket"]},
 		{ResourceType: "floating_ip", Resources: unpriced["floating_ip"]},
 		{ResourceType: "image", Resources: unpriced["image"]},
 		{ResourceType: "instance", Resources: unpriced["instance"]},
@@ -1318,7 +1342,8 @@ func TestCompareLeavesABareMetalServerToReconciliation(t *testing.T) {
 			t.Errorf("Compare() differences = %d, want none:\n%s", len(report.Differences), reported(report))
 		}
 		if len(report.Reconciled) != 0 {
-			t.Errorf("Compare() reconciled = %v, want none: the model prices neither type", report.Reconciled)
+			t.Errorf("Compare() reconciled = %v, want none: the model prices none of the types a sync completes",
+				report.Reconciled)
 		}
 		if want := (UnpricedType{ResourceType: typeBareMetalServer, Resources: len(servers)}); !slices.Contains(
 			report.Unpriced, want) {
@@ -1341,12 +1366,126 @@ func TestCompareLeavesABareMetalServerToReconciliation(t *testing.T) {
 	})
 }
 
+// asReadOncePerDay is a bucket the way the engine bills it: over the readings a
+// sync took of it at the same instant of every day of the month. A reading holds
+// until the first one that differs from it, a bucket the cloud holds no more ends
+// at the first reading that misses it, and the oracle's own intervals are never
+// written to.
+func asReadOncePerDay(resource OracleResource, from, to time.Time, after time.Duration) OracleResource {
+	var intervals []OracleInterval
+	open := false
+	for at := from.Add(after); at.Before(to); at = at.AddDate(0, 0, 1) {
+		stated, live := statedAt(resource, at)
+		last := len(intervals) - 1
+		switch {
+		case open && live && maps.Equal(intervals[last].Size, stated.Size):
+			continue
+		case open:
+			intervals[last].To = at
+		}
+		if open = live; live {
+			stated.From, stated.To = at, to
+			intervals = append(intervals, stated)
+		}
+	}
+	resource.Intervals = intervals
+	return resource
+}
+
+// TestCompareLeavesABucketToReconciliation runs a model that prices a bucket by
+// the volume it stores. The oracle states every change of that volume at its
+// instant, and no notification announces one: the engine bills what a sync read,
+// one reading per day. The export below carries those readings, which part ways
+// with the oracle in both the bounds and the quantities, and a comparison counts
+// the buckets on a line of their own instead; one whose every row is missing from
+// the export, because no sync ran while it was there, is not a difference either.
+func TestCompareLeavesABucketToReconciliation(t *testing.T) {
+	oracle := oracleOf(t)
+	model := parseModel(t, bucketModel)
+
+	var buckets []string
+	volumes, apart := 0, false
+	booked := oracle
+	booked.Resources = make([]OracleResource, 0, len(oracle.Resources))
+	for _, resource := range oracle.Resources {
+		switch resource.ResourceType {
+		case typeBucket:
+			read := asReadOncePerDay(resource, oracle.PeriodFrom, oracle.PeriodTo, 12*time.Hour)
+			// The rows of the first bucket are dropped below, so the readings have
+			// to part ways with the oracle on another one.
+			if len(buckets) > 0 && !read.Intervals[0].From.Equal(resource.Intervals[0].From) {
+				apart = true
+			}
+			buckets = append(buckets, resource.ResourceID)
+			resource = read
+		case typeVolume:
+			volumes++
+		}
+		booked.Resources = append(booked.Resources, resource)
+	}
+	if len(buckets) != 2*projectCount {
+		t.Fatalf("seed 1 states %d buckets, want two in each of the %d classic projects", len(buckets),
+			projectCount)
+	}
+	if !apart {
+		t.Fatal("the export books every bucket beside the first from the instant the oracle states, want one " +
+			"a sync read later: the case would otherwise pass by comparing two equal lives")
+	}
+
+	rows := dropRows(ratedOf(t, booked, model), rowsOf(buckets[0]))
+	report := compareRows(t, oracle, rows, bucketModel)
+	if len(report.Differences) != 0 {
+		t.Errorf("Compare() differences = %d, want none:\n%s", len(report.Differences), reported(report))
+	}
+	if want := []ReconciledType{{ResourceType: "bucket", Resources: 6}}; !slices.Equal(report.Reconciled, want) {
+		t.Errorf("Compare() reconciled = %v, want the buckets of the oracle, %v", report.Reconciled, want)
+	}
+	if report.Compared != volumes {
+		t.Errorf("Compare() compared = %d, want the %d volumes of the oracle", report.Compared, volumes)
+	}
+	for _, entry := range report.Unpriced {
+		if entry.ResourceType == typeBucket {
+			t.Errorf("Compare() unpriced = %v, want no bucket: the model prices it", report.Unpriced)
+		}
+	}
+	line := "bucket: 6 resources are completed by reconciliation and were not compared"
+	if lines := report.Lines(); !slices.Contains(lines, line) {
+		t.Errorf("Lines() = %v, want a line %q", lines, line)
+	}
+
+	t.Run("a model that prices no bucket", func(t *testing.T) {
+		report := compareRows(t, oracle, ratedOf(t, oracle, parseModel(t, volumeModel)), volumeModel)
+		if len(report.Reconciled) != 0 {
+			t.Errorf("Compare() reconciled = %v, want none", report.Reconciled)
+		}
+		line := "bucket: 6 resources are not priced by pricing model volumes and were not compared"
+		if lines := report.Lines(); !slices.Contains(lines, line) {
+			t.Errorf("Lines() = %v, want a line %q", lines, line)
+		}
+	})
+
+	// The buckets of the oracle excuse their own records and nothing else.
+	t.Run("a bucket the oracle does not hold", func(t *testing.T) {
+		const unknown = "00000000000000000000000000000000/assets"
+		rows := copyRows(ratedOf(t, booked, model), rowsOf(buckets[0]), func(row []string) {
+			row[columnResourceID] = unknown
+		})
+
+		report := compareRows(t, oracle, rows, bucketModel)
+		if len(report.Differences) != 1 || report.Differences[0].ResourceID != unknown ||
+			report.Differences[0].Detail != "not in the oracle" {
+			t.Errorf("Compare() differences = %d, want the one about %s, which is not in the oracle:\n%s",
+				len(report.Differences), unknown, reported(report))
+		}
+	})
+}
+
 // TestCompareCountsEveryReconciledTypeOnItsOwn rates a month by a model that
-// prices both types a sync completes, and holds the report to one count and one
+// prices every type a sync completes, and holds the report to one count and one
 // line per type, sorted by type.
 func TestCompareCountsEveryReconciledTypeOnItsOwn(t *testing.T) {
-	const both = `
-version: "both"
+	const reconciled = `
+version: "reconciled"
 valid_from: "2026-01-01T00:00:00Z"
 currency: "EUR"
 
@@ -1363,31 +1502,41 @@ pricing:
           type: "time_gauge"
           price_per_unit_hour_by_type:
             bm1.gpu: "12.50"
+    bucket:
+      dimensions:
+        - metric: "size_gb"
+          type: "time_gauge"
+          price_per_unit_hour: "0.0001"
 `
 	oracle := oracleOf(t)
 	_, held := pricedResources(oracle, pricing.Model{})
 
-	report := compareRows(t, oracle, ratedOf(t, oracle, parseModel(t, both)), both)
+	report := compareRows(t, oracle, ratedOf(t, oracle, parseModel(t, reconciled)), reconciled)
 	want := []ReconciledType{
 		{ResourceType: "baremetal_server", Resources: held["baremetal_server"]},
+		{ResourceType: "bucket", Resources: held["bucket"]},
 		{ResourceType: "loadbalancer", Resources: held["loadbalancer"]},
 	}
 	if !slices.Equal(report.Reconciled, want) {
 		t.Errorf("Compare() reconciled = %v, want %v", report.Reconciled, want)
 	}
 	if report.Compared != 0 {
-		t.Errorf("Compare() compared = %d, want none: a sync completes both types", report.Compared)
+		t.Errorf("Compare() compared = %d, want none: a sync completes every type", report.Compared)
 	}
 	lines := report.Lines()
-	var at []int
-	for _, entry := range want {
-		at = append(at, slices.Index(lines, fmt.Sprintf(
-			"%s: %d resources are completed by reconciliation and were not compared", entry.ResourceType,
-			entry.Resources)))
+	first := slices.Index(lines, reconciledLineOf(want[0]))
+	for i, entry := range want {
+		if at := slices.Index(lines, reconciledLineOf(entry)); at < 0 || at != first+i {
+			t.Errorf("Lines() = %v, want one line per type of %v in that order", lines, want)
+			break
+		}
 	}
-	if at[0] < 0 || at[1] != at[0]+1 {
-		t.Errorf("Lines() = %v, want one line per type of %v in that order", lines, want)
-	}
+}
+
+// reconciledLineOf is the line a report counts one reconciled type on.
+func reconciledLineOf(entry ReconciledType) string {
+	return fmt.Sprintf("%s: %d resources are completed by reconciliation and were not compared",
+		entry.ResourceType, entry.Resources)
 }
 
 // TestCompareRefusesAModelTheRunDidNotRateWith holds the gate that keeps a

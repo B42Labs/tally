@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -41,6 +42,10 @@ const (
 	loadBalancersPath = "/load-balancer/v2.0/lbaas/loadbalancers"
 	sharesPath        = "/share/v2/shares/detail"
 )
+
+// bucketsPath is where the gateway's admin API serves the buckets. No catalog
+// publishes it: a client builds it out of the endpoint its clouds.yaml states.
+const bucketsPath = "/rgw/admin/bucket"
 
 // cloudDay is midnight at the start of the nth day of the month.
 func cloudDay(n int) time.Time {
@@ -200,6 +205,39 @@ func askCloud(t *testing.T, server *httptest.Server, token, path string) (int, s
 	if token != "" {
 		req.Header.Set("X-Auth-Token", token)
 	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading the answer to GET %s: %v", path, err)
+	}
+	return resp.StatusCode, string(answer)
+}
+
+// signedWith is the header of a gateway request signed with that access key under
+// AWS Signature Version 4. The signature is no signature of anything, because
+// the gateway of this world does not verify one.
+func signedWith(accessKey string) http.Header {
+	return http.Header{"Authorization": {"AWS4-HMAC-SHA256 Credential=" + accessKey +
+		"/20260710/default/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=" +
+		strings.Repeat("0", 64)}}
+}
+
+// askGateway sends one request to the gateway's admin API under the header it is
+// given.
+func askGateway(t *testing.T, server *httptest.Server, header http.Header, query url.Values) (int, string) {
+	t.Helper()
+
+	path := bucketsPath + "?" + query.Encode()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+	if err != nil {
+		t.Fatalf("building GET %s: %v", path, err)
+	}
+	maps.Copy(req.Header, header)
 	resp, err := server.Client().Do(req)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
@@ -848,6 +886,174 @@ func TestFakeAPIServesNoShareInTheRecycleBin(t *testing.T) {
 			}
 			if got := servedIDs(t, body, "shares"); !slices.Equal(got, tc.want) {
 				t.Errorf("GET %s answered with %v, want %v", path, got, tc.want)
+			}
+		})
+	}
+}
+
+// The two requests a sync sends the gateway: the names of every bucket, and one
+// bucket by its name.
+func bucketNames() url.Values {
+	return url.Values{"format": {"json"}}
+}
+
+func bucketNamed(name string) url.Values {
+	return url.Values{"bucket": {name}, "format": {"json"}, "stats": {"true"}}
+}
+
+// oneBucket is one bucket that stored one volume over a single interval.
+func oneBucket(id string, from, to time.Time, bytes int64) OracleResource {
+	return oneResource(typeBucket, id, from, to, stateActive, bucketSizeOf(bytes))
+}
+
+// TestGatewayRefusesAnotherKey holds the gateway to the one credential it takes.
+// A keystone token is none: a client that sent the gateway its token would hand
+// it a credential of the whole cloud, and one that was served for it would never
+// learn that it signs nothing.
+func TestGatewayRefusesAnotherKey(t *testing.T) {
+	const name = cloudTenant + "/assets"
+	server, token := cloudServer(t, cloudDay(10), oneBucket(name, cloudDay(2), cloudTo, quarterGiB))
+
+	requests := map[string]url.Values{"the names": bucketNames(), "one bucket": bucketNamed(name)}
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+	}{
+		{name: "no credential", header: nil},
+		{name: "a keystone token", header: http.Header{"X-Auth-Token": {token}}},
+		{name: "another access key", header: signedWith("AKIAIOSFODNN7EXAMPLE")},
+		{name: "a longer access key", header: signedWith(gatewayAccessKey + "-2")},
+		{
+			name:   "the access key under another signature version",
+			header: http.Header{"Authorization": {"AWS " + gatewayAccessKey + ":c2lnbmF0dXJl"}},
+		},
+	} {
+		for asked, query := range requests {
+			t.Run(tc.name+" for "+asked, func(t *testing.T) {
+				status, body := askGateway(t, server, tc.header, query)
+				if want := `{"Code":"AccessDenied"}`; status != http.StatusForbidden || body != want {
+					t.Errorf("GET %s = %d %q, want %d %q", bucketsPath, status, body, http.StatusForbidden, want)
+				}
+			})
+		}
+	}
+
+	// The key itself reaches both.
+	for asked, query := range requests {
+		if status, body := askGateway(t, server, signedWith(gatewayAccessKey), query); status != http.StatusOK {
+			t.Errorf("GET %s for %s with the gateway's access key = %d, want %d (body %q)", bucketsPath,
+				asked, status, http.StatusOK, body)
+		}
+	}
+}
+
+// TestGatewayNamesTheBucketsOfTheInstant holds the name listing to the buckets
+// the cloud holds at the instant the clock stands at. It is a bare array and an
+// empty one where the cloud holds no bucket: a null would read as a listing that
+// failed.
+func TestGatewayNamesTheBucketsOfTheInstant(t *testing.T) {
+	held := []OracleResource{
+		oneInstance("server-01", cloudDay(2), cloudTo),
+		oneBucket(cloudTenant+"/site", cloudDay(2), cloudTo, quarterGiB),
+		oneBucket(cloudTenant+"/exports", cloudDay(2), cloudDay(5), quarterGiB),
+		oneBucket(cloudTenant+"/assets", cloudDay(3), cloudTo, quarterGiB),
+		oneBucket(cloudTenant+"/later", cloudDay(20), cloudTo, quarterGiB),
+	}
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want string
+	}{
+		{name: "before the first create", at: cloudDay(1), want: `[]`},
+		{
+			name: "before the delete", at: cloudDay(4),
+			want: `["` + cloudTenant + `/site","` + cloudTenant + `/exports","` + cloudTenant + `/assets"]`,
+		},
+		{
+			name: "after the delete", at: cloudDay(10),
+			want: `["` + cloudTenant + `/site","` + cloudTenant + `/assets"]`,
+		},
+		{
+			name: "after the month", at: cloudTo.Add(72 * time.Hour),
+			want: `["` + cloudTenant + `/site","` + cloudTenant + `/assets","` + cloudTenant + `/later"]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := cloudServer(t, tc.at, held...)
+			status, body := askGateway(t, server, signedWith(gatewayAccessKey), bucketNames())
+			if status != http.StatusOK || body != tc.want {
+				t.Errorf("GET %s = %d %s, want %d %s", bucketsPath, status, body, http.StatusOK, tc.want)
+			}
+		})
+	}
+}
+
+// TestGatewayServesTheVolumeABucketStores holds the document of one bucket to
+// the interval it is in: the bytes the oracle states in gibibytes, the tenant and
+// the name its id is made of, and the gateway user of the project that owns it.
+func TestGatewayServesTheVolumeABucketStores(t *testing.T) {
+	const name = cloudTenant + "/assets"
+	bucket := OracleResource{
+		ResourceType: typeBucket,
+		ResourceID:   name,
+		Intervals: []OracleInterval{
+			{
+				From: cloudDay(2), To: cloudDay(6), State: stateActive, ProjectID: cloudTenant,
+				Size: bucketSizeOf(209 * quarterGiB),
+			},
+			{
+				From: cloudDay(6), To: cloudDay(12), State: stateActive, ProjectID: cloudTenant,
+				Size: bucketSizeOf(230 * quarterGiB),
+			},
+			{
+				From: cloudDay(12), To: cloudDay(20), State: stateActive, ProjectID: cloudTenant,
+				Size: bucketSizeOf(0),
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		name  string
+		at    time.Time
+		bytes string
+	}{
+		{name: "created at 52.25 GiB", at: cloudDay(2), bytes: "56103010304"},
+		{name: "grown to 57.5 GiB", at: cloudDay(10), bytes: "61740154880"},
+		{name: "emptied", at: cloudDay(15), bytes: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := cloudServer(t, tc.at, bucket)
+			want := `{"bucket":"assets","owner":"` + cloudTenant + `$` + cloudTenant + `","tenant":"` +
+				cloudTenant + `","usage":{"rgw.main":{"size":` + tc.bytes + `}}}`
+
+			// The gateway states the usage of a bucket it is asked for by name, whether
+			// the request asks for stats or not.
+			for _, query := range []url.Values{bucketNamed(name), {"bucket": {name}}} {
+				status, body := askGateway(t, server, signedWith(gatewayAccessKey), query)
+				if status != http.StatusOK || body != want {
+					t.Errorf("GET %s?%s = %d %s, want %d %s",
+						bucketsPath, query.Encode(), status, body, http.StatusOK, want)
+				}
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		at    time.Time
+		asked string
+	}{
+		{name: "a bucket that is not created yet", at: cloudDay(1), asked: name},
+		{name: "a bucket that is deleted", at: cloudDay(20), asked: name},
+		{name: "a bucket that never was", at: cloudDay(10), asked: cloudTenant + "/nothing"},
+		{name: "a name without its tenant", at: cloudDay(10), asked: "assets"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := cloudServer(t, tc.at, bucket)
+			status, body := askGateway(t, server, signedWith(gatewayAccessKey), bucketNamed(tc.asked))
+			if want := `{"Code":"NoSuchBucket"}`; status != http.StatusNotFound || body != want {
+				t.Errorf("GET %s for %s = %d %s, want %d %s", bucketsPath, tc.asked, status, body,
+					http.StatusNotFound, want)
 			}
 		})
 	}

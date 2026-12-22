@@ -156,6 +156,7 @@ func requireOwnStreams(t *testing.T, file string, own ...string) {
 
 	streams := []string{
 		"shape", "identifiers", "copyShape", "copyIDs", "shareShape", "shareIDs", "bareMetalShape", "bareMetalIDs",
+		"bucketShape",
 	}
 	fset := token.NewFileSet()
 	parsed, err := parser.ParseFile(fset, filepath.Clean(file), nil, 0)
@@ -182,7 +183,7 @@ func requireOwnStreams(t *testing.T, file string, own ...string) {
 
 	for _, stream := range own {
 		if draws[stream] == 0 {
-			t.Errorf("%s never draws from %s, want its own two streams in it: the case is looking at "+
+			t.Errorf("%s never draws from %s, want each of its own streams in it: the case is looking at "+
 				"the wrong file or at the wrong name", file, stream)
 		}
 	}

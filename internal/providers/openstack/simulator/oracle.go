@@ -33,13 +33,17 @@ import (
 // the emitting service uses: nova reports a stopped server, the mapping books it
 // as shutoff, and shutoff is what the ledger says. A load balancer's size is the
 // one thing the ledger states that the mapping never records, because no
-// notification carries it.
+// notification carries it. The buckets of a month are in the ledger too, and
+// they are the one thing in it that no transition stands behind: the gateway
+// that holds them announces nothing, so buckets.go states their facts itself.
 
-// effect is what one billable transition leaves behind on its resource.
+// effect is what one billable transition, or one change of a bucket, leaves
+// behind on its resource.
 type effect struct {
 	// booked reports whether the collector's mapping records an event for the
 	// transition. It is false on the unsized image.create alone, which the
-	// mapping skips because the image has no content yet.
+	// mapping skips because the image has no content yet. Only emit reads it, and
+	// no change of a bucket goes through emit.
 	booked bool
 	// ended marks a delete, which carries neither a state nor a size: the core
 	// sets the state of a delete itself, and a resource that is gone has no size.
@@ -205,6 +209,15 @@ func loadBalancerSizeOf(listeners, pools int) map[string]any {
 	}
 }
 
+// bucketSizeOf describes a bucket by the volume it stores, in gibibytes. The
+// gateway reports bytes, and every volume of a month is a whole number of
+// quarter gibibytes, so the quotient is exact.
+func bucketSizeOf(bytes int64) map[string]any {
+	return map[string]any{
+		"size_gb": json.Number(money.Div(decimal.NewFromInt(bytes), bytesPerGibibyte).String()),
+	}
+}
+
 // sizedByReconciliation reports whether a resource type's size is one no
 // notification states. Octavia publishes a load balancer without its listeners
 // and its pools, so the bus books a balancer at the zero counts of its create
@@ -229,10 +242,24 @@ func typedByReconciliation(resourceType string) bool {
 	return resourceType == typeBareMetalServer
 }
 
+// bookedByReconciliation reports whether a resource type is one no notification
+// announces at all. The gateway that holds the buckets publishes nothing on the
+// bus, so the bus alone books no bucket, and a sync books each of them at the
+// instant it ran, with one reading of its volume per day. The ledger states every
+// change of that volume at the instant it happened. Whatever holds the oracle
+// against what the bus alone booked asks this beside the two above.
+func bookedByReconciliation(resourceType string) bool {
+	return resourceType == typeBucket
+}
+
 // fact is one booked transition and the effect it had. The generator appends
-// one per emit whose effect is booked, in the order the month is generated in.
+// one per emit whose effect is booked, in the order the month is generated in,
+// and one per change of a bucket, which no transition announces.
 type fact struct {
-	at        time.Time
+	at time.Time
+	// eventType is the oslo type of the transition, and empty where no
+	// notification announces the change. Such a fact states its resourceType,
+	// and no count states an event for it.
 	eventType string
 	// resourceType is what the resource is booked under where the event type does
 	// not say it, and empty where billableTypes does.
@@ -335,8 +362,9 @@ var billableTypes = map[string]billableType{
 // the next billable notification about it. Format 6 adds image_id to the size
 // of an instance booted from an image, and name, os_distro and os_version to
 // the size of an image. Format 7 books volume snapshots and volume backups.
-// Format 8 books file shares. Format 9 books bare-metal servers.
-const oracleFormat = 9
+// Format 8 books file shares. Format 9 books bare-metal servers. Format 10 books
+// buckets.
+const oracleFormat = 10
 
 // Oracle is the generator's statement of what a month contained: for every
 // billable resource the intervals of constant state, size and project it
@@ -344,7 +372,8 @@ const oracleFormat = 9
 // collector to record per project and Tally event type. The size of a load
 // balancer is the listeners and pools the cloud holds, which no notification
 // carries and only a reconciliation sync books, and so is the type of a
-// bare-metal server.
+// bare-metal server. No notification announces a bucket at all, so only a sync
+// books one, and the counts expect no event for it.
 type Oracle struct {
 	Format     int              `json:"format"`
 	Cloud      string           `json:"cloud"`
@@ -444,7 +473,10 @@ type countKey struct {
 // fact, under the project the request ran in and the Tally event type the
 // mapping gives its oslo type. The transfer of the spare volume therefore
 // counts under the accepting project, and the steps of a bare-metal server
-// under the same event types as an instance's.
+// under the same event types as an instance's. A fact without an event type is
+// one no notification announces, so it is keyed by the resource type it states
+// and counted nowhere; one that states neither is refused, because nothing says
+// what it is about.
 //
 // A dropped fact is folded with every other one and counted with none of them.
 // The intervals state what the cloud did, and a create the bus never carried is
@@ -462,14 +494,14 @@ func buildOracle(facts []fact, seed uint64, cloud string, from, to time.Time,
 
 	for _, f := range facts {
 		billable, ok := billableTypes[f.eventType]
-		if !ok {
+		if !ok && (f.eventType != "" || f.resourceType == "") {
 			return Oracle{}, fmt.Errorf("the oracle knows no resource type for %s", f.eventType)
 		}
 		key := resourceKey{
 			resourceType: cmp.Or(f.resourceType, billable.resourceType), resourceID: f.resourceID,
 		}
 		grouped[key] = append(grouped[key], f)
-		if f.dropped {
+		if f.dropped || f.eventType == "" {
 			continue
 		}
 		counts[countKey{projectID: f.projectID, eventType: billable.eventType}]++
